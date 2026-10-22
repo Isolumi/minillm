@@ -60,39 +60,61 @@ class InferenceEngine:
             messages,
             tokenize=True,
             add_generation_prompt=True,
-            return_tensors="pt",
+            return_tensors="pt"
         ).to(self.device)
 
         prompt_length = inputs.input_ids.shape[-1]
-
         if prompt_length + max_new_tokens > self.context_limit:
             raise ContextLimitExceeded("convo too long")
 
-        result = self.model.generate(
-            **inputs,
-            past_key_values=DynamicCache(config=self.model.config),
+        cache = DynamicCache(config=self.model.config)
+        eos = self.model.generation_config.eos_token_id
+        eos_ids = {eos} if isinstance(eos, int) else set(eos or [])
+
+        # prefill
+        output = self.model(
+            input_ids=inputs.input_ids,
+            position_ids=torch.arange(
+                prompt_length, device=self.device
+            ).unsqueeze(0),
+            past_key_values=cache,
             use_cache=True,
-            return_dict_in_generate=True,
-            max_new_tokens=max_new_tokens,
-            do_sample=False,
-            num_beams=1,
+            return_dict=True,
+            logits_to_keep=1,
         )
 
-        new_tokens = result.sequences[0, prompt_length:]
-        answer = self.tokenizer.decode(new_tokens, skip_special_tokens=True)
+        generated_ids: list[int] = []
+        finish_reason = "length"
 
-        eos_token_ids = self.model.generation_config.eos_token_id
-        if isinstance(eos_token_ids, int):
-            eos_token_ids = [eos_token_ids]
-        finish_reason = (
-            "stop"
-            if len(new_tokens) and int(new_tokens[-1]) in (eos_token_ids or [])
-            else "length"
-        )
+        for step in range(max_new_tokens):
+            # autoregressive generation
+            token_id = int(output.logits[0, -1].argmax().item())
+            generated_ids.append(token_id)
+
+            if token_id in eos_ids:
+                finish_reason = "stop"
+                break
+
+            if step + 1 == max_new_tokens:
+                break
+
+            # decode: only process new tokens, earlier tokens stay in cache
+            output = self.model(
+                input_ids=torch.tensor([[token_id]], device=self.device),
+                position_ids=torch.tensor(
+                    [[prompt_length + step]], device=self.device
+                ),
+                past_key_values=cache,
+                use_cache=True,
+                return_dict=True,
+                logits_to_keep=1,
+            )
 
         return GenerationResult(
-            text=answer,
+            text=self.tokenizer.decode(
+                generated_ids, skip_special_tokens=True
+            ),
             prompt_tokens=prompt_length,
-            completion_tokens=len(new_tokens),
+            completion_tokens=len(generated_ids),
             finish_reason=finish_reason,
         )
