@@ -1,23 +1,43 @@
 # MiniLLM
 
-A local text-generation server built around a Hugging Face model. The server exposes a text-only subset of the OpenAI Responses API while the inference engine is developed incrementally.
+MiniLLM runs Qwen3-8B on a single RTX 5090. The HTTP API, [runnable guide examples](guide/README.md) and generation benchmark share one [greedy runner](minillm/runner.py) and [model implementation](minillm/model.py). The default engine uses FP16, PyTorch scaled dot-product attention and a contiguous KV cache per layer. Transformers loads the checkpoint and provides the independent verification pass.
+
+See the [guide overview](docs/00-inference-guide.md) for the optimization roadmap.
 
 ## Run
 
-From the repository root, with the model in `models/smollm2-1.7b-instruct`:
+From the repository root on Linux with uv and a CUDA GPU, install the environment and download the pinned checkpoint once.
 
 ```bash
-uv run python main.py
+uv sync --frozen
+.venv/bin/hf download Qwen/Qwen3-8B \
+  --revision b968826d9c46dd6066d109eabc6255188de91218 \
+  --include '*.json' --include '*.safetensors' --include '*.txt' \
+  --local-dir models/qwen3-8b
+.venv/bin/python main.py
 ```
 
-The server listens at `http://127.0.0.1:8123`. Set `MINILLM_MODEL_PATH` to use another local model directory; optionally set `MINILLM_MODEL_NAME` to choose the ID exposed by the API.
+The server listens at `http://127.0.0.1:8123`. Qwen’s chat template runs with thinking disabled. Stop the server before benchmarking so only one model occupies the GPU.
+
+| Environment variable | Default | Purpose |
+| --- | --- | --- |
+| `MINILLM_MODEL_PATH` | `models/qwen3-8b` | Local checkpoint directory |
+| `MINILLM_MODEL_NAME` | Directory name | Model ID accepted by the API |
+| `MINILLM_CONTEXT_LENGTH` | 4,096 for MiniLLM | Combined prompt and output budget. The server reserves 576 MiB of KV buffers at this setting. Stay within the checkpoint and GPU memory limits. |
+| `MINILLM_BACKEND` | `minillm` | Select `transformers` for another compatible causal LM or a reference run. That backend uses the checkpoint context limit by default. |
+
+For the previous SmolLM2 setup, run `MINILLM_BACKEND=transformers MINILLM_MODEL_PATH=models/smollm2-1.7b-instruct .venv/bin/python main.py`.
+
+## Verify and measure
+
+Run `.venv/bin/python -m pytest -q` for CPU tests. [Guide commands](guide/README.md) cover the GPU checks, profiling and matched MiniLLM/vLLM timing. The [Section 07 results](benchmarks/baseline/) use 1,024 input IDs and 128 outputs. To inspect them without a GPU, run `.venv/bin/python -m guide.baseline compare --recorded`.
 
 ## Responses API
 
 ```bash
 curl http://127.0.0.1:8123/v1/responses \
   -H 'Content-Type: application/json' \
-  -d '{"model":"smollm2-1.7b-instruct","input":"Hello!","max_output_tokens":64}'
+  -d '{"model":"qwen3-8b","input":"Hello!","max_output_tokens":64}'
 ```
 
 The same endpoint can be called with an OpenAI client by setting its base URL to `http://127.0.0.1:8123/v1` and providing any nonempty API key:
@@ -27,14 +47,14 @@ from openai import OpenAI
 
 client = OpenAI(base_url="http://127.0.0.1:8123/v1", api_key="unused")
 first = client.responses.create(
-    model="smollm2-1.7b-instruct",
+    model="qwen3-8b",
     input="My name is Avery.",
     max_output_tokens=64,
 )
 print(first.output_text)
 
 second = client.responses.create(
-    model="smollm2-1.7b-instruct",
+    model="qwen3-8b",
     previous_response_id=first.id,
     input="What is my name?",
     max_output_tokens=64,
@@ -42,7 +62,7 @@ second = client.responses.create(
 print(second.output_text)
 ```
 
-The endpoint accepts a text `input` or an array of simple `{role, content}` messages. For follow-up turns, use `previous_response_id` or send the full message history. `instructions` provides a system message for the current request; resend it on follow-ups if needed. `store` defaults to `true`; `store: false` prevents later retrieval or continuation by that response ID. The server keeps at most 128 responses in memory, evicts the oldest, and loses them on restart. It does not retain GPU KV cache for these responses.
+The endpoint accepts a text `input` or an array of simple `{role, content}` messages. For follow-up turns, use `previous_response_id` or send the full message history. `instructions` provides a system message for the current request. Resend it on follow-ups if needed. `store` defaults to `true`. Setting `store: false` prevents later retrieval or continuation by that response ID. The server keeps at most 128 responses in memory, evicts the oldest, and loses them on restart. Each generation starts with an empty logical KV cache. Stored history is tokenized again on the next turn.
 
 This text-only subset supports greedy output, `max_output_tokens` (default 128, maximum 1024), `temperature=0`, and `stream=false`. Unsupported request fields are rejected. Streaming, sampling, tools, and multimodal content are planned for later milestones.
 

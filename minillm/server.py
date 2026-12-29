@@ -9,6 +9,7 @@ from minillm.inference import (
     ContextLimitExceeded,
     InferenceEngine,
 )
+from minillm.tokenizer import DEFAULT_MODEL
 from minillm.responses import ResponseStore, StoredResponse
 from minillm.schemas import (
     CreateResponseRequest,
@@ -18,16 +19,17 @@ from minillm.schemas import (
     ResponseUsage,
 )
 
-MODEL_PATH = os.environ.get(
-    "MINILLM_MODEL_PATH",
-    "models/smollm2-1.7b-instruct",
-)
+MODEL_PATH = os.environ.get("MINILLM_MODEL_PATH", str(DEFAULT_MODEL))
+BACKEND = os.environ.get("MINILLM_BACKEND", "minillm")
+CAPACITY = os.environ.get("MINILLM_CONTEXT_LENGTH")
 MODEL_NAME = os.environ.get("MINILLM_MODEL_NAME", Path(MODEL_PATH).name)
 MODEL_CREATED = int(time.time())
 
 app = FastAPI()
 response_store = ResponseStore(max_responses=128)
-engine = InferenceEngine(MODEL_PATH)
+engine = InferenceEngine(
+    MODEL_PATH, backend=BACKEND, capacity=int(CAPACITY) if CAPACITY is not None else None,
+)
 
 
 @app.get("/health")

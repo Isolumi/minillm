@@ -15,3 +15,6 @@ dist/
 # Downloaded model files and personal planning notes
 /models/
 /docs/superpowers/
+
+# Local verification and performance runs
+/benchmarks/runs/

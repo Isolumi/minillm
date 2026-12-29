@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "minillm"
 version = "0.1.0"
-description = "Add your description here"
+description = "Single-GPU Qwen3 inference engine and text generation API"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
@@ -32,4 +32,5 @@ reference = [
 include = ["minillm*"]
 
 [tool.pytest.ini_options]
+pythonpath = ["."]
 testpaths = ["tests"]
