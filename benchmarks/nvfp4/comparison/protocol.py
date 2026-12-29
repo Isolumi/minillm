@@ -1,0 +1,111 @@
+"""Check inputs, outputs, and timing boundaries before comparing independent launches."""
+
+import hashlib
+import json
+import math
+from collections import defaultdict
+from pathlib import Path
+from statistics import fmean
+
+from benchmarks.forktree.data import digest
+from benchmarks.forktree.engine import REQUEST
+from benchmarks.forktree.native import CONTEXT, VOCAB
+
+STOPS = frozenset(REQUEST["stop_ids"])
+
+
+def sequence(row):
+    stop = row["terminal_id"]
+    return row["output_ids"] + ([] if stop is None else [stop])
+
+
+def validate(batch, group, cases, rows):
+    limit = 128 if group == "short" else 512
+    if batch["input_sha"] != digest(cases) or batch["limit"] != limit:
+        raise ValueError(f"Wrong input set or token limit for {group}")
+    for case, row in zip(cases, rows, strict=True):
+        prompt_size = len(case["prompt"])
+        if (
+            case["index"] != row["index"]
+            or row.get("prompt_length", prompt_size) != prompt_size
+            or prompt_size + limit > CONTEXT
+            or row.get("cached_tokens", 0)
+        ):
+            raise ValueError(f"Changed prompt or prefix reuse in {group}")
+        visible, stop = row["output_ids"], row["terminal_id"]
+        if any(x in STOPS or not 0 <= x < VOCAB for x in visible):
+            raise ValueError("Invalid token in visible reply")
+        if (stop is None and len(visible) != limit) or (
+            stop is not None and (stop not in STOPS or len(visible) >= limit)
+        ):
+            raise ValueError("Invalid stop or truncated reply")
+        if not math.isfinite(row["total_ms"]) or row["total_ms"] <= 0:
+            raise ValueError("Invalid request duration")
+
+
+def average(launches):
+    """Average per-request wall time only when all greedy replies and stops match."""
+    result = []
+    for trials in zip(*launches, strict=True):
+        first = trials[0]
+        for row in trials[1:]:
+            if row["index"] != first["index"] or sequence(row) != sequence(first):
+                raise ValueError("Greedy output changed between launches")
+        result.append(dict(first, total_ms=fmean(row["total_ms"] for row in trials)))
+    return result
+
+
+def external(data, name):
+    if not (
+        data["engine"] == name
+        and data["batch_size"] == 1
+        and data["greedy"]
+        and not data["thinking"]
+        and not data["prefix_reuse"]
+        and set(data["stop_ids"]) == STOPS
+        and data["context"] == CONTEXT
+        and data["configuration"]["input_tokenizer_revision"] == REQUEST["revision"]
+    ):
+        raise ValueError("Rival settings or input tokenizer changed")
+
+
+def collect(name, files, inputs):
+    paths = []
+    for source in map(Path, files):
+        if source.is_dir():
+            paths.extend(sorted(source.glob(f"{name}.*.results.json")))
+        else:
+            paths.append(source)
+    if not paths or len({p.resolve() for p in paths}) != len(paths):
+        raise ValueError(f"Missing or duplicated files for {name}")
+    runs, proof = defaultdict(list), []
+    config = None
+    for path in paths:
+        raw = path.read_bytes()
+        data = json.loads(raw)
+        if "groups" in data:
+            if data["environment"]["model_revision"] != REQUEST["revision"]:
+                raise ValueError("MiniLLM checkpoint changed")
+            settings = data["policies"][name]
+            batches = data["groups"]
+            records = {g: b["rows"][name] for g, b in batches.items()}
+        else:
+            if data["group"] not in inputs or data["group"].startswith("dev_"):
+                continue
+            external(data, name)
+            settings = data["configuration"]
+            batches = {data["group"]: data}
+            records = {data["group"]: data["rows"]}
+        if config is not None and config != settings:
+            raise ValueError(f"Changed configuration for {name}")
+        config = settings
+        for group, batch in batches.items():
+            if group.startswith("dev_"):
+                raise ValueError("Do not report development prompts as test prompts")
+            rows = records[group]
+            validate(batch, group, inputs[group], rows)
+            runs[group].append(rows)
+        proof.append({"file": path.name, "sha256": hashlib.sha256(raw).hexdigest()})
+    if not runs:
+        raise ValueError(f"No scored runs for {name}")
+    return {g: average(v) for g, v in runs.items()}, proof

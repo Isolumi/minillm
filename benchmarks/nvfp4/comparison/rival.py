@@ -1,0 +1,151 @@
+"""Run the strongest vLLM sweep configurations in a separate vLLM environment."""
+
+import argparse
+import hashlib
+import json
+import os
+import time
+from importlib.metadata import version
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REQUEST = json.loads((HERE.parents[1] / "baseline/request.json").read_bytes())
+NVREV = "ccd10a893cbca613259517c3efe08e151ddf2b8e"
+DSREV = "8429d5d3d08f094eaff98bc6f542c96df82bf0a9"
+STOP = REQUEST["stop_ids"]
+
+
+def load(path, draft_length, precision):
+    os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"
+    from vllm import LLM, SamplingParams
+
+    settings = {
+        "model": str(path / "nv_kv16"),
+        "dtype": "bfloat16",
+        "kv_cache_dtype": "auto",
+        "max_model_len": 1152,
+        "max_num_seqs": 1,
+        "enable_prefix_caching": False,
+        "gpu_memory_utilization": 0.85,
+        "generation_config": "vllm",
+        "disable_log_stats": True,
+        "seed": 0,
+        "skip_tokenizer_init": True,
+        "performance_mode": "interactivity",
+        "speculative_config": {
+            "method": "dspark",
+            "model": str(path / ("flat_dspark" if precision == "fp8" else "spark4body")),
+            "num_speculative_tokens": draft_length,
+            "dspark_draft_topk": 512,
+            "quantization": "fp8" if precision == "fp8" else "modelopt_fp4",
+        },
+    }
+    model = LLM(**settings)
+    sampling = {
+        n: SamplingParams(temperature=0.0, max_tokens=n, stop_token_ids=STOP, detokenize=False)
+        for n in (32, 128, 512)
+    }
+
+    def generate(prompt, limit):
+        response = model.generate([{"prompt_token_ids": prompt}], sampling[limit], use_tqdm=False)[
+            0
+        ]
+        if response.num_cached_tokens or list(response.prompt_token_ids) != prompt:
+            raise ValueError("Cache reuse or prompt mismatch")
+        reply = response.outputs[0]
+        return list(reply.token_ids), {
+            "cached_tokens": response.num_cached_tokens,
+            "finish_reason": reply.finish_reason,
+        }
+
+    info = dict(
+        settings,
+        source="nvidia/Qwen3-8B-NVFP4",
+        checkpoint_revision=NVREV,
+        draft_revision=DSREV,
+        input_tokenizer_revision=REQUEST["revision"],
+    )
+    return generate, info
+
+
+def measure(rows, limit, generate):
+    results = []
+    for row in rows:
+        prompt = row["prompt"]
+        start = time.perf_counter()
+        output, feedback = generate(prompt, limit)
+        elapsed = (time.perf_counter() - start) * 1000
+        stop = output.pop() if output and output[-1] in STOP else None
+        if set(output).intersection(STOP) or (stop is None and len(output) != limit):
+            raise ValueError("Expected the terminal ID or the token limit")
+        results.append(
+            dict(
+                index=row["index"],
+                prompt_length=len(prompt),
+                output_ids=output,
+                terminal_id=stop,
+                total_ms=elapsed,
+                **feedback,
+            )
+        )
+    return results
+
+
+def run(args):
+    inputs = json.loads((args.path / "data.json").read_bytes())
+    warm = [REQUEST["ids"], *json.loads((HERE / "warmup.json").read_bytes())]
+    args.out.mkdir(parents=True, exist_ok=True)
+    name = f"v_ds_{args.length}_512_{args.precision}"
+    generate, settings = load(args.path.resolve(), args.length, args.precision)
+    for group in args.groups:
+        path = args.out / f"{name}.{group}.results.json"
+        if path.exists():
+            raise FileExistsError(path)
+        rows = inputs[group]
+        limit = 128 if group == "short" else 512
+        prompts, budget = warm, 128 if group == "short" else 32
+        if group.endswith("math") and group.replace("math", "instructions") in args.groups:
+            prompts = []
+        elif group == "math64":
+            prompts = [x["prompt"] for x in rows[:2]]
+        elif group == "format":
+            prompts = warm[1:]
+        for prompt in prompts:
+            generate(prompt, budget)
+        records = measure(rows, limit, generate)
+        inputs_json = json.dumps([(x["index"], x["prompt"]) for x in rows], separators=(",", ":"))
+        trial = {
+            "engine": name,
+            "group": group,
+            "configuration": settings,
+            "environment": {
+                "mp": os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"],
+                "packages": {
+                    k: version(k) for k in ("vllm", "torch", "triton", "flashinfer-python")
+                },
+            },
+            "greedy": True,
+            "thinking": False,
+            "batch_size": 1,
+            "context": 1152,
+            "stop_ids": STOP,
+            "limit": limit,
+            "prefix_reuse": False,
+            "input_sha": hashlib.sha256(inputs_json.encode()).hexdigest(),
+            "warmups": len(prompts),
+            "warmup_limit": budget,
+            "rows": records,
+        }
+        with path.open("x") as file:
+            json.dump(trial, file, allow_nan=False)
+        print(group, len(records), flush=True)
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--path", type=Path, required=True)
+    cli.add_argument("--out", type=Path, required=True)
+    cli.add_argument("--length", type=int, choices=(7, 9, 11, 13, 15), default=15)
+    cli.add_argument("--precision", choices=("fp8", "nv4_body"), default="fp8")
+    cli.add_argument("--groups", nargs="+", default=["instructions", "math"])
+    run(cli.parse_args())

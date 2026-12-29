@@ -1,0 +1,78 @@
+import json
+
+import pytest
+
+from benchmarks.forktree.data import digest
+from benchmarks.nvfp4.comparison import paired, protocol, rival, stage
+
+
+def result(ids, elapsed=1, stop=151645):
+    return {"index": 42, "output_ids": ids, "total_ms": elapsed, "terminal_id": stop}
+
+
+def test_offline_scoring_never_exports_answers():
+    item = {"index": 42, "prompt": [1, 2, 3], "expected": "42", "tag": "format"}
+    data = stage.export({"dev_math": [item], "dev_instructions": [item]})
+    assert data["pilot_math"] == data["dev_math"] == [{"index": 42, "prompt": [1, 2, 3]}]
+
+
+def test_time_ratios_and_throughput_differ_with_output_lengths():
+    # Three visible tokens in two ms vs two tokens in four ms. Stops are hidden.
+    a, b = [result([1]), result([2, 3])], [result([1], 2), result([3], 2)]
+    metrics = paired.relative([a[:1], a[1:]], [b[:1], b[1:]])
+    assert metrics["speedup"] == 3
+    assert metrics["wall_time_ratio"] == 2
+    assert metrics["speedup_95"] == [3, 3]
+    assert paired.exact(a, b)["identical_replies_and_stops"] == 1
+    assert paired.exact(a[:1], [result([1], stop=151643)])["identical_replies_and_stops"] == 0
+
+
+def test_diagnostics_keep_all_requests_in_primary_estimate():
+    rows = [result([0] * 12), result([3], stop=None), result([2])]
+    report = paired.relative([rows], [rows])
+    assert report["requests"] == 3
+    assert report["neither_repeated"]["requests"] == 2
+    assert report["both_stopped_without_repetition"]["requests"] == 1
+    task = paired.grade([[0, 1, 1]], [[1, 0, 1]])
+    assert task["gained"] == task["lost"] == 1
+    assert task["percentage_points"] == 0
+
+
+def test_averaging_checks_each_reply_and_stop():
+    a = [[result([1], 4)], [result([1], 2)]]
+    assert protocol.average(a) == [result([1], 3)]
+    for alt in (result([1], stop=151643), result([2])):
+        with pytest.raises(ValueError, match="output changed"):
+            protocol.average([*a, [alt]])
+
+
+def test_raw_ids_and_stops_match_between_protocols(tmp_path):
+    prompts = [{"index": 42, "prompt": [1, 2]}]
+    rows = rival.measure(prompts, 512, lambda p, n: ([3, 151645], {"cached_tokens": 0}))
+    batch = {"input_sha": digest(prompts), "limit": 512}
+    protocol.validate(batch, "math", prompts, rows)
+    assert protocol.sequence(rows[0]) == [3, 151645]
+    for changes in (
+        {"cached_tokens": 1},
+        {"terminal_id": None},
+        {"total_ms": float("inf")},
+        {"index": 1},
+    ):
+        with pytest.raises(ValueError):
+            protocol.validate(batch, "math", prompts, [{**rows[0], **changes}])
+    path = tmp_path / "trial.json"
+    path.write_text(
+        json.dumps(
+            {
+                "environment": {"model_revision": rival.REQUEST["revision"]},
+                "policies": {"compact": {}},
+                "groups": {"math": {**batch, "rows": {"compact": rows}}},
+            }
+        )
+    )
+    inputs = {"math": prompts}
+    assert protocol.collect("compact", [path], inputs)[0] == {"math": rows}
+    with pytest.raises(ValueError, match="duplicated"):
+        protocol.collect("compact", [path, path], inputs)
+    with pytest.raises(ValueError, match="input"):
+        protocol.collect("compact", [path], {"math": [dict(prompts[0], prompt=[3])]})

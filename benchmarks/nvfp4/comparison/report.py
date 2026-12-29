@@ -1,0 +1,134 @@
+"""Compare local raw trial files and rival result directories, then grade offline."""
+
+import argparse
+import json
+import subprocess
+from collections import defaultdict
+from pathlib import Path
+
+from tokenizers import Tokenizer
+
+from benchmarks.forktree.data import WORK, cases, grade
+from minillm.tokenizer import DEFAULT_MODEL
+
+from . import paired
+from .protocol import collect
+
+TIMED = {
+    "primary": ("instructions", "math"),
+    "reserve": ("reserve_instructions", "reserve_math"),
+    "fresh": ("fresh_instructions", "fresh_math"),
+    "short": ("short",),
+}
+SEEN = ("instructions", "format", "reserve_instructions", "math", "math64", "reserve_math", "short")
+FRESH = ("fresh_instructions", "fresh_math", "extra_math")
+TASKS = {
+    "primary_strict": ("instructions",),
+    "primary_math": ("math",),
+    "fresh_strict": ("fresh_instructions",),
+    "fresh_math": ("fresh_math", "extra_math"),
+    "all_strict": ("instructions", "format", "reserve_instructions", "fresh_instructions"),
+    "all_math": ("math", "math64", "reserve_math", "fresh_math", "extra_math"),
+}
+
+
+def score(args, results, prompts):
+    tokenizer = Tokenizer.from_file(str(args.model / "tokenizer.json"))
+    strict = {}
+    values = {name: defaultdict(list) for name in results}
+    for name, groups in results.items():
+        for group, rows in groups.items():
+            if group == "short":
+                continue
+            for case, row in zip(prompts[group], rows, strict=True):
+                text = tokenizer.decode(row["output_ids"])
+                if "math" in group:
+                    values[name][group].append(int(grade(case, text)))
+                else:
+                    strict.setdefault((name, group), []).append((row["index"], text))
+    if strict:
+        # No model access in the checker and no checker imports in the runtime.
+        lines = "".join(json.dumps(item) + "\n" for batch in strict.values() for item in batch)
+        process = subprocess.run(
+            [
+                args.grader,
+                Path(__file__).with_name("strict.py"),
+                args.fork / "ifeval/ifeval_input_data.jsonl",
+            ],
+            input=lines,
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+        if process.returncode:
+            raise RuntimeError(process.stderr)
+        marks = list(map(int, process.stdout.splitlines()))
+        if len(marks) != sum(map(len, strict.values())) or set(marks) - {0, 1}:
+            raise ValueError("Unexpected IFEval checker output")
+        it = iter(marks)
+        for (name, group), batch in strict.items():
+            values[name][group] = [next(it) for _ in batch]
+    return values
+
+
+def flatten(data, groups):
+    return [r for g in groups for r in data[g]]
+
+
+def report(args):
+    prompts = cases(args.fork, args.model, remaining=True)
+    outputs, files = {}, {}
+    for name, *sources in args.data:
+        if not sources or name in outputs:
+            raise ValueError("Each --data requires one unique policy name followed by its files")
+        outputs[name], files[name] = collect(name, sources, prompts)
+    ref, baseline = outputs["reference"], outputs[args.against]
+    scores = score(args, outputs, prompts)
+    result = {"against": args.against, "sources": files, "timing": {}, "quality": {}}
+    for label, groups in TIMED.items():
+        if not all(g in baseline for g in groups):
+            continue
+        table = result["timing"][label] = {}
+        for name, batch in outputs.items():
+            if not all(g in batch for g in groups):
+                continue
+            entry = table[name] = paired.timing(flatten(batch, groups))
+            if len(groups) > 1:
+                entry["groups"] = {g: paired.timing(batch[g]) for g in groups}
+            if name != args.against:
+                entry["relative"] = paired.relative(
+                    [batch[g] for g in groups], [baseline[g] for g in groups]
+                )
+            print(label, name, round(entry["tokens_s"], 2))
+    for name, groups in outputs.items():
+        section = result["quality"][name] = {}
+        for label, keys in TASKS.items():
+            if all(g in scores[name] and g in scores["reference"] for g in keys):
+                section[label] = paired.grade(
+                    [scores[name][g] for g in keys], [scores["reference"][g] for g in keys]
+                )
+        for label, keys in {
+            "primary": TIMED["primary"],
+            "initial": SEEN,
+            "fresh": FRESH,
+            "all": SEEN + FRESH,
+        }.items():
+            if all(g in groups and g in ref for g in keys):
+                section[label + "_exact"] = paired.exact(flatten(groups, keys), flatten(ref, keys))
+    return result
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--model", type=Path, default=DEFAULT_MODEL)
+    cli.add_argument("--fork", type=Path, default=WORK)
+    cli.add_argument(
+        "--grader", type=Path, required=True, help="Python with Google's instruction_following_eval"
+    )
+    cli.add_argument("--against", required=True)
+    cli.add_argument(
+        "--data", action="append", nargs="+", required=True, help="Policy followed by raw paths"
+    )
+    cli.add_argument("--out", type=Path, required=True)
+    args = cli.parse_args()
+    args.out.write_text(json.dumps(report(args), indent=2, allow_nan=False) + "\n")
