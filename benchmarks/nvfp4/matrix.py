@@ -6,13 +6,14 @@ import math
 
 import torch
 
+from benchmarks.forktree.engine import SPAN
 from benchmarks.forktree.native import check, pointers
 
 FP, BF = torch.float16, torch.bfloat16
 COMMON = {(6144, 4096), (4096, 4096), (24576, 4096), (4096, 12288)}
 SHAPES = {
     15: COMMON | {(98304, 4096)},
-    32: COMMON | {(151936, 2560), (151936, 4096), (4096, 20480), (10240, 4096)},
+    32: COMMON | {(151936, 1536), (151936, 2560), (151936, 4096), (4096, 20480), (10240, 4096)},
 }
 
 
@@ -27,6 +28,7 @@ def library(work):
     lib.project.argtypes = [p] * 6 + [i, i, i, f]
     lib.stream_project.argtypes = lib.project.argtypes
     lib.select32.argtypes = [p] * 4
+    lib.tree_pack.argtypes = [p] * 9 + [f]
     return lib
 
 
@@ -131,6 +133,25 @@ class Matrix:
             )
         )
         return self._project(), out
+
+    def attend(self, q, cache, pos, tree, paths):
+        """One block per node and KV head. No path indices for contiguous causal replay."""
+        if self.rows != 32 or self.k != 4096 or self.n != 4096:
+            raise ValueError("Tree attention needs the target output projection")
+        _require(q, (1, 32, 32, 128), (FP,))
+        for t in (cache.keys, cache.values):
+            _require(t, (SPAN, 8, 128), (FP,))
+        _require(pos, (32,), (torch.long,))
+        _require(tree, (3, 32), (torch.long,))
+        if paths is not None:
+            _require(paths, (32, 32), (torch.int32,))
+        check(
+            self.lib.tree_pack(
+                *pointers(q, cache.keys, cache.values, pos, tree, paths, *self.x),
+                1 / self.activation_scale,
+            )
+        )
+        return self._project()
 
     def gate(self, up):
         if self.k != 12288:

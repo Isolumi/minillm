@@ -19,9 +19,9 @@ def audit(args):
     source = args.source or args.policy
     matching = source == args.policy
     # Only pack the verifier. No draft weights are needed for teacher forcing.
-    args.policies = [args.policy if args.policy in ("compact", "rank4") else "target4"]
+    args.policies = [args.policy]
     inputs = cases(args.fork, args.model, remaining=True)
-    engine, _ = prepare_engine(args)
+    engine, _ = prepare_engine(args, draft=False)
     report = []
     try:
         configure(engine, args.policy, draft=False)
@@ -36,8 +36,8 @@ def audit(args):
                 raise ValueError(f"Missing or unexpected policy in {path}")
             if (
                 matching
-                and args.policy == "rank4"
-                and trial["environment"].get("basis_sha") != engine.output_projection[2]
+                and engine.basis is not None
+                and trial["environment"].get("basis_sha") != engine.basis[2]
             ):
                 raise ValueError("Unexpected reduced output projection")
             groups = {}
@@ -73,12 +73,10 @@ def audit(args):
 
 if __name__ == "__main__":
     cli = parser(__doc__)
-    cli.add_argument(
-        "--policy", choices=["compact", "both4", "target4", "stream4", "rank4"], default="both4"
-    )
+    cli.add_argument("--policy", choices=[k for k in POLICIES if k != "draft4"], default="both4")
     cli.add_argument(
         "--source",
-        choices=["reference", "both4"],
+        choices=["reference", *POLICIES],
         help="Measure prediction agreement at every saved prefix even after a disagreement. Default checks the policy against its own output and requires zero mismatches.",
     )
     cli.add_argument("files", nargs="+", type=Path)

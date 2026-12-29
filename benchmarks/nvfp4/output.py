@@ -1,4 +1,4 @@
-"""Shortlist all 151,936 candidates and rescore the top 32 in the original basis."""
+"""Score all 151,936 output rows, then rerank a shortlist in the original FP16 basis."""
 
 import hashlib
 
@@ -14,6 +14,9 @@ from .matrix import Matrix, _require
 
 RANK = 2560
 COUNT = 32
+TILED_RANK = 1536
+BUCKETS, KEEP = 64, 4
+STRIDE = 25117  # Coprime to 151,936. No candidate gets dropped by this permutation.
 
 
 def factors(hidden, weight, rank):
@@ -48,12 +51,17 @@ def fit_output(hidden, weight, work):
     )
 
 
-def load_output(lib, weight, work):
+def load_output(lib, weight, work, *, buckets=False):
     path = work / "output.safetensors"
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     basis = load_file(path, device="cuda")
     for key in ("project", "dual"):
         _require(basis[key], (4096, RANK), (torch.float16,))
+    if buckets:
+        for key in ("project", "dual"):
+            basis[key] = basis[key][:, :TILED_RANK].contiguous()
+        order = torch.arange(VOCAB, device=weight.device) * STRIDE % VOCAB
+        weight = weight.index_select(0, order)
     matrix = Matrix(lib, weight @ basis["dual"], WIDTH, basis["amax"].item())
     return basis["project"], matrix, digest
 
@@ -77,10 +85,49 @@ def _winner(Score, IDs, Y, K: tl.constexpr):
     tl.store(Y + row, tl.min(tl.where(z == best, token, 151936), axis=0))
 
 
-def choose(lib, last, approx, head):
-    ids = top32(lib, approx)
+@triton.jit
+def _buckets(
+    X, IDs, V: tl.constexpr, N: tl.constexpr, K: tl.constexpr, T: tl.constexpr, STRIDE: tl.constexpr
+):
+    pid = tl.program_id(0)
+    row = pid // N
+    start = pid % N * (V // N)
+    c = tl.arange(0, T)
+    # Positive integer order keys for finite half values. Lower bucket
+    # offsets win ties. The permutation back to token IDs needs 64 bits.
+    x = tl.load(X + row * V + start + c, c < V // N, 0.0)
+    bits = x.to(tl.uint16, bitcast=True).to(tl.int32)
+    bits = tl.where(bits == 32768, 0, bits)
+    mag = tl.where(bits >= 32768, bits ^ 65535, bits + 32768)
+    order = tl.where(c < V // N, (mag << 14) + (16383 - c), 0)
+    for j in tl.static_range(K):
+        i = 16383 - (tl.max(order, 0) & 16383)
+        tl.store(IDs + pid * K + j, ((start.to(tl.int64) + i) * STRIDE) % V)
+        order = tl.where(c == i, 0, order)
+
+
+def bucket_ids(logits):
+    """Keep four scores per shuffled vocabulary bucket, in original model IDs."""
+    _require(logits, (WIDTH, VOCAB), (torch.float16,))
+    ids = torch.empty((WIDTH, BUCKETS * KEEP), dtype=torch.int32, device=logits.device)
+    _buckets[(WIDTH * BUCKETS,)](
+        logits,
+        ids,
+        VOCAB,
+        BUCKETS,
+        KEEP,
+        triton.next_power_of_2(VOCAB // BUCKETS),
+        STRIDE,
+        num_warps=2,
+    )
+    return ids
+
+
+def choose(lib, last, approx, head, *, buckets=False):
+    ids = bucket_ids(approx) if buckets else top32(lib, approx)
+    count = ids.shape[1]
     scores = torch.empty_like(ids, dtype=torch.float16)
-    _dot_candidates[(WIDTH * COUNT,)](last, head, ids, scores, COUNT, num_warps=4)
+    _dot_candidates[(WIDTH * count,)](last, head, ids, scores, count, num_warps=4)
     y = torch.empty(WIDTH, device="cuda", dtype=torch.long)
-    _winner[(WIDTH,)](scores, ids, y, COUNT, num_warps=1)
+    _winner[(WIDTH,)](scores, ids, y, count, num_warps=1)
     return y

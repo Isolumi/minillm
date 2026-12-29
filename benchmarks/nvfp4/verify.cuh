@@ -1,0 +1,215 @@
+// One block handles one speculative node and one GQA group. Four warps
+// split the prefix into 16-key tiles in *logical* order. A depth-d query
+// reads exactly the committed prefix and d+1 entries on its branch.
+// Included after the 16-value NVFP4 encoder in matrix.cu.
+namespace verifier {
+constexpr int W = 4;
+using ID = int64_t;
+constexpr unsigned FULL = ~0u;
+
+__device__ __forceinline__ void dot(float4 &d, uint4 a, uint2 b) {
+    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 "
+                 "{%0,%1,%2,%3},{%4,%5,%6,%7},{%8,%9},{%0,%1,%2,%3};"
+                 : "+f"(d.x), "+f"(d.y), "+f"(d.z), "+f"(d.w)
+                 : "r"(a.x), "r"(a.y), "r"(a.z), "r"(a.w), "r"(b.x), "r"(b.y));
+}
+__device__ __forceinline__ void copy16(uint4 *dest, const uint4 *src) {
+    unsigned addr = __cvta_generic_to_shared(dest);
+    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" ::"r"(addr), "l"(src) : "memory");
+}
+template <bool T> __device__ __forceinline__ uint4 readtile(const uint4 *p) {
+    uint4 r;
+    unsigned addr = __cvta_generic_to_shared(p);
+    if constexpr (T)
+        asm volatile("ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%0,%1,%2,%3},[%4];"
+                     : "=r"(r.x), "=r"(r.y), "=r"(r.z), "=r"(r.w)
+                     : "r"(addr)
+                     : "memory");
+    else
+        asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3},[%4];"
+                     : "=r"(r.x), "=r"(r.y), "=r"(r.z), "=r"(r.w)
+                     : "r"(addr)
+                     : "memory");
+    return r;
+}
+__device__ __forceinline__ unsigned pair_bits(float a, float b) {
+    __half2_raw u = __floats2half2_rn(a, b);
+    return unsigned(u.x) | (unsigned(u.y) << 16);
+}
+// Shuffle a 16-by-8 probability fragment into the B operands for V.T @ P.
+__device__ __forceinline__ unsigned transpose(unsigned a, int g, int u) {
+    int i = (2 * u) * 4 + (g / 2);
+    unsigned x = __shfl_sync(FULL, a, i);
+    unsigned y = __shfl_sync(FULL, a, i + 4);
+    return __byte_perm(x, y, g & 1 ? 0x7632 : 0x5410);
+}
+__device__ __forceinline__ int physical(int logical, int n, int end, const int *path) {
+    if (logical >= end)
+        return 0;
+    if (logical < n || !path)
+        return logical;
+    return n + path[logical - n];
+}
+
+// W warps work on disjoint 16-token chunks of one causal sequence.
+// K @ Q.T produces 16 rows of scores for four query heads that share a
+// KV head. An MMA needs eight columns, so the query loads repeat once.
+// The final reduction ignores the duplicate columns.
+__global__ void attend(const half *__restrict__ q, const half *__restrict__ key,
+                       const half *__restrict__ value, const ID *pos, const ID *tree,
+                       const int *path, unsigned *bits, uint8_t *scales, float inv) {
+    __shared__ uint4 tiles[W][2][256];
+    __shared__ float4 stats[W][2];
+    int row = blockIdx.x / 8, h = blockIdx.x % 8, lane = threadIdx.x % 32, warp = threadIdx.x / 32,
+        g = lane / 4, u = lane % 4;
+    // A null index is the independent causal replay. Its rows form a chain.
+    int n = pos[0], depth = path ? tree[32 + row] : row, end = n + depth + 1;
+    const int *map = path ? path + 32 * row : nullptr;
+    auto ks = reinterpret_cast<const uint4 *>(key + 128 * h);
+    auto vs = reinterpret_cast<const uint4 *>(value + 128 * h);
+    auto qq = reinterpret_cast<const unsigned *>(q + (row * 32 + h * 4 + g % 4) * 128);
+    uint2 qb[8];
+    float4 accum[8] = {};
+#pragma unroll
+    for (int d = 0; d < 8; d++)
+        qb[d] = make_uint2(qq[8 * d + u], qq[8 * d + 4 + u]);
+    float mx = -1e30f, my = -1e30f, sx = 0, sy = 0;
+
+    // Alternate key and value copies. wait_group 1 lets the second copy
+    // proceed during the first MMA. Rotate each row in shared memory so
+    // ldmatrix sees distinct banks. A masked value must be finite, even
+    // with a zero probability. Use row zero outside the visible sequence.
+    auto load = [&](int base, int buf, const uint4 *src) {
+        if (base < end) {
+#pragma unroll
+            for (int i = 0; i < 8; i++) {
+                int j = i * 2 + lane / 16, c = lane % 16;
+                int idx = base + 16 <= n ? base + j : physical(base + j, n, end, map);
+                int at = (j * 16) + (c ^ (j & 7));
+                copy16(&tiles[warp][buf][at], src + 128 * idx + c);
+            }
+        }
+        asm volatile("cp.async.commit_group;");
+    };
+    load(16 * warp, 1, ks);
+
+    for (int base = 16 * warp; base < end; base += W * 16) {
+        load(base, 0, vs);
+        float4 score = {};
+        asm volatile("cp.async.wait_group 1;" ::: "memory");
+        __syncwarp();
+#pragma unroll
+        for (int d = 0; d < 8; d++) {
+            int i = lane % 16;
+            auto k = readtile<false>(&tiles[warp][1][16 * i + ((2 * d + lane / 16) ^ (i & 7))]);
+            dot(score, k, qb[d]);
+        }
+        __syncwarp();
+        load(base + 16 * W, 1, ks);
+        // Keep each warp's running maximum, denominator and numerator.
+        // The scale folds log2(e) into the attention scale 1/sqrt(128).
+        constexpr float t = .12751743082459868f;
+        float x = base + g < end ? score.x * t : -1.e30f,
+              y = base + g < end ? score.y * t : -1.e30f;
+        float z = base + g + 8 < end ? score.z * t : -1.e30f,
+              w = base + g + 8 < end ? score.w * t : -1.e30f;
+        float ax = fmaxf(x, z), ay = fmaxf(y, w);
+#pragma unroll
+        for (int shift = 16; shift >= 4; shift /= 2) {
+            ax = fmaxf(ax, __shfl_xor_sync(FULL, ax, shift));
+            ay = fmaxf(ay, __shfl_xor_sync(FULL, ay, shift));
+        }
+        ax = fmaxf(mx, ax);
+        ay = fmaxf(my, ay);
+        float rx = exp2f(mx - ax), ry = exp2f(my - ay);
+        x = exp2f(x - ax);
+        y = exp2f(y - ay);
+        z = exp2f(z - ax);
+        w = exp2f(w - ay);
+        sx = sx * rx + x + z;
+        sy = sy * ry + y + w;
+        mx = ax;
+        my = ay;
+        uint2 pv = make_uint2(transpose(pair_bits(x, y), g, u), transpose(pair_bits(z, w), g, u));
+        asm volatile("cp.async.wait_group 1;" ::: "memory");
+        __syncwarp();
+#pragma unroll
+        for (int d = 0; d < 8; d++) {
+            int i = (lane & 7) + (lane / 16) * 8;
+            auto a = readtile<true>(&tiles[warp][0][i * 16 + ((2 * d + (lane / 8) % 2) ^ (i & 7))]);
+            auto &v = accum[d];
+            v.x *= rx;
+            v.y *= ry;
+            v.z *= rx;
+            v.w *= ry;
+            dot(v, a, pv);
+        }
+        __syncwarp();
+    }
+    asm volatile("cp.async.wait_group 0;" ::: "memory");
+#pragma unroll
+    for (int shift = 16; shift >= 4; shift /= 2) {
+        sx += __shfl_xor_sync(FULL, sx, shift);
+        sy += __shfl_xor_sync(FULL, sy, shift);
+    }
+    // Merge the four partial softmaxes using their common maximum.
+    // The low two column pairs hold the four distinct query heads.
+    if (lane < 2)
+        stats[warp][lane] = make_float4(mx, my, sx, sy);
+    if (u < 2) {
+#pragma unroll
+        for (int d = 0; d < 8; d++)
+            reinterpret_cast<float4 *>(tiles[warp][0])[d * 16 + g * 2 + u] = accum[d];
+    }
+    __syncthreads();
+    __shared__ __align__(16) half packed[512];
+    static_assert(W * 32 == 128);
+    {
+        int ix = threadIdx.x;
+        int head = (ix % 2) * 2, col = ix / 16 * 16 + (ix / 2) % 8;
+        float ax = -1e30f, ay = -1e30f, sx = 0, sy = 0;
+        float4 a = {};
+#pragma unroll
+        for (int j = 0; j < W; j++) {
+            auto v = stats[j][ix % 2];
+            ax = fmaxf(ax, v.x);
+            ay = fmaxf(ay, v.y);
+        }
+#pragma unroll
+        for (int j = 0; j < W; j++) {
+            auto v = stats[j][ix % 2];
+            float rx = exp2f(v.x - ax), ry = exp2f(v.y - ay);
+            auto partial = reinterpret_cast<float4 *>(tiles[j][0])[ix];
+            sx += v.z * rx;
+            sy += v.w * ry;
+            a.x += partial.x * rx;
+            a.y += partial.y * ry;
+            a.z += partial.z * rx;
+            a.w += partial.w * ry;
+        }
+        auto y = packed + head * 128 + col;
+        y[0] = half(a.x / sx);
+        y[8] = half(a.z / sx);
+        y[128] = half(a.y / sy);
+        y[136] = half(a.w / sy);
+    }
+    // Form the out-projection input without sending the FP16 result
+    // through global memory. One warp packs this 512-element group.
+    __syncthreads();
+    if (threadIdx.x < 32) {
+        auto a = reinterpret_cast<const Block<half> *>(packed)[threadIdx.x];
+        encode<false>(a, bits, scales, row, h * 32 + threadIdx.x, 4096, inv);
+    }
+}
+
+} // namespace verifier
+
+extern "C" int tree_pack(cudaStream_t stream, const half *q, const half *k, const half *v,
+                         const int64_t *pos, const int64_t *tree, const int *path, unsigned *bits,
+                         uint8_t *scales, float inv) {
+    if (!(inv > 0))
+        return -1;
+    verifier::attend<<<256, 32 * verifier::W, 0, stream>>>(q, k, v, pos, tree, path, bits, scales,
+                                                           inv);
+    return cudaGetLastError();
+}

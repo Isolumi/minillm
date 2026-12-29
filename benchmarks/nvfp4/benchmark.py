@@ -23,14 +23,16 @@ from minillm.tokenizer import DEFAULT_MODEL
 from .calibration import load_calibration
 from .engine import Engine
 from .matrix import library
-from .output import RANK, load_output
+from .output import BUCKETS as OUTPUT_BUCKETS
+from .output import KEEP as OUTPUT_KEEP
+from .output import RANK, TILED_RANK, load_output
 from .search import BUCKETS, SHORTLIST, BucketSearch
 
 HERE = Path(__file__).resolve().parent
 WORK = Path("benchmarks/runs/nvfp4")
 CONTROL = "compact"
-# Only the decode projections vary. The two intermediate configurations
-# separate target arithmetic from changes in draft acceptance.
+# The first four configurations independently switch the two sets of decode
+# projections. Later trials build on both4. Values are (target, draft).
 MODES = {
     "compact": (False, False),
     "draft4": (False, True),
@@ -38,6 +40,8 @@ MODES = {
     "both4": (True, True),
     "stream4": (True, True),
     "rank4": (True, True),
+    "tiled4": (True, True),
+    "bucket4": (True, True),
 }
 POLICIES = {
     name: {
@@ -47,10 +51,20 @@ POLICIES = {
         "calibrated": target,
         **(
             {"defer_residual": True, "native_top32": True, "evict_weights_first": True}
-            if name in ("stream4", "rank4")
+            if name in ("stream4", "rank4", "tiled4", "bucket4")
             else {}
         ),
-        **({"output_rank": RANK} if name == "rank4" else {}),
+        **({"output_rank": RANK} if name in ("rank4", "tiled4") else {}),
+        **({"attention_warps": 4, "fused_prefill": True} if name in ("tiled4", "bucket4") else {}),
+        **(
+            {
+                "output_rank": TILED_RANK,
+                "output_buckets": OUTPUT_BUCKETS,
+                "output_keep": OUTPUT_KEEP,
+            }
+            if name == "bucket4"
+            else {}
+        ),
         **({"shortlist": SHORTLIST, "buckets": BUCKETS} if draft else {}),
     }
     for name, (target, draft) in MODES.items()
@@ -60,13 +74,13 @@ POLICIES = {
 def source_sha():
     h = hashlib.sha256()
     for path in sorted(HERE.iterdir()):
-        if path.suffix in (".py", ".cu", ".sh") and path.name != "report.py":
+        if path.suffix in (".py", ".cu", ".cuh", ".sh") and path.name != "report.py":
             h.update(path.name.encode())
             h.update(path.read_bytes())
     return h.hexdigest()
 
 
-def prepare_engine(args, *, engine=Engine):
+def prepare_engine(args, *, engine=Engine, draft=True):
     prepare_fork(args.fork, offline=True)
     path = prepare(args.pctree, offline=True)
     verify_target(args.model)
@@ -78,11 +92,13 @@ def prepare_engine(args, *, engine=Engine):
             p.pack_target(lib)
             if not args.local:
                 load_calibration(args.work, p.target_blocks)
-        if "rank4" in args.policies:
-            if args.local:
-                raise ValueError("rank4 requires calibration")
-            p.output_projection = load_output(lib, p.head, args.work)
-        if any(MODES[name][1] for name in args.policies):
+        ranks = {POLICIES[k].get("output_rank") for k in args.policies} - {None}
+        if args.local and ranks:
+            raise ValueError("A reduced output projection requires calibration")
+        p.bases = {
+            r: load_output(lib, p.head, args.work, buckets=(r == TILED_RANK)) for r in sorted(ranks)
+        }
+        if draft and any(MODES[name][1] for name in args.policies):
             p.pack_draft(lib, path, weights)
             p.bucket_planner = planner(args.work, name="bucket.so", shortlist=SHORTLIST)
         return p, weights
@@ -93,8 +109,11 @@ def prepare_engine(args, *, engine=Engine):
 
 def configure(p, name, *, draft=True):
     p.target4 = MODES[name][0]
-    p.deferred = name in ("stream4", "rank4")
-    p.basis = p.output_projection if name == "rank4" else None
+    cfg = POLICIES[name]
+    p.deferred = cfg.get("defer_residual", False)
+    p.tiled = "attention_warps" in cfg
+    p.use_buckets = "output_buckets" in cfg
+    p.basis = p.bases.get(cfg.get("output_rank"))
     p.draft4 = draft and MODES[name][1]
     if p.deferred:
         p.target_blocks = [b.streamed() for b in p.target_blocks]
@@ -139,8 +158,8 @@ def run(args):
         runners = {name: variant(p, weights, name, args.pctree).generate for name in args.policies}
         policies = POLICIES
         extra = {}
-        if "rank4" in args.policies:
-            extra["basis_sha"] = p.output_projection[2]
+        if p.bases:
+            extra["basis_sha"] = next(iter(p.bases.values()))[2]
         if any(MODES[k][1] for k in args.policies):
             extra["bucket_sha"] = hashlib.sha256((args.work / "bucket.so").read_bytes()).hexdigest()
         if args.local:

@@ -340,3 +340,87 @@ def test_scaled_qkv_matches_original_cache_and_queries(lib):
     assert torch.equal(q, fused)
     assert torch.equal(caches[0].keys, caches[1].keys)
     assert torch.equal(caches[0].values, caches[1].values)
+
+
+@torch.inference_mode()
+def test_tiled_attention_reads_only_visible_positions_and_preserves_branch_order(lib):
+    from benchmarks.forktree.engine import CONTEXT, SPAN
+    from benchmarks.forktree.kernels import paths
+
+    torch.manual_seed(5090)
+
+    def sample(*shape):
+        return torch.randn(*shape, dtype=torch.float16, device="cuda")
+
+    m = Matrix(lib, sample(4096, 4096), 32, 8.0)
+    q = sample(1, 32, 32, 128)
+    idx = torch.arange(32, device="cuda")
+    # Two separate branches with alternating physical slots and a shared root.
+    parent = [0, 0] + list(range(30))
+    ancestors = [[0]]
+    for i in range(1, 32):
+        ancestors.append(ancestors[parent[i]] + [i])
+    tree = torch.tensor(
+        [[0] * 32, [len(a) - 1 for a in ancestors], [sum(1 << j for j in a) for a in ancestors]],
+        device="cuda",
+    )
+    path = paths(tree)
+    full = torch.tensor(
+        [[0] * 32, list(range(32)), [(2 << r) - 1 for r in range(32)]], device="cuda"
+    )
+    for start in (0, 1, 15, 16, 63, 64, 189, CONTEXT):
+        pos = idx + start
+        key, value = sample(2, SPAN, 8, 128)
+        for a in (key, value):
+            a[start + 32 :].fill_(float("nan"))
+        cache = SimpleNamespace(keys=key, values=value)
+        m.attend(q, cache, pos, tree, path)
+        packed = unpack(m.x, m.activation_scale)
+        assert torch.isfinite(packed).all()
+        # PyTorch reference with an explicit boolean mask and FP32 reduction.
+        allowed = torch.ones((32, start + 32), dtype=torch.bool, device="cuda")
+        allowed[:, start:] = (tree[2, :, None] >> idx[None, :]) & 1
+        k, v = [
+            x[: start + 32].float().transpose(0, 1).repeat_interleave(4, 0) for x in (key, value)
+        ]
+        ref = torch.nn.functional.scaled_dot_product_attention(
+            q[0].float().transpose(0, 1), k, v, attn_mask=allowed
+        )
+        assert relative(packed, ref.transpose(0, 1).reshape(32, 4096)) < 0.11
+
+        # Repack each branch as a linear chain. Both the cached prefix and the
+        # reduction order must be identical even across a 16-key tile boundary.
+        for last in (30, 31):
+            rows = ancestors[last]
+            n = len(rows)
+            kv = []
+            for source in (key, value):
+                t = source.clone()
+                t[start : start + n] = source[pos[rows]]
+                t[start + n :].fill_(0)
+                kv.append(t)
+            qs = torch.zeros_like(q)
+            qs[0, :n] = q[0, rows]
+            m.attend(qs, SimpleNamespace(keys=kv[0], values=kv[1]), pos, full, None)
+            assert torch.equal(packed[rows], unpack(m.x, m.activation_scale)[:n])
+
+
+@torch.inference_mode()
+def test_bucket_ids_restore_original_vocabulary_indices_and_tie_order(lib):
+    from benchmarks.forktree.native import VOCAB, WIDTH
+    from benchmarks.nvfp4.output import BUCKETS, KEEP, STRIDE, bucket_ids
+
+    torch.manual_seed(5090)
+    x = torch.randn((WIDTH, VOCAB), device="cuda", dtype=torch.float16)
+    x[0].fill_(-4.0)
+    x[1, ::2] = 0.0
+    x[1, 1::2] = -0.0
+    x[2, ::13] = 1.0e-6
+    x[2, 1::13] = -1.0e-6
+    x[3].fill_(-65504.0)
+    span = VOCAB // BUCKETS
+    perm = torch.arange(VOCAB, device="cuda") * STRIDE % VOCAB
+    assert len(perm.unique()) == VOCAB
+    local = x.view(WIDTH, BUCKETS, span).argsort(dim=-1, descending=True, stable=True)[:, :, :KEEP]
+    expected = perm[local + torch.arange(BUCKETS, device="cuda")[None, :, None] * span]
+    assert torch.equal(bucket_ids(x), expected.view(WIDTH, -1).int())

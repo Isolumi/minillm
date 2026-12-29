@@ -1,4 +1,4 @@
-"""Decode-only NVFP4 projections for the existing DSpark/PCTree experiment."""
+"""NVFP4 decode and FP8 prompt processing for DSpark with PCTree."""
 
 import json
 from dataclasses import dataclass
@@ -13,7 +13,7 @@ from benchmarks.forktree.native import WIDTH
 from benchmarks.pctree.markov import DEPTH
 from benchmarks.pctree.parallel import COMPACT, vocabulary
 
-from . import output
+from . import output, prefill
 from .attention import draft
 from .matrix import Matrix
 from .search import interleave
@@ -47,7 +47,7 @@ class Block:
 
 
 class Engine(Prototype):
-    """The FP8 prefill, caches, ordered tree, FP16 rerank and commit are shared.
+    """The caches, ordered tree and commit are shared. Prefill always uses FP8.
 
     Pack once after installing DSpark. Shallow copies can capture different
     graphs. Run one request at a time because the scratch buffers are shared.
@@ -57,6 +57,11 @@ class Engine(Prototype):
     draft4 = False
     deferred = False
     basis = None
+    tiled = False
+    use_buckets = False
+
+    def prefill(self, prompt):
+        return prefill.prefill(self, prompt) if self.tiled else super().prefill(prompt)
 
     def pack_target(self, lib):
         # Start from the checkpoint rather than requantizing the FP8 matrices.
@@ -135,12 +140,15 @@ class Engine(Prototype):
                 hidden.append(x)
             q = K.qkv(z, layer.norms, rot, self.pos, layer.cache)
             cache = layer.cache
-            if self.ordered:
-                y = K.ordered(q, cache.keys, cache.values, self.pos, self.tree, paths)
+            if self.tiled:
+                att = block.out.attend(q, cache, self.pos, self.tree, paths)
             else:
-                # The audit replays contiguous chunks without the sparse tree gather.
-                y = K.attention(q, cache.keys, cache.values, self.tree[2], self.pos, WIDTH)
-            att = block.out.project(y.view(WIDTH, -1))
+                if self.ordered:
+                    y = K.ordered(q, cache.keys, cache.values, self.pos, self.tree, paths)
+                else:
+                    # Audit in contiguous chunks without the sparse tree gather.
+                    y = K.attention(q, cache.keys, cache.values, self.tree[2], self.pos, WIDTH)
+                att = block.out.project(y.view(WIDTH, -1))
             h, x = block.gate_up.norm(x, layer.after, att)
             residual = block.down.gate(h)
             if not self.deferred:
@@ -155,7 +163,9 @@ class Engine(Prototype):
             features, matrix, _ = self.basis
             approx = matrix.project(last @ features)[0]
         if self.deferred:
-            self.choices = output.choose(self.head4.lib, last, approx, self.head)
+            self.choices = output.choose(
+                self.head4.lib, last, approx, self.head, buckets=self.use_buckets
+            )
         else:
             self.choices = K.choose(last, approx, self.head)
         self._features(hidden, self.pos, [a.index_select(1, positions) for a in self.rot[BF]])

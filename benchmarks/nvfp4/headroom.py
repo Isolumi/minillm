@@ -85,7 +85,9 @@ def audit(args):
 
 if __name__ == "__main__":
     cli = parser(__doc__)
-    cli.add_argument("--policy", choices=["both4", "stream4", "rank4"], default="both4")
+    cli.add_argument(
+        "--policy", choices=["both4", "stream4", "rank4", "tiled4", "bucket4"], default="both4"
+    )
     cli.add_argument("trial", type=Path)
     args = cli.parse_args()
     args.out.write_text(json.dumps(audit(args), indent=2) + "\n")

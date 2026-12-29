@@ -324,7 +324,7 @@ __global__ void product(const uint4 *__restrict__ x, const unsigned *__restrict_
 template <bool Stream>
 int dispatch(cudaStream_t stream, const uint4 *x, const unsigned *sx, const uint4 *w,
              const unsigned *sw, half *y, int m, int n, int k, float alpha) {
-    if (alpha > 0 && m == 32 && n == 151936 && k == 2560) {
+    if (alpha > 0 && m == 32 && n == 151936 && (k == 2560 || k == 1536)) {
         product<32, 16, 8, 1, Stream><<<n / 16, 256, 0, stream>>>(x, sx, w, sw, y, n, k, alpha);
         return cudaGetLastError();
     }
@@ -372,3 +372,5 @@ extern "C" int stream_project(cudaStream_t stream, const uint4 *x, const unsigne
                               float alpha) {
     return dispatch<true>(stream, x, sx, w, sw, y, m, n, k, alpha);
 }
+
+#include "verify.cuh"
