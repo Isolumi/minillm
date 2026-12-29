@@ -41,6 +41,15 @@ def validate(batch, group, cases, rows):
             raise ValueError("Invalid stop or truncated reply")
         if not math.isfinite(row["total_ms"]) or row["total_ms"] <= 0:
             raise ValueError("Invalid request duration")
+        if "block_lengths" in row:
+            steps = row["block_lengths"]
+            if (
+                not 0 < row["ttft_ms"] <= row["total_ms"]
+                or len(steps) != len(row["lookup_rounds"])
+                or 1 + sum(steps) != len(sequence(row))
+                or any(s < 1 or s > 32 for s in steps)
+            ):
+                raise ValueError("Invalid pass accounting")
 
 
 def average(launches):
@@ -51,7 +60,12 @@ def average(launches):
         for row in trials[1:]:
             if row["index"] != first["index"] or sequence(row) != sequence(first):
                 raise ValueError("Greedy output changed between launches")
-        result.append(dict(first, total_ms=fmean(row["total_ms"] for row in trials)))
+            if any(row.get(k) != first.get(k) for k in ("block_lengths", "lookup_rounds")):
+                raise ValueError("Accepted path changed between launches")
+        mean = dict(first, total_ms=fmean(row["total_ms"] for row in trials))
+        if "block_lengths" in first:
+            mean["ttft_ms"] = fmean(row["ttft_ms"] for row in trials)
+        result.append(mean)
     return result
 
 

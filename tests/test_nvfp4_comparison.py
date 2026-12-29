@@ -46,6 +46,23 @@ def test_averaging_checks_each_reply_and_stop():
             protocol.average([*a, [alt]])
 
 
+def test_pass_budget_uses_visible_tokens_and_averages_ttft():
+    # Three visible IDs and a stop. The first decision belongs to prefill.
+    row = dict(result([1, 2, 3], 12), ttft_ms=4, block_lengths=[2, 1], lookup_rounds=[True, False])
+    rows = protocol.average([[row], [dict(row, ttft_ms=2, total_ms=10)]])
+    budget = paired.decode_budget(rows, 500)
+    assert budget["decisions_per_pass"] == 1.5
+    assert budget["accepted_per_pass"] == 0.5
+    assert budget["mean_ttft_ms"] == 3
+    assert budget["pass_ms"] == 4
+    assert budget["goal_pass_ms_at_current_acceptance"] == 1.5
+    assert budget["goal_decisions_per_pass_at_current_time"] == 4
+    assert paired.decode_budget(rows, 1000)["goal_pass_ms_at_current_acceptance"] is None
+    assert paired.decode_budget([result([1])], 500) is None
+    with pytest.raises(ValueError, match="path changed"):
+        protocol.average([[row], [dict(row, block_lengths=[1, 2])]])
+
+
 def test_raw_ids_and_stops_match_between_protocols(tmp_path):
     prompts = [{"index": 42, "prompt": [1, 2]}]
     rows = rival.measure(prompts, 512, lambda p, n: ([3, 151645], {"cached_tokens": 0}))

@@ -88,13 +88,21 @@ def report(args):
     for label, groups in TIMED.items():
         if not all(g in baseline for g in groups):
             continue
+        goal = 2 * paired.timing(flatten(baseline, groups))["tokens_s"]
         table = result["timing"][label] = {}
         for name, batch in outputs.items():
             if not all(g in batch for g in groups):
                 continue
-            entry = table[name] = paired.timing(flatten(batch, groups))
+            rows = flatten(batch, groups)
+            entry = table[name] = paired.timing(rows)
+            if budget := paired.decode_budget(rows, goal):
+                entry["decode"] = budget
             if len(groups) > 1:
                 entry["groups"] = {g: paired.timing(batch[g]) for g in groups}
+                for g in groups:
+                    subgroup_goal = 2 * paired.timing(baseline[g])["tokens_s"]
+                    if budget := paired.decode_budget(batch[g], subgroup_goal):
+                        entry["groups"][g]["decode"] = budget
             if name != args.against:
                 entry["relative"] = paired.relative(
                     [batch[g] for g in groups], [baseline[g] for g in groups]

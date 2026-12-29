@@ -29,6 +29,38 @@ def timing(rows):
     }
 
 
+def decode_budget(rows, goal_tokens_s):
+    """Solve for one lever at a time, holding the measured replies and TTFT fixed."""
+    if not all("block_lengths" in row for row in rows):
+        return None
+    passes = sum(len(row["block_lengths"]) for row in rows)
+    if not passes:
+        return None
+    decisions = sum(sum(row["block_lengths"]) for row in rows)
+    visible = sum(len(row["output_ids"]) for row in rows)
+    ttft = sum(row["ttft_ms"] for row in rows)
+    decode = sum(row["total_ms"] for row in rows) - ttft
+    # The first decision is in TTFT. A sampled stop costs a decision but
+    # contributes no visible token to the throughput numerator.
+    budget = 1000 * visible / goal_tokens_s - ttft
+    return {
+        "passes": passes,
+        "copy_passes": sum(sum(row["lookup_rounds"]) for row in rows),
+        "decisions": decisions,
+        "decisions_per_pass": decisions / passes,
+        "accepted_per_pass": (decisions - passes) / passes,
+        "pass_ms": decode / passes,
+        "mean_ttft_ms": ttft / len(rows),
+        "ttft_seconds": ttft / 1000,
+        "decode_seconds": decode / 1000,
+        "goal_tokens_s": goal_tokens_s,
+        "goal_pass_ms_at_current_acceptance": budget / passes if budget > 0 else None,
+        "goal_decisions_per_pass_at_current_time": (
+            decisions / passes * decode / budget if budget > 0 else None
+        ),
+    }
+
+
 def resample(strata):
     rng = np.random.default_rng(5090)
     draws = np.zeros((10000, len(strata[0][0])))
