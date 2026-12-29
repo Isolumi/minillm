@@ -160,3 +160,26 @@ def test_monitor_separates_live_throttle_flags_from_memory_activity():
         parse([rows[0].replace("Active", "N/A")])
     with pytest.raises(ValueError):
         parse(["65, 2500"])
+
+
+def test_replay_uses_absolute_position_and_counts_only_drafted_passes():
+    import torch
+
+    from benchmarks.nvfp4.forced import decisions, summarize
+
+    target = torch.tensor([0, 0, 0, 11, 12, 13, 14, 15])
+    depths = torch.tensor([0, 1, 1, 2])
+    chosen = decisions(target, torch.arange(3, 7), depths)
+    assert chosen.tolist() == [12, 13, 13, 14]
+    row = {
+        "total_ms": 10.0,
+        "ttft_ms": 2.0,
+        "block_lengths": [5, 3],
+        "lookup_rounds": [True, False],
+        "terminal_id": 151645,
+        "output_ids": list(range(8)),
+    }
+    result = summarize([row])
+    assert result["decisions_per_pass"] == 4
+    assert result["accepted_per_draft_pass"] == 2
+    assert result["mean_pass_ms_with_override"] == 4

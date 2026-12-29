@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from itertools import pairwise
 from pathlib import Path
 
 from benchmarks.forktree.report import compare, signature
@@ -39,6 +40,7 @@ def validate(trials, control):
                     MODES[policy][0],
                     POLICIES[policy].get("output_rank"),
                     POLICIES[policy].get("attention_warps"),
+                    POLICIES[policy].get("reduced_first", False),
                 )
                 baseline = expected.setdefault(target, outputs)
                 for row, other in zip(outputs, baseline, strict=True):
@@ -56,7 +58,7 @@ def validate(trials, control):
     return matched
 
 
-def report(files, fork, model):
+def report(files, fork, model, *, steps=None):
     trials = [json.loads(file.read_bytes()) for file in files]
     control = json.loads((HERE / "control.json").read_bytes())["groups"]
     matched = validate(trials, control)
@@ -77,6 +79,15 @@ def report(files, fork, model):
             policies[policy].pop("vs", None)
         if out:
             result["paired"][group] = out
+    if steps:
+        if len(steps) < 2 or len(set(steps)) != len(steps):
+            raise ValueError("Specify at least two distinct policies for the progression")
+        result["steps"] = []
+        for before, after in pairwise(steps):
+            delta = aligned(trials, GROUPS["mixed"], before, after)
+            if delta is None:
+                raise ValueError(f"No shared primary trial for {before} and {after}")
+            result["steps"].append({"from": before, "to": after, **delta})
     return result
 
 
@@ -86,6 +97,12 @@ if __name__ == "__main__":
     cli.add_argument("--fork", type=Path, default=FORK)
     cli.add_argument("--model", type=Path, default=DEFAULT_MODEL)
     cli.add_argument("--out", type=Path, required=True)
+    cli.add_argument(
+        "--steps",
+        nargs="+",
+        choices=tuple(MODES),
+        help="Compare successive configurations on the same launches of the primary mix",
+    )
     args = cli.parse_args()
-    data = report(args.files, args.fork, args.model)
+    data = report(args.files, args.fork, args.model, steps=args.steps)
     args.out.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
