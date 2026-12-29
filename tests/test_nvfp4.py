@@ -584,3 +584,17 @@ def test_queued_replay_stops_at_copy_boundaries_and_respects_scratch_capacity():
     assert burst(copies, 5, SPAN - 32) == 6
     with pytest.raises(ValueError):
         burst(copies, 5, SPAN - 31)
+
+
+def test_teacher_forced_scores_keep_shortlist_misses_separate_from_quantization():
+    from benchmarks.nvfp4.language import scores
+
+    left = torch.tensor([[2, 1, 0], [0, 1, 2]], dtype=torch.float32)
+    labels = torch.tensor([0, 2])
+    measured = scores(left, left.clone(), labels, torch.tensor([0, 1]))
+    assert measured[0] == measured[1]
+    assert measured[2:].tolist() == [0, 2, 2, 1, 2, 1, 1]
+    changed = scores(left, -left, labels, torch.tensor([2, 0]))
+    assert changed[1] > changed[0]
+    assert changed[2] > 0
+    assert changed[3:].tolist() == [2, 0, 0, 0, 0, 0]
