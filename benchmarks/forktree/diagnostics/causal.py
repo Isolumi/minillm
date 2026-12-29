@@ -74,7 +74,7 @@ def check_trial(engine, inputs, path):
 def audit(args):
     prepare(args.work, offline=True)
     verify_target(args.model)
-    inputs = cases(args.work, args.model)
+    inputs = cases(args.work, args.model, remaining=True)
     engine = Prototype(args.work, args.model)
     try:
         # The original masked attention kernel, with no special branch gather.

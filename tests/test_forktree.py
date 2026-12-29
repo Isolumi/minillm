@@ -402,3 +402,27 @@ def test_branching_matches_one_greedy_target_decision_at_a_time(search):
             assert sum(meta["block_lengths"]) == len(actual) - 1
     finally:
         base.close()
+
+
+def test_unseen_groups_match_the_frozen_split():
+    from benchmarks.forktree.data import cases, digest
+    from minillm.tokenizer import DEFAULT_MODEL
+
+    work = os.environ.get("MINILLM_FORK_WORK")
+    if not work or not (Path(work) / "ifeval").is_dir():
+        pytest.skip("Set MINILLM_FORK_WORK to the prepared benchmark directory")
+    pytest.importorskip("pyarrow")
+    groups = cases(Path(work), DEFAULT_MODEL, remaining=True)
+    prompts = [tuple(row["prompt"]) for rows in groups.values() for row in rows]
+    assert len(set(prompts)) == len(prompts)
+    for key, size, fingerprint in [
+        (
+            "fresh_instructions",
+            225,
+            "5976926554676e9909388a104d3b364c6136e2295c600b2c989fb40b6ad19234",
+        ),
+        ("fresh_math", 338, "947e9e1e79cd004d0b452e108f0cd2da2cdca2d248af2e67fdd4c602ef8d2110"),
+        ("extra_math", 581, "e89fef452a0c6bdd8cd3026f8f3e2ddd07845d91d693bc283e17a062de05d352"),
+    ]:
+        assert len(groups[key]) == size
+        assert digest(groups[key]) == fingerprint

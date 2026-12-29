@@ -98,7 +98,7 @@ def run(args):
     prepare_control(args.fork, offline=True)
     path = prepare(args.work, offline=True)
     verify_target(args.model)
-    data = cases(args.fork, args.model)
+    data = cases(args.fork, args.model, remaining=args.suite == "fresh")
     base = Prototype(args.fork, args.model)
     try:
         dspark, weights = install(base, path)

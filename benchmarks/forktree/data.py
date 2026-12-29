@@ -62,7 +62,7 @@ def digest(rows):
     return hashlib.sha256(json.dumps(seq, separators=(",", ":")).encode()).hexdigest()
 
 
-def cases(path, model):
+def cases(path, model, *, remaining=False):
     import pyarrow.parquet as pq
 
     tok = tokenizer(model)
@@ -152,4 +152,25 @@ def cases(path, model):
         assert len(extra) == size
         result["dev_" + key] = extra[: size // 3]
         result["reserve_" + key] = extra[size // 3 :]
+    if remaining:
+        # Keep all old draws intact. Hold back every other unique prompt that
+        # fits, with a 40/60 timing mix and the excess math used for grading.
+        def unused(items):
+            output = []
+            for item in items:
+                ids = tuple(item["prompt"])
+                if ids not in used and len(ids) <= 640:
+                    output.append(item)
+                    used.add(ids)
+            return output
+
+        instructions = unused(row(q["key"], q["prompt"]) for q in raw)
+        math = unused(problem(i) for i in range(len(problems)))
+        rng = random.Random(20261230)
+        rng.shuffle(instructions)
+        rng.shuffle(math)
+        split = round(1.5 * len(instructions))
+        result["fresh_instructions"] = instructions
+        result["fresh_math"] = math[:split]
+        result["extra_math"] = math[split:]
     return result

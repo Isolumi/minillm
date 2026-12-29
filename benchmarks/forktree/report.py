@@ -135,7 +135,7 @@ def summarize(records, groups):
 
 
 def compare(files, work, model):
-    prepared = cases(work, model)
+    prepared = cases(work, model, remaining=True)
     controls = json.loads(Path(__file__).with_name("control.json").read_bytes())["groups"]
     reproduced = {}
     tokenizer = Tokenizer.from_file(str(model / "tokenizer.json"))
@@ -232,6 +232,7 @@ def compare(files, work, model):
     for key, groups in {
         "mixed": ["instructions", "math"],
         "reserve": ["reserve_instructions", "reserve_math"],
+        "fresh": ["fresh_instructions", "fresh_math"],
         "development": ["dev_instructions", "dev_math"],
         "instructions": ["instructions"],
         "math": ["math"],

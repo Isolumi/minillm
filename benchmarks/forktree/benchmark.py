@@ -23,6 +23,7 @@ from .prepare import prepare, verify_target
 MIX = ("instructions", "math")
 SUITES = {
     "mix": MIX,
+    "fresh": ("fresh_instructions", "fresh_math", "extra_math"),
     "quality": ("short", "math64", "format"),
     "full": ("short", *MIX, "math64", "format"),
     "dev": ("dev_instructions", "dev_math"),
@@ -130,7 +131,7 @@ def run(args):
     args.out.parent.mkdir(parents=True, exist_ok=True)
     prepare(args.work, offline=True)
     verify_target(args.model)
-    inputs = cases(args.work, args.model)
+    inputs = cases(args.work, args.model, remaining=args.suite == "fresh")
     if "reference" in args.policies:
         # Keep the archived FP16 reference in a separate process for VRAM.
         if args.policies != ["reference"]:
