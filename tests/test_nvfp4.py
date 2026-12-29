@@ -1,0 +1,205 @@
+"""Independent decoding and projection checks for the SM120 NVFP4 experiment."""
+
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import torch
+
+from benchmarks.nvfp4.matrix import SHAPES, Matrix, library
+
+
+def unpack(storage, tensor_scale, tiles=None):
+    """Invert the register layout, then decode E2M1 with an explicit lookup table."""
+    bits, scales = storage
+    if tiles is not None:
+        bits, scales = bits[tiles], scales[tiles]
+    rows, k = bits.size(0) * 16, bits.size(1) * 64
+    chunks = bits.view(rows // 16, k // 64, 8, 4, 2, 2, 4)
+    packed = chunks.permute(0, 5, 2, 1, 4, 3, 6).reshape(rows, k // 2)
+    codes = torch.stack((packed & 15, packed >> 4), -1).long().reshape(rows, -1, 16)
+    magnitudes = torch.tensor([0, 0.5, 1, 1.5, 2, 3, 4, 6], device=bits.device)
+    decoded = magnitudes[codes & 7] * torch.where(codes < 8, 1, -1)
+    blocks = scales.view(torch.float8_e4m3fn).float().view(rows // 16, k // 64, 8, 2, 4)
+    factors = blocks.permute(0, 3, 2, 1, 4).reshape(rows, k // 16, 1)
+    return (decoded * factors * tensor_scale).reshape(rows, k)
+
+
+def relative(x, ref):
+    return (x.float() - ref.float()).norm() / ref.float().norm()
+
+
+@pytest.fixture(scope="module")
+def lib():
+    path = os.environ.get("MINILLM_NVFP4_WORK")
+    if not path or not torch.cuda.is_available():
+        pytest.skip("Set MINILLM_NVFP4_WORK to the SM120 build directory")
+    return library(Path(path))
+
+
+@pytest.mark.parametrize("m,n,k", [(m, *s) for m in SHAPES for s in sorted(SHAPES[m])])
+@torch.inference_mode()
+def test_native_product(lib, m, n, k):
+    torch.manual_seed(5090)
+    # Include the first, middle and final physical output tiles of every plan.
+    tiles = [0, n // 32, n // 16 - 1]
+    ix = (
+        torch.tensor(tiles, device="cuda")[:, None] * 16 + torch.arange(16, device="cuda")
+    ).flatten()
+    weight = torch.randn(n, k, dtype=torch.float16, device="cuda")
+    mat = Matrix(lib, weight, m, 8.0)
+    w = unpack(mat.w, mat.weight_scale, tiles)
+    assert relative(w, weight[ix]) < 0.09
+    dtype = torch.bfloat16 if m == 15 else torch.float16
+    x = torch.randn(m, k, dtype=dtype, device="cuda")
+    x[0].zero_()
+
+    def compare(y, original):
+        a = unpack(mat.x, mat.activation_scale)
+        assert torch.count_nonzero(a[m:]) == 0
+        assert relative(a[:m], original) < 0.13
+        assert y.shape == (1, m, n) and torch.isfinite(y).all()
+        assert relative(y[0, :, ix], a[:m] @ w.T) < 0.001
+
+    y = mat.project(x)
+    compare(y, x)
+    assert torch.count_nonzero(y[0, 0]) == 0
+    if n == 24576:
+        gain = torch.rand(k, device="cuda", dtype=dtype)
+        residual = torch.randn_like(x)[None] if m == 32 else None
+        mat.adaptive = m == 32
+        y, total = mat.norm(x[None], gain, residual)
+        assert torch.equal(total, x[None] if residual is None else x[None] + residual)
+        v = total[0].float()
+        compare(y, (v * torch.rsqrt(v.square().mean(-1, keepdim=True) + 1e-6)).to(dtype) * gain)
+    elif k == 12288:
+        mat.adaptive = m == 32
+        z = torch.randn(1, m, k * 2, dtype=torch.float16, device="cuda")
+        gate, up = z[0].chunk(2, dim=1)
+        compare(mat.gate(z), torch.nn.functional.silu(gate) * up)
+
+
+@pytest.mark.parametrize("start", [1, 113, 114, 412, 1151])
+@torch.inference_mode()
+def test_draft_attends_to_committed_prefix_and_all_current_slots(lib, start):
+    from benchmarks.nvfp4.attention import draft
+
+    torch.manual_seed(5090)
+    q = torch.randn(1, 15, 32, 128, device="cuda", dtype=torch.bfloat16)
+    k, v = torch.randn(2, 1184, 8, 128, device="cuda", dtype=torch.bfloat16)
+    n = start + 15
+    for t in (k, v):
+        t[n:] = float("nan")
+    pos = torch.arange(15, device="cuda") + start
+    got = draft(q, SimpleNamespace(keys=k, values=v), pos)
+    keys, values = [t[:n].repeat_interleave(4, dim=1).transpose(0, 1).float() for t in (k, v)]
+    score = q.float().transpose(1, 2) @ keys.transpose(1, 2) / 128**0.5
+    ref = (score.softmax(-1) @ values).transpose(1, 2)
+    assert torch.isfinite(got).all()
+    assert relative(got, ref) < 0.005
+
+
+def test_inverse_cholesky():
+    from benchmarks.nvfp4.calibration import factor
+
+    torch.manual_seed(5090)
+    x = torch.randn(128, 64)
+    x[:, 11] = x[:, 4]  # The undamped Gram matrix is singular.
+    h = x.T @ x / len(x)
+    h.diagonal().add_(0.01 * h.diagonal().mean())
+    r = factor(x)
+    assert torch.equal(r.triu(), r)
+    torch.testing.assert_close((r.T @ r) @ h, torch.eye(x.size(1)), rtol=1e-4, atol=2e-5)
+
+
+def test_interleave_is_a_permutation():
+    from benchmarks.nvfp4.search import interleave
+    from benchmarks.pctree.parallel import COMPACT
+
+    x = torch.arange(COMPACT)
+    assert torch.equal(interleave(x).sort().values, x)
+
+
+@torch.inference_mode()
+def test_shortlist_uses_bonus_only_for_selection(lib):
+    from benchmarks.nvfp4.search import BUCKETS, KEEP, interleave, shortlist
+    from benchmarks.pctree.markov import DEPTH
+    from benchmarks.pctree.parallel import COMPACT
+
+    span = COMPACT // BUCKETS
+    mapping = interleave(torch.arange(COMPACT, device="cuda"))
+    logits = torch.zeros(DEPTH, COMPACT, device="cuda", dtype=torch.bfloat16)
+    logits[:, 0::span] = 4
+    logits[:, 1::span] = 4  # equal scores break towards the first slot
+    logits[:, 2::span] = 10
+    bonus = torch.zeros_like(mapping, dtype=logits.dtype)
+    bonus[span - 1 :: span] = 20
+    ids, values = shortlist(logits, bonus, mapping)
+    expected = mapping.view(BUCKETS, span)[:, [-1, 2, 0, 1]]
+    assert KEEP == 4
+    assert torch.equal(ids, expected.reshape(1, -1).expand_as(ids))
+    assert torch.equal(values, logits.new_tensor([0, 10, 4, 4]).repeat(DEPTH, BUCKETS))
+
+
+@torch.inference_mode()
+def test_feedback_reduces_calibration_error(lib):
+    import ctypes as C
+
+    from benchmarks.nvfp4.calibration import fit
+
+    feedback = C.CDLL(str(Path(os.environ["MINILLM_NVFP4_WORK"]).resolve() / "feedback.so"))
+    feedback.feedback.argtypes = [C.c_void_p] * 6 + [C.c_int] * 5 + [C.c_float]
+    torch.manual_seed(5090)
+    x = torch.randn(768, 128, device="cuda") @ torch.randn(128, 512, device="cuda")
+    w = torch.randn(64, 512, device="cuda", dtype=torch.float16)
+    bits, scales, scale = fit(feedback, x, w)
+    fitted = unpack((bits, scales), scale.item())
+    ordinary = (torch.empty_like(bits), torch.empty_like(scales))
+    from benchmarks.forktree.native import check, pointers
+
+    check(lib.quantize(*pointers(w, *ordinary), *w.shape, 1 / scale.item(), 2))
+    local = unpack(ordinary, scale.item())
+    ref = x @ w.float().T
+    assert relative(x @ fitted.T, ref) < relative(x @ local.T, ref) < 0.1
+
+
+def test_no_native_call_for_invalid_shape():
+    with pytest.raises(ValueError, match="Unsupported projection"):
+        Matrix(None, torch.zeros(3, 8), 32, 1.0)
+    with pytest.raises(ValueError, match="Expected CUDA"):
+        Matrix(None, torch.empty(4096, 4096, dtype=torch.float16), 15, 1.0)
+
+
+def test_compare_permits_different_targets_but_never_different_drafts():
+    from benchmarks.forktree.report import signature
+    from benchmarks.nvfp4.benchmark import POLICIES
+    from benchmarks.nvfp4.report import validate
+
+    def result(token, counts):
+        return {
+            "index": 1,
+            "output_ids": [23, token],
+            "terminal_id": 151645,
+            "block_lengths": counts,
+            "lookup_rounds": [False] * len(counts),
+        }
+
+    rows = {
+        "compact": [result(1, [1, 1])],
+        "draft4": [result(1, [2])],
+        "target4": [result(2, [1, 1])],
+        "both4": [result(2, [2])],
+    }
+    control = {"math": {"reply_and_path_sha": signature(rows["compact"]), "input_sha": "one"}}
+    run = {"policies": POLICIES, "groups": {"math": {"rows": rows, "input_sha": "one"}}}
+    assert validate([run], control) == {"math": 1}
+    rows["draft4"] = [result(3, [2])]
+    with pytest.raises(ValueError, match="target decision"):
+        validate([run], control)
+    rows["draft4"] = [result(1, [1])]
+    with pytest.raises(ValueError, match="accounting"):
+        validate([run], control)
+    rows["compact"] = [result(1, [2])]
+    with pytest.raises(ValueError, match="control"):
+        validate([run], control)

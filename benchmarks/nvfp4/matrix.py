@@ -1,0 +1,131 @@
+"""Prepack a fixed batch-one Qwen projection for the native SM120a kernels."""
+
+import ctypes as C
+import math
+
+import torch
+
+from benchmarks.forktree.native import check, pointers
+
+FP, BF = torch.float16, torch.bfloat16
+COMMON = {(6144, 4096), (4096, 4096), (24576, 4096), (4096, 12288)}
+SHAPES = {15: COMMON | {(98304, 4096)}, 32: COMMON | {(151936, 4096), (4096, 20480), (10240, 4096)}}
+
+
+def library(work):
+    if torch.cuda.get_device_capability() != (12, 0):
+        raise RuntimeError("This experiment requires an SM120 GPU")
+    lib = C.CDLL(str((work / "nvfp4.so").resolve()))
+    p, i, f = C.c_void_p, C.c_int, C.c_float
+    lib.quantize.argtypes = [p] * 4 + [i, i, f, i]
+    lib.rms.argtypes = [p] * 7 + [i, f, i, i]
+    lib.gate.argtypes = [p] * 4 + [i, f, i]
+    lib.project.argtypes = [p] * 6 + [i, i, i, f]
+    return lib
+
+
+def _storage(rows, k):
+    # Tile-major, including the padding for the last draft tile.
+    tiles = ((rows + 15) // 16, k // 64)
+    return tuple(
+        torch.empty((*tiles, size), device="cuda", dtype=torch.uint8) for size in (512, 64)
+    )
+
+
+def _require(x, shape, types=(FP, BF)):
+    if (
+        not x.is_cuda
+        or x.shape != shape
+        or x.dtype not in types
+        or x.device.index != torch.cuda.current_device()
+    ):
+        raise ValueError(f"Expected CUDA shape {shape} with dtype in {types}")
+    if x.data_ptr() % 16 or not x.is_contiguous():
+        raise ValueError("Packed projections require aligned contiguous inputs")
+
+
+class Matrix:
+    """One resident matrix, its own activation scratch space and fixed tensor scales.
+
+    Each 16-value block also has an E4M3 scale. The product of the two tensor
+    scales is applied after FP32 accumulation and before rounding to FP16.
+    """
+
+    def __init__(self, lib, weights, rows, activation_amax):
+        if weights.shape not in SHAPES.get(rows, ()):
+            raise ValueError(f"Unsupported projection {rows} x {tuple(weights.shape)}")
+        self.n, self.k = weights.shape
+        _require(weights, (self.n, self.k), (FP,))
+        self.lib = lib
+        self.adaptive = False
+        self.rows = rows
+        self.padded = 16 if rows == 15 else 32
+        # The largest representable positive value is 448 * 6 times the tensor scale.
+        self.weight_scale = weights.abs().amax().item() / (448 * 6)
+        self.activation_scale = float(activation_amax) / (448 * 6)
+        if not all(math.isfinite(x) and x > 0 for x in (self.weight_scale, self.activation_scale)):
+            raise ValueError("Tensor scales must be positive and finite")
+        self.w = _storage(self.n, self.k)
+        self.x = _storage(rows, self.k)
+        if self.rows != self.padded:
+            for t in self.x:
+                t.zero_()
+        check(lib.quantize(*pointers(weights, *self.w), self.n, self.k, 1 / self.weight_scale, 2))
+
+    def _project(self):
+        out = torch.empty((1, self.padded, self.n), device="cuda", dtype=FP)
+        check(
+            self.lib.project(
+                *pointers(*self.x, *self.w, out),
+                self.padded,
+                self.n,
+                self.k,
+                self.weight_scale * self.activation_scale,
+            )
+        )
+        return out[:, : self.rows]
+
+    def project(self, x):
+        _require(x, (self.rows, self.k))
+        check(
+            self.lib.quantize(
+                *pointers(x, *self.x),
+                self.rows,
+                self.k,
+                1 / self.activation_scale,
+                int(x.dtype == BF),
+            )
+        )
+        return self._project()
+
+    def norm(self, x, weight, residual=None):
+        if self.k != 4096:
+            raise ValueError("RMSNorm expects 4096 channels")
+        _require(x, (1, self.rows, self.k))
+        _require(weight, (self.k,), (x.dtype,))
+        if residual is not None:
+            _require(residual, x.shape, (FP,))
+            if x.dtype != FP:
+                raise ValueError("Residual addition is only used on the FP16 target")
+        out = x if residual is None else torch.empty_like(x)
+        check(
+            self.lib.rms(
+                *pointers(x, residual, weight, out, *self.x),
+                self.rows,
+                1 / self.activation_scale,
+                int(x.dtype == BF),
+                int(self.adaptive),
+            )
+        )
+        return self._project(), out
+
+    def gate(self, up):
+        if self.k != 12288:
+            raise ValueError("SwiGLU expects the down projection")
+        _require(up, (1, self.rows, 2 * self.k), (FP,))
+        check(
+            self.lib.gate(
+                *pointers(up, *self.x), self.rows, 1 / self.activation_scale, int(self.adaptive)
+            )
+        )
+        return self._project()

@@ -1,0 +1,41 @@
+{
+  "revision": "25b50c4",
+  "policy": "compact",
+  "groups": {
+    "short": {
+      "requests": 80,
+      "input_sha": "9278592cb4b466470c673ea07d1433c1e8a7c870ae6158b433c4f61b02e2d3ee",
+      "reply_and_path_sha": "b2f34012b45a6ba5c4a349c994ba09f692fa0e29e2f615421878ea6742e604a0"
+    },
+    "instructions": {
+      "requests": 128,
+      "input_sha": "e06add0e4d1ec8623fd9e5c50fd0d4cfd864e592bae7a7a0945ecba9878bd513",
+      "reply_and_path_sha": "67a211fc0c049bd557fe2a59ebce32f00d7f9ea83dff1ab2b9001d81cd968923"
+    },
+    "math": {
+      "requests": 192,
+      "input_sha": "73ebb26b38e7bbd20ead7a91055d9191f88f3cab881726f5868b8815496ad668",
+      "reply_and_path_sha": "e54ed0c5a3ba57432719831de8a334a9d5d2cf0783ed1e5516a85a8ffb6531fa"
+    },
+    "math64": {
+      "requests": 64,
+      "input_sha": "188e19c355044f12afbd0f144872c4e3371624ec7776c98e7906ec7d7027fa80",
+      "reply_and_path_sha": "0743c8ee53b92d1e40e8f1ee46d2f635f0675463467697bbae48ee57d188e872"
+    },
+    "format": {
+      "requests": 92,
+      "input_sha": "c623f30fb42c1d5efa6231a06ba53d5732c76edc69095f0f492d894c6e98c226",
+      "reply_and_path_sha": "40f888fd25333e3f53a39e52dd57aa43e66510d4e7cd1a3ba7ef5e5decb8bc9c"
+    },
+    "reserve_instructions": {
+      "requests": 64,
+      "input_sha": "261aeacfa3b27ce2af6105bbcd2bfe0d4b62bf1b611d9ccae3a183af9060b248",
+      "reply_and_path_sha": "f7802acffac02d0c2bdef90433110a24c8ebb8d9f9aebd439f4e8ce59efb90a7"
+    },
+    "reserve_math": {
+      "requests": 96,
+      "input_sha": "ea8dbabf6163f2622cee32d1241f336dd61fdb05b26c98dc21d3816197e599dc",
+      "reply_and_path_sha": "75c7c8dfa9f66db609acba739a33c3eb1fcbc1db1b238884e834d3d4c925dcc6"
+    }
+  }
+}

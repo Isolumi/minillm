@@ -1,0 +1,67 @@
+#include <cstdint>
+#include <cuda_fp4.h>
+#include <cuda_fp8.h>
+#include <cuda_runtime.h>
+#include <math_constants.h>
+// Solve one pre-ordered group of 16 input channels for all output rows.
+// W has already received the error feedback from every previous group.
+// R is upper triangular with R.T @ R = inverse(damped activation gram).
+template <int CAND>
+__global__ void solve(float *w, const float *r, float *e, unsigned *out, uint8_t *scales, int n,
+                      int k, int start, int block, int offset, float inverse) {
+    int row = (blockIdx.x * blockDim.x + threadIdx.x) / CAND;
+    int id = threadIdx.x % CAND;
+    if (row >= n)
+        return;
+    float a[16], err[16], peak = 0;
+#pragma unroll
+    for (int j = 0; j < 16; j++) {
+        float x = w[row * k + start + j];
+        peak = fmaxf(peak, fabsf(x));
+        a[j] = x;
+    }
+    __nv_fp8_e4m3 s(fmaxf(peak * (inverse / 6.f), 1.f / 512));
+    s.__x = min(126, max(1, int(s.__x) + id - 5));
+    float scale = float(s) / inverse, inv = inverse / float(s), cost = 0;
+    unsigned code[2] = {};
+#pragma unroll
+    for (int j = 0; j < 16; j++) {
+        float x = a[j];
+#pragma unroll
+        for (int i = 0; i < j; i++)
+            x -= err[i] * r[(start + i) * k + start + j];
+        __nv_fp4_e2m1 q(x * inv);
+        float d = (x - float(q) * scale) / r[(start + j) * k + start + j];
+        err[j] = d;
+        code[j / 8] |= unsigned(q.__x) << (4 * (j % 8));
+        cost += d * d;
+    }
+    float best = cost;
+#pragma unroll
+    for (int j = CAND / 2; j > 0; j >>= 1)
+        best = fminf(best, __shfl_xor_sync(0xffffffff, best, j, CAND));
+    int slot = cost == best ? id : CAND;
+#pragma unroll
+    for (int j = CAND / 2; j > 0; j >>= 1)
+        slot = min(slot, __shfl_xor_sync(0xffffffff, slot, j, CAND));
+    if (id != slot)
+        return;
+#pragma unroll
+    for (int j = 0; j < 16; j++)
+        e[row * block + offset + j] = err[j];
+    int group = start / 16, tile = (row / 16) * (k / 64) + group / 4;
+    int high = row % 16 / 8;
+    int base = tile * 128 + row % 8 * 16 + group % 2 * 8 + high + (group % 4 / 2) * 2;
+    scales[tile * 64 + row % 8 * 8 + high * 4 + group % 4] = s.__x;
+    out[base] = code[0];
+    out[base + 4] = code[1];
+}
+extern "C" int feedback(cudaStream_t stream, float *w, const float *r, float *e, unsigned *out,
+                        uint8_t *scales, int n, int k, int start, int block, int offset,
+                        float inv) {
+    if (n <= 0 || k <= 0 || inv <= 0 || n % 8 || k % 64 || start % 16 || start < 0 || start >= k ||
+        offset + 16 > block)
+        return -1;
+    solve<16><<<n / 8, 128, 0, stream>>>(w, r, e, out, scales, n, k, start, block, offset, inv);
+    return cudaGetLastError();
+}

@@ -42,20 +42,21 @@ def priority(weights, mapping):
     return bonus.bfloat16()
 
 
-def library(path):
-    lib = C.CDLL(str((path / "pctree.so").resolve()))
+def library(path, *, name="pctree.so", shortlist=SHORTLIST):
+    lib = C.CDLL(str((path / name).resolve()))
     lib.setup.argtypes = [I, I, I]
     lib.plan_tree.argtypes = [P] * 7 + [I, F]
-    check(lib.setup(WIDTH, DEPTH, SHORTLIST))
+    check(lib.setup(WIDTH, DEPTH, shortlist))
     return lib
 
 
 def pairwise(root, ids, weights):
     left, right = weights
+    count = ids.shape[1]
     # Row zero has a known parent. Repeat it so all 15 depths fit in one BMM.
-    prev = torch.cat((root.expand(SHORTLIST), ids[:-1].flatten()))
-    a = left.index_select(0, prev).view(DEPTH, SHORTLIST, RANK)
-    b = right.index_select(0, ids.flatten()).view(DEPTH, SHORTLIST, RANK)
+    prev = torch.cat((root.expand(count), ids[:-1].flatten()))
+    a = left.index_select(0, prev).view(DEPTH, count, RANK)
+    b = right.index_select(0, ids.flatten()).view(DEPTH, count, RANK)
     return torch.bmm(a, b.transpose(1, 2))
 
 

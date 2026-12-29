@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+src=$(dirname "$(realpath "$0")")
+work=${1:-benchmarks/runs/nvfp4}
+mkdir -p "$work"
+# The block-scaled MMA instruction requires the architecture-specific target.
+compile() {
+    "${CUDA_HOME:-/usr/local/cuda}/bin/nvcc" -shared -O3 --use_fast_math -std=c++17 \
+        -gencode=arch=compute_120a,code=sm_120a -Xcompiler=-fPIC "$src/$1.cu" -o "$work/$2.so" "${@:3}"
+}
+compile matrix nvfp4
+compile feedback feedback
+compile ../pctree/frontier bucket -DPCTREE_SHORTLIST=512

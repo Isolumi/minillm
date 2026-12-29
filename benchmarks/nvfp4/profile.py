@@ -1,0 +1,188 @@
+"""Profile sampled GPU passes separately from the uninstrumented wall-clock trial."""
+
+import hashlib
+import json
+import statistics
+from itertools import pairwise
+from pathlib import Path
+
+import torch
+
+from benchmarks.forktree.benchmark import MIX
+from benchmarks.forktree.data import cases, digest
+from benchmarks.forktree.diagnostics.causal import all_ids
+from benchmarks.forktree.engine import REQUEST
+
+from .benchmark import CONTROL, POLICIES, parser, prepare_engine, variant
+
+# Spread the samples over different KV lengths. Each window must be from
+# a distinct request with no prompt-copy pass in the prefix or the window.
+LENGTHS = {"instructions": (80, 146, 280, 365, 470, 560), "math": (155, 240)}
+PASSES = 8
+
+
+def windows(trial, inputs, policy):
+    for group in MIX:
+        batch = trial["groups"][group]
+        if batch["input_sha"] != digest(inputs[group]):
+            raise ValueError("Wrong profile inputs")
+        candidates = []
+        rows = batch["rows"][policy]
+        for index, (case, row) in enumerate(zip(inputs[group], rows, strict=True)):
+            if row["index"] != case["index"]:
+                raise ValueError("Changed request order")
+            counts = row["block_lengths"]
+            pos = len(case["prompt"])
+            for step, n in enumerate(counts):
+                if row["lookup_rounds"][step] or step + PASSES >= len(counts):
+                    break
+                if step and len(counts) >= 12:
+                    end = pos + sum(counts[step : step + PASSES])
+                    candidates.append((index, step, pos, end))
+                pos += n
+        seen = set()
+        for target in LENGTHS[group]:
+            i, j, lo, hi = min(
+                (c for c in candidates if c[0] not in seen),
+                key=lambda c: abs((c[2] + c[3]) / 2 - target),
+            )
+            seen.add(i)
+            yield group, inputs[group][i], rows[i], j, lo, hi
+
+
+def classify(kernels):
+    """Attribute GPU execution only. Check the layout before using offsets."""
+    names = [k.split("(")[0] for k, _ in kernels]
+    t = [us / 1000 for _, us in kernels]
+    plan = names.index("build_tree")
+    dot = names.index("_dot_candidates")
+    end = names.index("_write_pair")
+    attn = [i for i, name in enumerate(names) if name == "_ordered"]
+    if len(attn) != 36 or any(a + 11 != b for a, b in pairwise(attn)):
+        raise ValueError("Expected the 36-layer verification graph")
+    first, after = attn[0] - 3, attn[-1] + 8
+    four = names[first].startswith("void normalize")
+    if not (plan < first < after < dot < end and names[end + 1 : end + 3] == ["accept", "compact"]):
+        raise ValueError("Unexpected phase order")
+    if not names[dot + 5].startswith("void at::native::reduce_kernel"):
+        raise ValueError("Check the reranking kernel boundaries")
+    for i in attn:
+        if names[i - 1] != "_epilogue" or not names[i + 5 if four else i + 4].startswith(
+            "silu_mul" if four else "_gate_fp8"
+        ):
+            raise ValueError("Check the projection kernel boundaries")
+    components = [sum(t[i - 3 + j] for i in attn) for j in range(11)]
+    qkv = components[1]
+    out = components[5 if four else 4]
+    gate = components[7 if four else 6]
+    down = components[9] if four else sum(components[8:10])
+    attention = components[3]
+    layer_other = sum(components) - qkv - out - gate - down - attention
+    # Draft head is the last draft GEMM before candidate selection.
+    head = max(
+        i
+        for i in range(plan)
+        if names[i].startswith("void product<16") or names[i].startswith(("nvjet_", "sm89_"))
+    )
+    return {
+        "draft_and_head": sum(t[: head + 1]),
+        "search": sum(t[head + 1 : plan + 1]),
+        "setup": sum(t[plan + 1 : first]),
+        "qkv": qkv,
+        "attention": attention,
+        "out": out,
+        "gate_up": gate,
+        "down": down,
+        "layer_other": layer_other,
+        "target_head_and_rerank": sum(t[after : dot + 6]),
+        "draft_features": sum(t[dot + 6 : end + 1]),
+        "commit_and_readback": sum(t[end + 1 :]),
+        "verifier": sum(t[plan + 1 : dot + 6]),
+        "mlp_projections": gate + down,
+        "total": sum(t),
+    }
+
+
+def profile_window(p, case, row, start):
+    output = [p.prefill(case["prompt"])]
+    p.search.reset(case["prompt"], output[0], 512)
+
+    def step(j):
+        p.draft_graph.replay()
+        p.target_graph.replay()
+        result = p.search.result.tolist()
+        assert result[0] == row["block_lengths"][j]
+        output.extend(result[1 : result[0] + 1])
+
+    for j in range(start):
+        step(j)
+    torch.cuda.synchronize()
+    with torch.profiler.profile(
+        activities=[torch.profiler.ProfilerActivity.CPU, torch.profiler.ProfilerActivity.CUDA]
+    ) as trace:
+        for j in range(start, start + PASSES):
+            step(j)
+        torch.cuda.synchronize()
+    if output != all_ids(row)[: len(output)]:
+        raise ValueError("Profile no longer reproduces the timed output")
+    events = sorted(
+        (e for e in trace.events() if e.device_type == torch.autograd.DeviceType.CUDA),
+        key=lambda e: e.time_range.start,
+    )
+    if not events or len(events) % PASSES:
+        raise ValueError("Incomplete CUDA trace")
+    size = len(events) // PASSES
+    return [
+        classify([(e.name, e.time_range.elapsed_us()) for e in events[j : j + size]])
+        for j in range(0, len(events), size)
+    ]
+
+
+def means(values):
+    return {k: statistics.mean(row[k] for row in values) for k in values[0]}
+
+
+@torch.inference_mode()
+def profile(args):
+    raw = args.trial.read_bytes()
+    trial = json.loads(raw)
+    if any(trial["policies"].get(k) != POLICIES[k] for k in args.policies):
+        raise ValueError("Profile requires the timed configurations")
+    inputs = cases(args.fork, args.model)
+    base, weights = prepare_engine(args)
+    out = {"trial_sha": hashlib.sha256(raw).hexdigest(), "policies": {}}
+    try:
+        for name in args.policies:
+            p = variant(base, weights, name, args.pctree)
+            p.generate(REQUEST["ids"], 128)
+            details = []
+            for g, c, r, j, lo, hi in windows(trial, inputs, name):
+                measured = profile_window(p, c, r, j)
+                details.append(
+                    {
+                        "group": g,
+                        "index": c["index"],
+                        "first_pass": j,
+                        "start": lo,
+                        "end": hi,
+                        "mean_ms": means(measured),
+                    }
+                )
+                print(name, g, lo, hi, round(details[-1]["mean_ms"]["total"], 4), flush=True)
+            out["policies"][name] = {
+                "passes": len(details) * PASSES,
+                "mean_ms": means([d["mean_ms"] for d in details]),
+                "windows": details,
+            }
+    finally:
+        base.close()
+    args.out.write_text(json.dumps(out, indent=2, allow_nan=False) + "\n")
+
+
+if __name__ == "__main__":
+    cli = parser(__doc__)
+    cli.add_argument("trial", type=Path)
+    cli.add_argument(
+        "--policies", nargs="+", choices=[CONTROL, "both4"], default=[CONTROL, "both4"]
+    )
+    profile(cli.parse_args())

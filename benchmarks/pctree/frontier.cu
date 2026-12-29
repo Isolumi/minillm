@@ -7,7 +7,11 @@
 
 using Id = int64_t;
 using BF = __nv_bfloat16;
-constexpr int W = 32, D = 15, M = 768, R = M / W;
+#ifndef PCTREE_SHORTLIST
+#define PCTREE_SHORTLIST 768
+#endif
+constexpr int W = 32, D = 15, M = PCTREE_SHORTLIST, R = M / W;
+static_assert(M >= W && M % W == 0);
 constexpr unsigned ALL = ~0u;
 
 __device__ float minimum(float x) {

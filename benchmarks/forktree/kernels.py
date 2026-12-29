@@ -331,10 +331,14 @@ def _ordered(Q, K, V, Pos, Tree, Index, Out, Scale, STEP: tl.constexpr, NH: tl.c
         l = l * adj + tl.sum(prob, axis=1)
         acc = tl.dot(prob.to(tl.float16), v, acc * adj[:, None])
         m = mx
-    # Preserve FP16 rounding before the fixed-scale FP8 output projection.
-    values = (acc / l[:, None]).to(tl.float16).to(tl.float32)
-    scale = tl.load(Scale)
-    result = tl.maximum(-448.0, tl.minimum(448.0, tl.div_rn(values, scale))).to(tl.float8e4nv)
+    # Both verifiers round attention to FP16. The block-scaled projection
+    # packs groups of 16 values itself, so only FP8 uses a tensor scale here.
+    values = (acc / l[:, None]).to(tl.float16)
+    if Scale is None:
+        result = values
+    else:
+        scaled = tl.div_rn(values.to(tl.float32), tl.load(Scale))
+        result = tl.maximum(-448.0, tl.minimum(448.0, scaled)).to(tl.float8e4nv)
     tl.store(
         Out + (r * 32 + h * 4 + head[:, None]) * 128 + d[None, :],
         result,
@@ -342,7 +346,8 @@ def _ordered(Q, K, V, Pos, Tree, Index, Out, Scale, STEP: tl.constexpr, NH: tl.c
     )
 
 
-def ordered(q, k, v, pos, tree, idx, scale):
-    out = torch.empty((32, 4096), device="cuda", dtype=torch.float8_e4m3fn)
+def ordered(q, k, v, pos, tree, idx, scale=None):
+    dtype = torch.float16 if scale is None else torch.float8_e4m3fn
+    out = torch.empty((32, 4096), device="cuda", dtype=dtype)
     _ordered[(256,)](q, k, v, pos, tree, idx, out, scale, 64, 4, num_warps=4, num_stages=1)
     return out

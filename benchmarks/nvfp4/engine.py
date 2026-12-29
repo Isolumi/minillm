@@ -1,0 +1,141 @@
+"""Decode-only NVFP4 projections for the existing DSpark/PCTree experiment."""
+
+import json
+from dataclasses import dataclass
+
+import torch
+import torch.nn.functional as F
+from safetensors import safe_open
+
+from benchmarks.forktree import kernels as K
+from benchmarks.forktree.engine import BF, FP, Prototype
+from benchmarks.forktree.native import WIDTH
+from benchmarks.pctree.markov import DEPTH
+from benchmarks.pctree.parallel import COMPACT, vocabulary
+
+from .attention import draft
+from .matrix import Matrix
+from .search import interleave
+
+
+@dataclass
+class Block:
+    qkv: Matrix
+    out: Matrix
+    gate_up: Matrix
+    down: Matrix
+
+    @classmethod
+    def pack(cls, lib, read, rows, ranges):
+        def project(names, amax):
+            weights = [read(name + "_proj.weight") for name in names]
+            w = weights[0] if len(weights) == 1 else torch.cat(weights)
+            return Matrix(lib, w, rows, amax)
+
+        return cls(
+            project(["self_attn.q", "self_attn.k", "self_attn.v"], ranges[0]),
+            project(["self_attn.o"], ranges[1]),
+            project(["mlp.gate", "mlp.up"], ranges[2]),
+            project(["mlp.down"], ranges[3]),
+        )
+
+
+class Engine(Prototype):
+    """The FP8 prefill, caches, ordered tree, FP16 rerank and commit are shared.
+
+    Pack once after installing DSpark. Shallow copies can capture different
+    graphs. Run one request at a time because the scratch buffers are shared.
+    """
+
+    target4 = False
+    draft4 = False
+
+    def pack_target(self, lib):
+        # Start from the checkpoint rather than requantizing the FP8 matrices.
+        files = json.loads((self.model / "model.safetensors.index.json").read_bytes())["weight_map"]
+        self.target_blocks = []
+        for i, layer in enumerate(self.layers):
+
+            def read(key, i=i):
+                name = f"model.layers.{i}.{key}"
+                with safe_open(self.model / files[name], framework="pt", device="cpu") as file:
+                    return file.get_tensor(name).to("cuda", FP)
+
+            # Recover each calibrated range from the FP8 scale (amax / 448).
+            matrices = (layer.qkv, layer.out, layer.gate_up, layer.down)
+            ranges = [m.activation.item() * 448 for m in matrices]
+            self.target_blocks.append(Block.pack(lib, read, WIDTH, ranges))
+        self.head4 = Matrix(lib, self.head, WIDTH, self.dhead.activation.item() * 448)
+
+    def pack_draft(self, lib, path, markov):
+        # Tensor ranges set the upper limit of the block scaling factors.
+        # Each group of 16 values gets its own scale within that range.
+        ranges = (96, 96, 96, 640)
+        self.draft_blocks = []
+        with safe_open(path / "model.safetensors", framework="pt", device="cpu") as file:
+            for i in range(len(self.dlayers)):
+
+                def read(key, i=i):
+                    return file.get_tensor(f"layers.{i}.{key}").to("cuda", FP)
+
+                self.draft_blocks.append(Block.pack(lib, read, DEPTH, ranges))
+        self.mapping = interleave(vocabulary(markov[0], self.eos, COMPACT))
+        self.draft_head4 = Matrix(lib, self.head.index_select(0, self.mapping), DEPTH, 768)
+
+        self.feature4 = Matrix(lib, self.fc.half(), WIDTH, 1300)
+        self.context4 = Matrix(lib, self.kv.half(), WIDTH, 192)
+
+    def _features(self, hidden, pos, rot, *, prefill=False):
+        if prefill or not self.draft4:
+            return super()._features(hidden, pos, rot, prefill=prefill)
+        z = self.feature4.project(torch.cat(hidden, -1)[0])
+        h = K.draft_norm(z.to(BF), self.hidden_norm)
+        ctx = self.context4.project(h[0]).to(BF)
+        K.write_pair(ctx, self.knorm, rot, pos, self.cache[-2 * len(self.dlayers) :].view(BF))
+
+    def _draft(self):
+        if not self.draft4:
+            return super()._draft()
+        pos = self.pos[:DEPTH]
+        rot = [t.index_select(1, pos) for t in self.rot[BF]]
+        x = F.embedding(self.buf, self.embedding).to(BF)
+        for layer, block in zip(self.dlayers, self.draft_blocks, strict=True):
+            z, _ = block.qkv.norm(x, layer.before)
+            q = K.qkv(z.to(BF), layer.norms, rot, pos, layer.cache)
+            y = draft(q, layer.cache, pos)
+            x = x + block.out.project(y.view(DEPTH, -1)).to(BF)
+            h, _ = block.gate_up.norm(x, layer.after)
+            x = x + block.down.gate(h).to(BF)
+        logits, _ = self.draft_head4.norm(x, self.final_norm)
+        self.search.plan(self.buf, logits[0].to(BF), self.tree)
+
+    def _verify(self):
+        if not self.target4:
+            return super()._verify()
+        positions = self.pos[:1] + self.tree[1]
+        rot = [a.index_select(1, positions) for a in self.rot[FP]]
+        paths = K.paths(self.tree) if self.ordered else None
+        x = F.embedding(self.tree[0:1], self.embedding)
+        hidden = []
+        for i, (layer, block) in enumerate(zip(self.layers, self.target_blocks, strict=True)):
+            z, _ = block.qkv.norm(x, layer.before)
+            q = K.qkv(z, layer.norms, rot, self.pos, layer.cache)
+            cache = layer.cache
+            if self.ordered:
+                y = K.ordered(q, cache.keys, cache.values, self.pos, self.tree, paths)
+            else:
+                # The audit replays contiguous chunks without the sparse tree gather.
+                y = K.attention(q, cache.keys, cache.values, self.tree[2], self.pos, WIDTH)
+            att = block.out.project(y.view(WIDTH, -1))
+            h, x = block.gate_up.norm(x, layer.after, att)
+            x = x + block.down.gate(h)
+            if i in self.features:
+                hidden.append(x)
+        last = self.normalize(x, self.norm)[0]
+        approx = self.head4.project(last)[0]
+        self.choices = K.choose(last, approx, self.head)
+        self._features(hidden, self.pos, [a.index_select(1, positions) for a in self.rot[BF]])
+        if self.device_search:
+            self.search.commit(
+                self.tree, self.choices, self.pos, self.lengths, self.buf, self.cache, self.eos
+            )
