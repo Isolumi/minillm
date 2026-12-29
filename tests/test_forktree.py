@@ -91,6 +91,26 @@ def test_marginal_control_uses_prefixes_only():
     assert lookup(prompt_index(prompt), prompt, prompt[:7]) == []
 
 
+def test_attribution_splits_first_disagreement_from_later_matches():
+    from benchmarks.forktree.diagnostics.branches import attribute
+
+    # The second tree keeps 3 and then 4 after DFlash predicted 9 instead of 3.
+    # Both trees must use the first tree's next root even when their matches differ.
+    stats = attribute(
+        [1, 2, 3, 4, 5, 6],
+        {"block_lengths": [2, 2, 1], "lookup_rounds": [False, False, True]},
+        [
+            ([2, 9, 4], [1, 2], [-1, 0], [1, 2, 3, 4], [-1, 0, 1, 2]),
+            ([6], [3, 4], [-1, 0], [3, 6], [-1, 0]),
+        ],
+    )
+    assert stats["excluded_copy_passes"] == 1
+    assert stats["more"] == stats["fewer"] == 1
+    assert stats["tail_at"] == stats["fork_at"] == 1
+    assert stats["tail_before"] == stats["fork_before"] == 1
+    assert stats["tail_after"] == 0 and stats["fork_after"] == 1
+
+
 @pytest.fixture(scope="module")
 def search():
     from benchmarks.forktree.native import Search, counts, library
