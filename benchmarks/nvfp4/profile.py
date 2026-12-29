@@ -55,7 +55,7 @@ def classify(kernels):
     names = [k.split("(")[0] for k, _ in kernels]
     t = [us / 1000 for _, us in kernels]
     plan = names.index("build_tree")
-    dot = names.index("_dot_candidates")
+    dot = names.index("_dot_candidates", plan)
     end = names.index("_write_pair")
     # The tiled attention kernel writes the packed input of the output
     # projection directly. Earlier NVFP4 variants have a separate pack.
@@ -196,7 +196,7 @@ if __name__ == "__main__":
     cli.add_argument(
         "--policies",
         nargs="+",
-        choices=[CONTROL, "both4", "stream4", "rank4", "tiled4", "bucket4", "fused4"],
+        choices=[CONTROL, "both4", "stream4", "rank4", "tiled4", "bucket4", "fused4", "light4"],
         default=[CONTROL, "both4"],
     )
     profile(cli.parse_args())

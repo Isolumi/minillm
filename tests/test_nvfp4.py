@@ -500,3 +500,43 @@ def test_dense_head_is_exhaustive_and_breaks_ties_by_token_index():
     w[-2:, 0] = 2
     ids = DenseHead._score(SimpleNamespace(head=w), h)
     assert ids.tolist() == [0] + [1534] * 31
+
+
+def test_basis_balance_and_orthogonal_mix_preserve_the_estimated_logits():
+    from benchmarks.nvfp4.draft_basis import balanced_factors
+    from benchmarks.nvfp4.output import factors
+
+    torch.manual_seed(5090)
+    x = torch.randn(4, 15, 32)
+    w = torch.randn(97, 32)
+    a, b = balanced_factors(x, w, 16)
+    weighted = x.clone()
+    weighted[:, :4] *= 1.5
+    left, right = factors(weighted.flatten(0, 1), w, 16)
+    torch.testing.assert_close(
+        (x @ a) @ (w @ b).T, (x @ left) @ (w @ right).T, atol=2e-5, rtol=2e-5
+    )
+
+
+@torch.inference_mode()
+def test_proposal_shortlist_is_rescored_before_the_parent_adjustment(lib):
+    from benchmarks.nvfp4.search import BucketSearch, interleave, shortlist
+    from benchmarks.pctree.markov import DEPTH, RANK
+    from benchmarks.pctree.parallel import COMPACT
+
+    torch.manual_seed(5090)
+    mapping = interleave(torch.arange(COMPACT, device="cuda"))
+    values = torch.randn(DEPTH, COMPACT, dtype=torch.bfloat16, device="cuda")
+    hidden = torch.randint(0, 2, (DEPTH, 4096), device="cuda").bfloat16()
+    # The shortlist may cover any of the 98,304 candidate rows.
+    head = torch.zeros((COMPACT, 4096), device="cuda", dtype=torch.float16)
+    head[:, 0] = (mapping % 89).half()
+    root = torch.zeros((1, 15), device="cuda", dtype=torch.long)
+    weights = torch.zeros((2, COMPACT, RANK), device="cuda", dtype=torch.bfloat16)
+    bonus = torch.zeros(COMPACT, device="cuda", dtype=values.dtype)
+    s = SimpleNamespace(mapping=mapping, weights=weights, bonus=bonus)
+    _, ids, scores, adjust = BucketSearch.candidates(s, root, (values, hidden, head))
+    expected_ids, _ = shortlist(values, bonus, mapping)
+    assert torch.equal(ids, expected_ids)
+    assert torch.equal(scores, (hidden[:, :1] * head[ids, 0]).bfloat16())
+    assert torch.count_nonzero(adjust) == 0

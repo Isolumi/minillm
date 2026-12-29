@@ -442,6 +442,10 @@ extern "C" int gate_up(cudaStream_t s, const uint4 *x, const unsigned *sx, const
 template <bool Stream>
 int dispatch(cudaStream_t stream, const uint4 *x, const unsigned *sx, const uint4 *w,
              const unsigned *sw, half *y, int m, int n, int k, float alpha) {
+    if (alpha > 0 && m == 16 && n == 98304 && (k == 1024 || k == 1280 || k == 1536 || k == 2048)) {
+        product<16, 16, 2, 2, Stream><<<n / 16, 64, 0, stream>>>(x, sx, w, sw, y, n, k, alpha);
+        return cudaGetLastError();
+    }
     if (alpha > 0 && m == 32 && n == 151936 && (k == 2560 || k == 1536)) {
         product<32, 16, 8, 1, Stream><<<n / 16, 256, 0, stream>>>(x, sx, w, sw, y, n, k, alpha);
         return cudaGetLastError();

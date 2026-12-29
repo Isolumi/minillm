@@ -131,3 +131,14 @@ def choose(lib, last, approx, head, *, buckets=False):
     y = torch.empty(WIDTH, device="cuda", dtype=torch.long)
     _winner[(WIDTH,)](scores, ids, y, count, num_warps=1)
     return y
+
+
+def load_proposal(lib, head, mapping, work, rank):
+    path = work / "draft.safetensors"
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    basis = load_file(path, device="cuda")
+    _require(basis["project"], (4096, 2048), (torch.bfloat16,))
+    _require(basis["dual"], (4096, 2048), (torch.float16,))
+    w = head.index_select(0, mapping)
+    m = Matrix(lib, w @ basis["dual"][:, :rank].contiguous(), 15, basis["amax"].item())
+    return basis["project"][:, :rank].contiguous(), m.streamed(), digest

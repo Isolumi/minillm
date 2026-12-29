@@ -12,7 +12,7 @@ from benchmarks.forktree.native import check, pointers
 FP, BF = torch.float16, torch.bfloat16
 COMMON = {(6144, 4096), (4096, 4096), (24576, 4096), (4096, 12288)}
 SHAPES = {
-    15: COMMON | {(98304, 4096)},
+    15: COMMON | {(98304, k) for k in (1024, 1280, 1536, 2048, 4096)},
     32: COMMON | {(151936, 1536), (151936, 2560), (151936, 4096), (4096, 20480), (10240, 4096)},
 }
 

@@ -25,7 +25,7 @@ from .engine import Engine
 from .matrix import library
 from .output import BUCKETS as OUTPUT_BUCKETS
 from .output import KEEP as OUTPUT_KEEP
-from .output import RANK, TILED_RANK, load_output
+from .output import RANK, TILED_RANK, load_output, load_proposal
 from .search import BUCKETS, SHORTLIST, BucketSearch
 
 HERE = Path(__file__).resolve().parent
@@ -43,6 +43,7 @@ MODES = {
     "tiled4": (True, True),
     "bucket4": (True, True),
     "fused4": (True, True),
+    "light4": (True, True),
 }
 POLICIES = {
     name: {
@@ -52,13 +53,13 @@ POLICIES = {
         "calibrated": target,
         **(
             {"defer_residual": True, "native_top32": True, "evict_weights_first": True}
-            if name in ("stream4", "rank4", "tiled4", "bucket4", "fused4")
+            if name in ("stream4", "rank4", "tiled4", "bucket4", "fused4", "light4")
             else {}
         ),
         **({"output_rank": RANK} if name in ("rank4", "tiled4") else {}),
         **(
             {"attention_warps": 4, "fused_prefill": True}
-            if name in ("tiled4", "bucket4", "fused4")
+            if name in ("tiled4", "bucket4", "fused4", "light4")
             else {}
         ),
         **(
@@ -67,14 +68,15 @@ POLICIES = {
                 "output_buckets": OUTPUT_BUCKETS,
                 "output_keep": OUTPUT_KEEP,
             }
-            if name in ("bucket4", "fused4")
+            if name in ("bucket4", "fused4", "light4")
             else {}
         ),
         **(
             {"paired_attention": True, "fused_mlp": True, "parallel_reduction": True}
-            if name == "fused4"
+            if name in ("fused4", "light4")
             else {}
         ),
+        **({"proposal_rank": 1280, "rescore": True} if name == "light4" else {}),
         **({"shortlist": SHORTLIST, "buckets": BUCKETS} if draft else {}),
     }
     for name, (target, draft) in MODES.items()
@@ -110,6 +112,10 @@ def prepare_engine(args, *, engine=Engine, draft=True):
         }
         if draft and any(MODES[name][1] for name in args.policies):
             p.pack_draft(lib, path, weights)
+            if "light4" in args.policies:
+                p.light = load_proposal(
+                    lib, p.head, p.mapping, args.work, POLICIES["light4"]["proposal_rank"]
+                )
             p.bucket_planner = planner(args.work, name="bucket.so", shortlist=SHORTLIST)
         return p, weights
     except Exception:
@@ -126,6 +132,7 @@ def configure(p, name, *, draft=True):
     p.use_buckets = "output_buckets" in cfg
     p.basis = p.bases.get(cfg.get("output_rank"))
     p.draft4 = draft and MODES[name][1]
+    p.proposal = p.light if p.draft4 and "proposal_rank" in cfg else None
     if p.deferred:
         p.target_blocks = [b.streamed(parallel=p.fused) for b in p.target_blocks]
         p.head4 = p.head4.streamed()
@@ -173,6 +180,8 @@ def run(args):
             extra["basis_sha"] = next(iter(p.bases.values()))[2]
         if any(MODES[k][1] for k in args.policies):
             extra["bucket_sha"] = hashlib.sha256((args.work / "bucket.so").read_bytes()).hexdigest()
+        if "light4" in args.policies:
+            extra["proposal_sha"] = p.light[2]
         if args.local:
             policies = {k: dict(v, calibrated=False) for k, v in POLICIES.items()}
         elif any(MODES[k][0] for k in args.policies):

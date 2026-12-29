@@ -4,6 +4,7 @@ import torch
 import triton
 import triton.language as tl
 
+from benchmarks.forktree.kernels import _dot_candidates
 from benchmarks.pctree.markov import DEPTH
 from benchmarks.pctree.parallel import COMPACT, ParallelSearch, pairwise
 
@@ -72,5 +73,12 @@ def shortlist(logits, bonus, mapping):
 class BucketSearch(ParallelSearch):
     def candidates(self, root, logits):
         root = root.view(-1)[:1]
-        ids, values = shortlist(logits, self.bonus, self.mapping)
+        # A projected proposal carries the original hidden state and
+        # uncompressed LM head. Restore all 512 scores before tree search.
+        if isinstance(logits, tuple):
+            predicted, hidden, head = logits
+            ids, values = shortlist(predicted, self.bonus, self.mapping)
+            _dot_candidates[(DEPTH * SHORTLIST,)](hidden, head, ids, values, SHORTLIST, num_warps=4)
+        else:
+            ids, values = shortlist(logits, self.bonus, self.mapping)
         return root, ids, values, pairwise(root, ids, self.weights)

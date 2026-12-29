@@ -62,6 +62,7 @@ class Engine(Prototype):
     basis = None
     tiled = False
     fused = False
+    proposal = None
     use_buckets = False
 
     def prefill(self, prompt):
@@ -123,8 +124,14 @@ class Engine(Prototype):
             x = x + block.out.project(y.view(DEPTH, -1)).to(BF)
             h, _ = block.gate_up.norm(x, layer.after)
             x = x + block.down.gate(h).to(BF)
-        logits, _ = self.draft_head4.norm(x, self.final_norm)
-        self.search.plan(self.buf, logits[0].to(BF), self.tree)
+        if self.proposal is None:
+            logits, _ = self.draft_head4.norm(x, self.final_norm)
+            scores = logits[0].to(BF)
+        else:
+            project, small_head, _ = self.proposal
+            hidden = K.draft_norm(x, self.final_norm)[0]
+            scores = (small_head.project(hidden @ project)[0].to(BF), hidden, self.head)
+        self.search.plan(self.buf, scores, self.tree)
 
     def _verify(self):
         if not self.target4:
