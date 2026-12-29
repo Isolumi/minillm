@@ -115,3 +115,17 @@ def test_raw_ids_and_stops_match_between_protocols(tmp_path):
         protocol.collect("compact", [path, path], inputs)
     with pytest.raises(ValueError, match="input"):
         protocol.collect("compact", [path], {"math": [dict(prompts[0], prompt=[3])]})
+
+
+def test_transfer_uses_only_complete_unique_first_turns_in_context():
+    from benchmarks.nvfp4.comparison.transfer import select
+
+    items = [
+        {"category": "qa", "turns": [first, "unused"]}
+        for first in ["a", "a", "... FULL BENCHMARK DATA ...", "b", "c" * 640, "d" * 641]
+    ]
+    rows, skipped = select(items, lambda x: list(x.encode()), {(ord("b"),)})
+    assert skipped == {"duplicate": 2, "too_long": 1, "withheld": 1}
+    assert [r["index"] for r in rows] == [0, 4]
+    assert rows[0] == {"index": 0, "prompt": [97], "category": "qa"}
+    assert len(rows[1]["prompt"]) == 640

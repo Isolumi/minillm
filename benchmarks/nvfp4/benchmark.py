@@ -165,7 +165,7 @@ def variant(engine, weights, name, pctree):
 
 
 @torch.inference_mode()
-def run(args):
+def run(args, *, inputs=None):
     if args.out.exists() or args.out.with_suffix(".partial").exists():
         raise FileExistsError(args.out)
     if len(args.policies) != len(set(args.policies)):
@@ -190,9 +190,12 @@ def run(args):
         evaluate(
             runners,
             args.suite,
-            cases(args.fork, args.model, remaining=args.suite == "fresh"),
+            cases(args.fork, args.model, remaining=args.suite == "fresh")
+            if inputs is None
+            else inputs,
             args.offset,
             args.out,
+            groups=None if inputs is None else tuple(inputs),
             policies=policies,
             extra_metadata={
                 **extra,

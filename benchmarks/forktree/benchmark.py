@@ -85,7 +85,9 @@ def request(runner, prompt, limit):
     return {"output_ids": visible, "terminal_id": stop, "total_ms": total, **meta}
 
 
-def evaluate(runners, suite, inputs, offset, dest, *, policies=POLICIES, extra_metadata=None):
+def evaluate(
+    runners, suite, inputs, offset, dest, *, policies=POLICIES, extra_metadata=None, groups=None
+):
     # No prefix sharing. All model loading, graph capture and warmup are untimed.
     names = list(runners)
     payload = {
@@ -97,7 +99,7 @@ def evaluate(runners, suite, inputs, offset, dest, *, policies=POLICIES, extra_m
     }
     for run in runners.values():
         run(REQUEST["ids"], 128)
-    for group in SUITES[suite]:
+    for group in SUITES[suite] if groups is None else groups:
         data = inputs[group]
         limit = 128 if group == "short" else 512
         results = {k: [] for k in names}
