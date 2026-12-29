@@ -19,8 +19,9 @@ def sequence(row):
     return row["output_ids"] + ([] if stop is None else [stop])
 
 
-def validate(batch, group, cases, rows):
-    limit = 128 if group == "short" else 512
+def validate(batch, group, cases, rows, *, limit=None):
+    if limit is None:
+        limit = 128 if group == "short" else 512
     if batch["input_sha"] != digest(cases) or batch["limit"] != limit:
         raise ValueError(f"Wrong input set or token limit for {group}")
     for case, row in zip(cases, rows, strict=True):

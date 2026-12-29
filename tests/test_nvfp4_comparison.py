@@ -129,3 +129,15 @@ def test_transfer_uses_only_complete_unique_first_turns_in_context():
     assert [r["index"] for r in rows] == [0, 4]
     assert rows[0] == {"index": 0, "prompt": [97], "category": "qa"}
     assert len(rows[1]["prompt"]) == 640
+
+
+def test_capped_speed_keeps_early_stops_and_reports_equal_length_subset():
+    from benchmarks.nvfp4.comparison.limits import compare
+
+    a = [[result([1, 2], 2, stop=None), result([3], 1)]]
+    b = [[result([1, 2], 5, stop=None), result([3, 4], 2, stop=None)]]
+    report = compare(a, b, 2)
+    assert report["comparison"]["requests"] == 2
+    assert report["both_at_limit"]["requests"] == 1
+    assert report["both_at_limit"]["speedup"] == 2.5
+    assert report["candidate"]["visible_tokens"] == 3

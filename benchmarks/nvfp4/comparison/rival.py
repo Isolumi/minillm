@@ -15,7 +15,34 @@ DSREV = "8429d5d3d08f094eaff98bc6f542c96df82bf0a9"
 STOP = REQUEST["stop_ids"]
 
 
-def load(path, draft_length, precision, *, topk=512, counters=False):
+def arguments(cli):
+    cli.add_argument("--path", type=Path, required=True)
+    cli.add_argument("--out", type=Path, required=True)
+    cli.add_argument("--length", type=int, choices=range(1, 16), default=15)
+    cli.add_argument("--topk", type=int, choices=(128, 256, 512, 1024), default=512)
+    cli.add_argument("--precision", choices=("fp8", "nv4_body"), default="fp8")
+    cli.add_argument(
+        "--variant",
+        choices=("interactivity", "default", "noasync", "triton_adapt", "infer"),
+        default="interactivity",
+    )
+
+
+def name_for(args):
+    base = f"v_ds_{args.length}_{args.topk}_{args.precision}"
+    return base if args.variant == "interactivity" else f"{base}_{args.variant}"
+
+
+def load(
+    path,
+    draft_length,
+    precision,
+    *,
+    topk=512,
+    counters=False,
+    limits=(32, 128, 512),
+    variant="interactivity",
+):
     os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"
     from vllm import LLM, SamplingParams
 
@@ -40,10 +67,23 @@ def load(path, draft_length, precision, *, topk=512, counters=False):
             "quantization": "fp8" if precision == "fp8" else "modelopt_fp4",
         },
     }
+    if variant == "default":
+        del settings["performance_mode"]
+    elif variant == "noasync":
+        settings["async_scheduling"] = False
+    elif variant == "triton_adapt":
+        settings["attention_backend"] = "TRITON_ATTN"
+        settings["speculative_config"]["enable_adaptive_verification"] = True
+    elif variant == "infer":
+        settings["attention_backend"] = "FLASHINFER"
+    elif variant != "interactivity":
+        raise ValueError(f"Unexpected vLLM variant {variant}")
+    if counters:
+        settings["per_request_spec_decode_metrics"] = "summary"
     model = LLM(**settings)
     sampling = {
         n: SamplingParams(temperature=0.0, max_tokens=n, stop_token_ids=STOP, detokenize=False)
-        for n in (32, 128, 512)
+        for n in limits
     }
 
     def generate(prompt, limit):
@@ -53,10 +93,21 @@ def load(path, draft_length, precision, *, topk=512, counters=False):
         if response.num_cached_tokens or list(response.prompt_token_ids) != prompt:
             raise ValueError("Cache reuse or prompt mismatch")
         reply = response.outputs[0]
-        return list(reply.token_ids), {
+        metadata = {
             "cached_tokens": response.num_cached_tokens,
             "finish_reason": reply.finish_reason,
         }
+        if counters:
+            stats = response.metrics
+            spec = reply.spec_decode_metrics
+            if stats is None or spec is None:
+                raise ValueError("Missing vLLM request metrics")
+            metadata.update(
+                histogram=spec.histogram,
+                ttft_ms=1000 * stats.first_token_latency,
+                decode_ms=1000 * (stats.last_token_ts - stats.first_token_ts),
+            )
+        return list(reply.token_ids), metadata
 
     info = dict(
         settings,
@@ -95,8 +146,10 @@ def run(args):
     inputs = json.loads((args.path / "data.json").read_bytes())
     warm = [REQUEST["ids"], *json.loads((HERE / "warmup.json").read_bytes())]
     args.out.mkdir(parents=True, exist_ok=True)
-    name = f"v_ds_{args.length}_{args.topk}_{args.precision}"
-    generate, settings, _ = load(args.path.resolve(), args.length, args.precision, topk=args.topk)
+    name = name_for(args)
+    generate, settings, _ = load(
+        args.path.resolve(), args.length, args.precision, topk=args.topk, variant=args.variant
+    )
     for group in args.groups:
         path = args.out / f"{name}.{group}.results.json"
         if path.exists():
@@ -143,10 +196,6 @@ def run(args):
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--path", type=Path, required=True)
-    cli.add_argument("--out", type=Path, required=True)
-    cli.add_argument("--length", type=int, choices=range(1, 16), default=15)
-    cli.add_argument("--topk", type=int, choices=(128, 256, 512, 1024), default=512)
-    cli.add_argument("--precision", choices=("fp8", "nv4_body"), default="fp8")
+    arguments(cli)
     cli.add_argument("--groups", nargs="+", default=["instructions", "math"])
     run(cli.parse_args())
