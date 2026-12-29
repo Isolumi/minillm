@@ -35,7 +35,7 @@ def validate(trials, control):
             expected = {}
             for policy, outputs in batch["rows"].items():
                 # The target can change the output. The drafter cannot.
-                target = MODES[policy][0]
+                target = (MODES[policy][0], POLICIES[policy].get("output_rank"))
                 baseline = expected.setdefault(target, outputs)
                 for row, other in zip(outputs, baseline, strict=True):
                     if any(row[k] != other[k] for k in ("index", "output_ids", "terminal_id")):

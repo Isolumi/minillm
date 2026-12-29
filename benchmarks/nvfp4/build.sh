@@ -8,6 +8,7 @@ compile() {
     "${CUDA_HOME:-/usr/local/cuda}/bin/nvcc" -shared -O3 --use_fast_math -std=c++17 \
         -gencode=arch=compute_120a,code=sm_120a -Xcompiler=-fPIC "$src/$1.cu" -o "$work/$2.so" "${@:3}"
 }
-compile matrix nvfp4
+compile matrix nvfp4 "$src/select.cu"
 compile feedback feedback
 compile ../pctree/frontier bucket -DPCTREE_SHORTLIST=512
+compile ../pctree/diagnostics/extend extend -DPCTREE_SHORTLIST=512

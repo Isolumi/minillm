@@ -210,16 +210,39 @@ __device__ __forceinline__ uint4 keep(const uint4 *p) {
                  : "l"(p));
     return v;
 }
-__device__ __forceinline__ uint4 once(const uint4 *p) {
+// The weight stream is much larger than L2. Give reused keys, values
+// and scratch a chance to stay in L2 when streaming a projection.
+__device__ __forceinline__ unsigned long long stream_policy() {
+    unsigned long long policy;
+    asm volatile("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;" : "=l"(policy));
+    return policy;
+}
+
+template <bool Stream> __device__ __forceinline__ uint4 once(const uint4 *p) {
     uint4 v;
-    asm volatile("ld.global.L1::evict_first.v4.u32 {%0,%1,%2,%3},[%4];"
-                 : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w)
-                 : "l"(p));
+    if constexpr (Stream) {
+        asm volatile("ld.global.L1::evict_first.L2::cache_hint.v4.u32 {%0,%1,%2,%3},[%4],%5;"
+                     : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w)
+                     : "l"(p), "l"(stream_policy()));
+    } else {
+        asm volatile("ld.global.L1::evict_first.v4.u32 {%0,%1,%2,%3},[%4];"
+                     : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w)
+                     : "l"(p));
+    }
+    return v;
+}
+template <bool Stream> __device__ __forceinline__ uint2 read_scales(const uint2 *p) {
+    if constexpr (!Stream)
+        return *p;
+    uint2 v;
+    asm volatile("ld.global.L1::evict_first.L2::cache_hint.v2.u32 {%0,%1},[%2],%3;"
+                 : "=r"(v.x), "=r"(v.y)
+                 : "l"(p), "l"(stream_policy()));
     return v;
 }
 // One CTA computes M rows by N columns, splitting K across Warps.
 // A 16-column weight tile provides two 8-column B fragments.
-template <int M, int N, int Warps, int Unroll>
+template <int M, int N, int Warps, int Unroll, bool Stream>
 __global__ void product(const uint4 *__restrict__ x, const unsigned *__restrict__ sx,
                         const uint4 *__restrict__ w, const unsigned *__restrict__ sw, half *y,
                         int n, int k, float alpha) {
@@ -237,8 +260,8 @@ __global__ void product(const uint4 *__restrict__ x, const unsigned *__restrict_
 #pragma unroll
         for (int j = 0; j < B; j++) {
             int pos = (base + j) * tiles + z;
-            bv[j] = once(w + pos * 32 + lane);
-            bs[j] = *reinterpret_cast<const uint2 *>(sw + pos * 16 + 2 * group);
+            bv[j] = once<Stream>(w + pos * 32 + lane);
+            bs[j] = read_scales<Stream>(reinterpret_cast<const uint2 *>(sw + pos * 16 + 2 * group));
         }
 #pragma unroll
         for (int i = 0; i < A; i++) {
@@ -298,13 +321,19 @@ __global__ void product(const uint4 *__restrict__ x, const unsigned *__restrict_
 }
 // Fixed plans from the 5090 sweep. The fifteenth draft row is followed by
 // one zero-padded row so both model shapes are multiples of sixteen.
-extern "C" int project(cudaStream_t stream, const uint4 *x, const unsigned *sx, const uint4 *w,
-                       const unsigned *sw, half *y, int m, int n, int k, float alpha) {
+template <bool Stream>
+int dispatch(cudaStream_t stream, const uint4 *x, const unsigned *sx, const uint4 *w,
+             const unsigned *sw, half *y, int m, int n, int k, float alpha) {
+    if (alpha > 0 && m == 32 && n == 151936 && k == 2560) {
+        product<32, 16, 8, 1, Stream><<<n / 16, 256, 0, stream>>>(x, sx, w, sw, y, n, k, alpha);
+        return cudaGetLastError();
+    }
     if (!(alpha > 0) || (m != 16 && m != 32) ||
         (k != 4096 && !(n == 4096 && (k == 12288 || (m == 32 && k == 20480)))))
         return -1;
 #define RUN(M, N, WARPS, UNROLL)                                                                   \
-    product<M, N, WARPS, UNROLL><<<n / N, 32 * WARPS, 0, stream>>>(x, sx, w, sw, y, n, k, alpha)
+    product<M, N, WARPS, UNROLL, Stream>                                                           \
+        <<<n / N, 32 * WARPS, 0, stream>>>(x, sx, w, sw, y, n, k, alpha)
     if (m == 32) {
         if (n == 24576)
             RUN(32, 16, 2, 1);
@@ -332,4 +361,14 @@ extern "C" int project(cudaStream_t stream, const uint4 *x, const unsigned *sx, 
     }
 #undef RUN
     return cudaGetLastError();
+}
+
+extern "C" int project(cudaStream_t stream, const uint4 *x, const unsigned *sx, const uint4 *w,
+                       const unsigned *sw, half *y, int m, int n, int k, float alpha) {
+    return dispatch<false>(stream, x, sx, w, sw, y, m, n, k, alpha);
+}
+extern "C" int stream_project(cudaStream_t stream, const uint4 *x, const unsigned *sx,
+                              const uint4 *w, const unsigned *sw, half *y, int m, int n, int k,
+                              float alpha) {
+    return dispatch<true>(stream, x, sx, w, sw, y, m, n, k, alpha);
 }

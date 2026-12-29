@@ -32,11 +32,14 @@ BUDGETS = (32, 48, 64, 96, 128, 256)
 
 
 class Probe(ParallelSearch):
-    def instrument(self, work):
+    def instrument(self, work, shortlist=SHORTLIST):
         self.extension = C.CDLL(str((work / "extend.so").resolve()))
+        # extend.cu links the same setup() as the corresponding planner.
+        # Check the compiled width before handing it either scratch buffer.
+        check(self.extension.setup(WIDTH, DEPTH, shortlist))
         self.extension.wider.argtypes = [C.c_void_p] * 7
         self.trace = torch.empty((256, 4), device="cuda", dtype=torch.int32)
-        self.edges = torch.empty((256, SHORTLIST), device="cuda")
+        self.edges = torch.empty((256, shortlist), device="cuda")
         self.allowed = set(self.mapping.tolist())
 
     def candidates(self, root, logits):
@@ -75,7 +78,7 @@ def analyze(engine, prompt, row, limit):
     order = torch.arange(WIDTH, device="cuda")
     search = engine.search
     trees = torch.empty((n, *search.trace.shape), device="cuda", dtype=torch.int32)
-    ids = torch.empty((n, DEPTH, SHORTLIST), device="cuda", dtype=torch.long)
+    ids = torch.empty((n, DEPTH, search.edges.size(1)), device="cuda", dtype=torch.long)
     values = torch.empty_like(ids, dtype=torch.bfloat16)
     parents = torch.empty((n, WIDTH), device="cuda", dtype=torch.int32)
     selected = torch.empty((n, WIDTH), device="cuda", dtype=torch.long)

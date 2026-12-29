@@ -23,6 +23,7 @@ from minillm.attention import angles, rotate, sdpa
 from minillm.layers import get_norm
 
 from .matrix import _storage
+from .output import fit_output
 
 SPLIT = {"dev_instructions": 24, "dev_math": 36}
 # Pin both the input set (checked by digest) and compact's greedy continuations.
@@ -99,11 +100,12 @@ def fit(lib, x, weight):
 
 
 @torch.inference_mode()
-def calibrate(model, work, seq):
+def calibrate(model, work, seq, *, head_only=False):
     lib = C.CDLL(str((work / "feedback.so").resolve()))
     lib.feedback.argtypes = [C.c_void_p] * 6 + [C.c_int] * 5 + [C.c_float]
     dest = work / "calibration"
-    dest.mkdir(exist_ok=False)
+    if not head_only:
+        dest.mkdir(exist_ok=False)
     files = json.loads((model / "model.safetensors.index.json").read_bytes())["weight_map"]
 
     def read(name):
@@ -125,6 +127,8 @@ def calibrate(model, work, seq):
         result = {}
 
         def project(name, w, x, result=result):
+            if head_only:
+                return F.linear(x, w)
             for suffix, tensor in zip(("bits", "scales", "global"), fit(lib, x, w), strict=True):
                 result[name + "." + suffix] = tensor.cpu()
             return F.linear(x, w)
@@ -143,10 +147,15 @@ def calibrate(model, work, seq):
         )
         gate, up = raw.chunk(2, -1)
         h += project("down", get("mlp.down_proj.weight"), F.silu(gate) * up)
+        if head_only:
+            continue
         path = dest / f"{i}.safetensors"
         save_file(result, path)
         hashes.append(hashlib.sha256(path.read_bytes()).hexdigest())
         print(f"Fitted layer {i + 1}/36", flush=True)
+    fit_output(norm(h, read("model.norm.weight")), read("lm_head.weight"), work)
+    if head_only:
+        return
     manifest = {
         "revision": REQUEST["revision"],
         "tokens": len(tokens),
@@ -189,7 +198,15 @@ if __name__ == "__main__":
 
     cli = parser(__doc__, output=False)
     cli.add_argument("--dev", type=Path, required=True)
+    cli.add_argument(
+        "--head-only", action="store_true", help="Fit just the optional reduced output projection"
+    )
     args = cli.parse_args()
     verify_target(args.model)
     inputs = cases(args.fork, args.model)
-    calibrate(args.model, args.work, samples(inputs, json.loads(args.dev.read_bytes())))
+    calibrate(
+        args.model,
+        args.work,
+        samples(inputs, json.loads(args.dev.read_bytes())),
+        head_only=args.head_only,
+    )

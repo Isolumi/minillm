@@ -1,5 +1,6 @@
 """Prepack a fixed batch-one Qwen projection for the native SM120a kernels."""
 
+import copy
 import ctypes as C
 import math
 
@@ -9,7 +10,10 @@ from benchmarks.forktree.native import check, pointers
 
 FP, BF = torch.float16, torch.bfloat16
 COMMON = {(6144, 4096), (4096, 4096), (24576, 4096), (4096, 12288)}
-SHAPES = {15: COMMON | {(98304, 4096)}, 32: COMMON | {(151936, 4096), (4096, 20480), (10240, 4096)}}
+SHAPES = {
+    15: COMMON | {(98304, 4096)},
+    32: COMMON | {(151936, 2560), (151936, 4096), (4096, 20480), (10240, 4096)},
+}
 
 
 def library(work):
@@ -21,6 +25,8 @@ def library(work):
     lib.rms.argtypes = [p] * 7 + [i, f, i, i]
     lib.gate.argtypes = [p] * 4 + [i, f, i]
     lib.project.argtypes = [p] * 6 + [i, i, i, f]
+    lib.stream_project.argtypes = lib.project.argtypes
+    lib.select32.argtypes = [p] * 4
     return lib
 
 
@@ -57,6 +63,7 @@ class Matrix:
         self.n, self.k = weights.shape
         _require(weights, (self.n, self.k), (FP,))
         self.lib = lib
+        self._multiply = lib.project
         self.adaptive = False
         self.rows = rows
         self.padded = 16 if rows == 15 else 32
@@ -72,10 +79,16 @@ class Matrix:
                 t.zero_()
         check(lib.quantize(*pointers(weights, *self.w), self.n, self.k, 1 / self.weight_scale, 2))
 
+    def streamed(self):
+        """Change cache priority at capture time. The packed data and math stay identical."""
+        view = copy.copy(self)
+        view._multiply = self.lib.stream_project
+        return view
+
     def _project(self):
         out = torch.empty((1, self.padded, self.n), device="cuda", dtype=FP)
         check(
-            self.lib.project(
+            self._multiply(
                 *pointers(*self.x, *self.w, out),
                 self.padded,
                 self.n,

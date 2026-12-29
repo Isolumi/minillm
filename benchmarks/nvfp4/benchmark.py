@@ -23,6 +23,7 @@ from minillm.tokenizer import DEFAULT_MODEL
 from .calibration import load_calibration
 from .engine import Engine
 from .matrix import library
+from .output import RANK, load_output
 from .search import BUCKETS, SHORTLIST, BucketSearch
 
 HERE = Path(__file__).resolve().parent
@@ -35,6 +36,8 @@ MODES = {
     "draft4": (False, True),
     "target4": (True, False),
     "both4": (True, True),
+    "stream4": (True, True),
+    "rank4": (True, True),
 }
 POLICIES = {
     name: {
@@ -42,6 +45,12 @@ POLICIES = {
         "target_nvfp4": target,
         "draft_nvfp4": draft,
         "calibrated": target,
+        **(
+            {"defer_residual": True, "native_top32": True, "evict_weights_first": True}
+            if name in ("stream4", "rank4")
+            else {}
+        ),
+        **({"output_rank": RANK} if name == "rank4" else {}),
         **({"shortlist": SHORTLIST, "buckets": BUCKETS} if draft else {}),
     }
     for name, (target, draft) in MODES.items()
@@ -69,6 +78,10 @@ def prepare_engine(args):
             p.pack_target(lib)
             if not args.local:
                 load_calibration(args.work, p.target_blocks)
+        if "rank4" in args.policies:
+            if args.local:
+                raise ValueError("rank4 requires calibration")
+            p.output_projection = load_output(lib, p.head, args.work)
         if any(MODES[name][1] for name in args.policies):
             p.pack_draft(lib, path, weights)
             p.bucket_planner = planner(args.work, name="bucket.so", shortlist=SHORTLIST)
@@ -78,9 +91,27 @@ def prepare_engine(args):
         raise
 
 
+def configure(p, name, *, draft=True):
+    p.target4 = MODES[name][0]
+    p.deferred = name in ("stream4", "rank4")
+    p.basis = p.output_projection if name == "rank4" else None
+    p.draft4 = draft and MODES[name][1]
+    if p.deferred:
+        p.target_blocks = [b.streamed() for b in p.target_blocks]
+        p.head4 = p.head4.streamed()
+        if p.basis is not None:
+            features, head, digest = p.basis
+            p.basis = features, head.streamed(), digest
+        if p.draft4:
+            p.draft_blocks = [b.streamed() for b in p.draft_blocks]
+            p.feature4 = p.feature4.streamed()
+            p.context4 = p.context4.streamed()
+            p.draft_head4 = p.draft_head4.streamed()
+
+
 def variant(engine, weights, name, pctree):
     p = copy.copy(engine)
-    p.target4, p.draft4 = MODES[name]
+    configure(p, name)
     if not p.draft4:
         return capture(None, p, weights, CONTROL, None, pctree)
     cfg = SETTINGS[CONTROL]
@@ -108,6 +139,8 @@ def run(args):
         runners = {name: variant(p, weights, name, args.pctree).generate for name in args.policies}
         policies = POLICIES
         extra = {}
+        if "rank4" in args.policies:
+            extra["basis_sha"] = p.output_projection[2]
         if any(MODES[k][1] for k in args.policies):
             extra["bucket_sha"] = hashlib.sha256((args.work / "bucket.so").read_bytes()).hexdigest()
         if args.local:

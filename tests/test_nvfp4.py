@@ -64,6 +64,7 @@ def test_native_product(lib, m, n, k):
 
     y = mat.project(x)
     compare(y, x)
+    assert torch.equal(y, mat.streamed().project(x))
     assert torch.count_nonzero(y[0, 0]) == 0
     if n == 24576:
         gain = torch.rand(k, device="cuda", dtype=dtype)
@@ -190,10 +191,19 @@ def test_compare_permits_different_targets_but_never_different_drafts():
         "draft4": [result(1, [2])],
         "target4": [result(2, [1, 1])],
         "both4": [result(2, [2])],
+        "stream4": [result(2, [2])],
+        "rank4": [result(3, [2])],
     }
     control = {"math": {"reply_and_path_sha": signature(rows["compact"]), "input_sha": "one"}}
-    run = {"policies": POLICIES, "groups": {"math": {"rows": rows, "input_sha": "one"}}}
+    run = {
+        "policies": {k: POLICIES[k] for k in rows},
+        "groups": {"math": {"rows": rows, "input_sha": "one"}},
+    }
     assert validate([run], control) == {"math": 1}
+    rows["stream4"] = [result(3, [2])]
+    with pytest.raises(ValueError, match="target decision"):
+        validate([run], control)
+    rows["stream4"] = [result(2, [2])]
     rows["draft4"] = [result(3, [2])]
     with pytest.raises(ValueError, match="target decision"):
         validate([run], control)
@@ -203,3 +213,69 @@ def test_compare_permits_different_targets_but_never_different_drafts():
     rows["compact"] = [result(1, [2])]
     with pytest.raises(ValueError, match="control"):
         validate([run], control)
+
+
+def test_output_basis_matches_optimal_logit_reconstruction():
+    from benchmarks.nvfp4.output import factors
+
+    torch.manual_seed(5090)
+    x = torch.randn(32, 16)
+    w = torch.randn(72, 16)
+    a, b = factors(x, w, 9)
+    actual = (x @ a) @ (w @ b).T
+    u, s, v = torch.linalg.svd(x @ w.T, full_matrices=False)
+    expected = (u[:, :9] * s[:9]) @ v[:9]
+    torch.testing.assert_close(actual, expected, atol=2e-4, rtol=1e-4)
+    with pytest.raises(ValueError, match="Invalid output"):
+        factors(x, w, 17)
+
+
+@torch.inference_mode()
+def test_top32_global_ties_partial_tile_and_sign(lib):
+    from benchmarks.forktree.native import VOCAB, WIDTH
+    from benchmarks.nvfp4.output import top32
+
+    torch.manual_seed(5090)
+    x = torch.randn((WIDTH, VOCAB), device="cuda", dtype=torch.float16)
+    x[0].zero_()
+    x[0, 1::2] = -0.0
+    x[1, -32:] = 300.0
+    x[2] = torch.linspace(-100, -1, VOCAB, device="cuda")
+    x[3] = -x[2]
+    x[4, 317::4096] = 100.0
+    x[5, 23::256] = 90.0
+    # Large clusters of candidates in one stripe stress the threshold.
+    x[6, torch.arange(VOCAB, device="cuda") % 512 == 0] = 200.0
+    expected = x.argsort(stable=True, descending=True)[:, :32].int()
+    assert torch.equal(top32(lib, x), expected)
+    with pytest.raises(ValueError, match="Expected CUDA shape"):
+        top32(lib, x[:1])
+
+
+@torch.inference_mode()
+def test_rerank_breaks_ties_by_vocabulary_id(lib):
+    from benchmarks.forktree.native import VOCAB, WIDTH
+    from benchmarks.nvfp4.output import choose
+
+    x = torch.zeros((WIDTH, 4096), dtype=torch.float16, device="cuda")
+    logits = torch.full((WIDTH, VOCAB), -1.0, dtype=torch.float16, device="cuda")
+    logits[:, :32] = torch.arange(32, device="cuda")
+    # All selected IDs are in [0, 31]. The largest two reranked scores tie.
+    head = torch.zeros((32, 4096), dtype=x.dtype, device=x.device)
+    head[[9, 28], 7] = 2.0
+    x[:, 7] = 1.0
+    x[0, 7] = 0.0
+    ids = choose(lib, x, logits, head)
+    assert ids.tolist() == [0] + [9] * (WIDTH - 1)
+
+
+def test_perfect_stopping_uses_only_reachable_pass_boundaries():
+    from benchmarks.nvfp4.headroom import perfect_stopping
+    from benchmarks.pctree.diagnostics.headroom import replay
+
+    # Taking two now misses a long path available one step later.
+    paths = [([1, 42], 0), ([1, 5, 9], 0), ([], 0), ([], 0), ([], 0)]
+    assert replay(paths, 32) == 4
+    assert perfect_stopping(paths) == 2
+    assert perfect_stopping([([], 3), ([], 0), ([], 0)]) == 1
+    assert perfect_stopping([]) == 0

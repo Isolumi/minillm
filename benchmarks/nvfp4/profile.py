@@ -58,26 +58,30 @@ def classify(kernels):
     dot = names.index("_dot_candidates")
     end = names.index("_write_pair")
     attn = [i for i, name in enumerate(names) if name == "_ordered"]
-    if len(attn) != 36 or any(a + 11 != b for a, b in pairwise(attn)):
+    # The deferred graph folds the residual into the next normalization.
+    # Its final layer still ends in a standalone residual addition.
+    deferred = names[dot + 1] == "_winner"
+    stride = 10 if deferred else 11
+    if len(attn) != 36 or any(a + stride != b for a, b in pairwise(attn)):
         raise ValueError("Expected the 36-layer verification graph")
     first, after = attn[0] - 3, attn[-1] + 8
     four = names[first].startswith("void normalize")
     if not (plan < first < after < dot < end and names[end + 1 : end + 3] == ["accept", "compact"]):
         raise ValueError("Unexpected phase order")
-    if not names[dot + 5].startswith("void at::native::reduce_kernel"):
+    features = dot + (2 if deferred else 6)
+    if not deferred and not names[features - 1].startswith("void at::native::reduce_kernel"):
         raise ValueError("Check the reranking kernel boundaries")
     for i in attn:
-        if names[i - 1] != "_epilogue" or not names[i + 5 if four else i + 4].startswith(
-            "silu_mul" if four else "_gate_fp8"
-        ):
-            raise ValueError("Check the projection kernel boundaries")
-    components = [sum(t[i - 3 + j] for i in attn) for j in range(11)]
+        gate = names[i + (5 if four else 4)].removeprefix("void ")
+        if names[i - 1] != "_epilogue" or not gate.startswith("silu_mul" if four else "_gate_fp8"):
+            raise ValueError(f"Check the projection kernel boundaries {names[i - 3 : i + 7]}")
+    components = [sum(t[i - 3 + j] for i in attn) for j in range(stride)]
     qkv = components[1]
     out = components[5 if four else 4]
     gate = components[7 if four else 6]
     down = components[9] if four else sum(components[8:10])
     attention = components[3]
-    layer_other = sum(components) - qkv - out - gate - down - attention
+    layer_other = sum(t[first:after]) - qkv - out - gate - down - attention
     # Draft head is the last draft GEMM before candidate selection.
     head = max(
         i
@@ -94,10 +98,10 @@ def classify(kernels):
         "gate_up": gate,
         "down": down,
         "layer_other": layer_other,
-        "target_head_and_rerank": sum(t[after : dot + 6]),
-        "draft_features": sum(t[dot + 6 : end + 1]),
+        "target_head_and_rerank": sum(t[after:features]),
+        "draft_features": sum(t[features : end + 1]),
         "commit_and_readback": sum(t[end + 1 :]),
-        "verifier": sum(t[plan + 1 : dot + 6]),
+        "verifier": sum(t[plan + 1 : features]),
         "mlp_projections": gate + down,
         "total": sum(t),
     }
@@ -183,6 +187,9 @@ if __name__ == "__main__":
     cli = parser(__doc__)
     cli.add_argument("trial", type=Path)
     cli.add_argument(
-        "--policies", nargs="+", choices=[CONTROL, "both4"], default=[CONTROL, "both4"]
+        "--policies",
+        nargs="+",
+        choices=[CONTROL, "both4", "stream4", "rank4"],
+        default=[CONTROL, "both4"],
     )
     profile(cli.parse_args())

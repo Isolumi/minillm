@@ -13,6 +13,7 @@ from benchmarks.forktree.native import WIDTH
 from benchmarks.pctree.markov import DEPTH
 from benchmarks.pctree.parallel import COMPACT, vocabulary
 
+from . import output
 from .attention import draft
 from .matrix import Matrix
 from .search import interleave
@@ -24,6 +25,11 @@ class Block:
     out: Matrix
     gate_up: Matrix
     down: Matrix
+
+    def streamed(self):
+        return Block(
+            self.qkv.streamed(), self.out.streamed(), self.gate_up.streamed(), self.down.streamed()
+        )
 
     @classmethod
     def pack(cls, lib, read, rows, ranges):
@@ -49,6 +55,8 @@ class Engine(Prototype):
 
     target4 = False
     draft4 = False
+    deferred = False
+    basis = None
 
     def pack_target(self, lib):
         # Start from the checkpoint rather than requantizing the FP8 matrices.
@@ -117,8 +125,14 @@ class Engine(Prototype):
         paths = K.paths(self.tree) if self.ordered else None
         x = F.embedding(self.tree[0:1], self.embedding)
         hidden = []
+        residual = None
         for i, (layer, block) in enumerate(zip(self.layers, self.target_blocks, strict=True)):
-            z, _ = block.qkv.norm(x, layer.before)
+            # Each layer needs the preceding sum for its input and residual.
+            # The deferred variant writes both that sum and packed QKV input
+            # in a single normalization kernel. The last sum has no next layer.
+            z, x = block.qkv.norm(x, layer.before, residual)
+            if i - 1 in self.features:
+                hidden.append(x)
             q = K.qkv(z, layer.norms, rot, self.pos, layer.cache)
             cache = layer.cache
             if self.ordered:
@@ -128,12 +142,22 @@ class Engine(Prototype):
                 y = K.attention(q, cache.keys, cache.values, self.tree[2], self.pos, WIDTH)
             att = block.out.project(y.view(WIDTH, -1))
             h, x = block.gate_up.norm(x, layer.after, att)
-            x = x + block.down.gate(h)
-            if i in self.features:
-                hidden.append(x)
+            residual = block.down.gate(h)
+            if not self.deferred:
+                x = x + residual
+                residual = None
+        if residual is not None:
+            x = x + residual
         last = self.normalize(x, self.norm)[0]
-        approx = self.head4.project(last)[0]
-        self.choices = K.choose(last, approx, self.head)
+        if self.basis is None:
+            approx = self.head4.project(last)[0]
+        else:
+            features, matrix, _ = self.basis
+            approx = matrix.project(last @ features)[0]
+        if self.deferred:
+            self.choices = output.choose(self.head4.lib, last, approx, self.head)
+        else:
+            self.choices = K.choose(last, approx, self.head)
         self._features(hidden, self.pos, [a.index_select(1, positions) for a in self.rot[BF]])
         if self.device_search:
             self.search.commit(

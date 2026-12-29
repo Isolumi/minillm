@@ -9,37 +9,55 @@ import torch
 
 from benchmarks.forktree.data import cases, digest
 from benchmarks.forktree.diagnostics.causal import all_ids, predictions
+from benchmarks.forktree.engine import REQUEST
 
-from .benchmark import POLICIES, parser, prepare_engine
+from .benchmark import POLICIES, configure, parser, prepare_engine
 
 
 @torch.inference_mode()
 def audit(args):
-    args.policies = ["target4"]
+    source = args.source or args.policy
+    matching = source == args.policy
+    # Only pack the verifier. No draft weights are needed for teacher forcing.
+    args.policies = [args.policy if args.policy in ("compact", "rank4") else "target4"]
     inputs = cases(args.fork, args.model, remaining=True)
     engine, _ = prepare_engine(args)
     report = []
     try:
-        engine.target4 = True
+        configure(engine, args.policy, draft=False)
         # predictions() writes a linear chain and advances the cache itself.
         engine.capture(ordered=False, fast_context=True)
         for path in args.files:
             data = path.read_bytes()
             trial = json.loads(data)
-            if trial["policies"].get(args.policy) != POLICIES[args.policy]:
+            if trial["environment"]["model_revision"] != REQUEST["revision"]:
+                raise ValueError("Unexpected Qwen revision")
+            if source not in trial["policies"] or trial["policies"][source] != POLICIES.get(source):
                 raise ValueError(f"Missing or unexpected policy in {path}")
+            if (
+                matching
+                and args.policy == "rank4"
+                and trial["environment"].get("basis_sha") != engine.output_projection[2]
+            ):
+                raise ValueError("Unexpected reduced output projection")
             groups = {}
             for name, batch in trial["groups"].items():
                 if batch["input_sha"] != digest(inputs[name]):
                     raise ValueError(f"Changed inputs for {name}")
                 counts = Counter()
-                for case, row in zip(inputs[name], batch["rows"][args.policy], strict=True):
+                for case, row in zip(inputs[name], batch["rows"][source], strict=True):
                     if case["index"] != row["index"]:
                         raise ValueError("Request order changed")
                     expected = all_ids(row)
                     actual = predictions(engine, case["prompt"], expected)
                     wrong = sum(a != b for a, b in zip(expected, actual, strict=True))
-                    counts.update(requests=1, decisions=len(expected), mismatches=wrong)
+                    counts.update(
+                        requests=1,
+                        decisions=len(expected),
+                        mismatches=wrong,
+                        first_token_mismatches=int(expected[0] != actual[0]),
+                        identical_replies=int(wrong == 0),
+                    )
                 groups[name] = dict(counts)
                 print(name, groups[name], flush=True)
             report.append(
@@ -47,14 +65,21 @@ def audit(args):
             )
     finally:
         engine.close()
-    result = {"policy": args.policy, "checks": report}
+    result = {"policy": args.policy, "forced_tokens_from": source, "checks": report}
     args.out.write_text(json.dumps(result, indent=2) + "\n")
-    if any(row["mismatches"] for check in report for row in check["groups"].values()):
+    if matching and any(row["mismatches"] for check in report for row in check["groups"].values()):
         raise ValueError("Tree output disagrees with the contiguous verification path")
 
 
 if __name__ == "__main__":
     cli = parser(__doc__)
-    cli.add_argument("--policy", choices=["both4", "target4"], default="both4")
+    cli.add_argument(
+        "--policy", choices=["compact", "both4", "target4", "stream4", "rank4"], default="both4"
+    )
+    cli.add_argument(
+        "--source",
+        choices=["reference", "both4"],
+        help="Measure prediction agreement at every saved prefix even after a disagreement. Default checks the policy against its own output and requires zero mismatches.",
+    )
     cli.add_argument("files", nargs="+", type=Path)
     audit(cli.parse_args())
