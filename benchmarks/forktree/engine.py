@@ -158,15 +158,13 @@ class Prototype:
         self.cache = torch.empty((82, SPAN, 1024), device="cuda", dtype=torch.int16)
         self._load_target()
         torch.cuda.empty_cache()
+        self.dhead = Linear.pack(self.head.to(BF), torch.tensor(0.5, device="cuda"))
+        self.draft_head = None  # Optional smaller projection for proposals only.
         self._load_draft()
         self.pos = torch.arange(WIDTH, device="cuda")
         self.lengths = torch.tensor([0, WIDTH], device="cuda", dtype=torch.int32)
-        self.query = torch.tensor([0, 16], device="cuda", dtype=torch.int32)
-        self.extra = torch.tensor([0, WIDTH - 16], device="cuda", dtype=torch.int32)
-        self.buf = torch.full((1, 16), self.mask, device="cuda", dtype=torch.long)
         self.tree = torch.zeros((3, WIDTH), device="cuda", dtype=torch.long)
         self.rot = {t: angles(torch.arange(SPAN, device="cuda"), t) for t in (BF, FP)}
-        self.cross = Linear.pack(self.fc), Linear.pack(self.kv)
         torch.cuda.empty_cache()
 
     def _load_target(self):
@@ -191,11 +189,18 @@ class Prototype:
         self.mask = cfg["dflash_config"]["mask_token_id"]
         if self.features != [1, 9, 17, 25, 33] or cfg["block_size"] != 16:
             raise ValueError("Expected Qwen3-8B-DFlash-b16")
-        state = load_file(draft / "model.safetensors", device="cpu")
+        self.install_backbone(load_file(draft / "model.safetensors", device="cpu"), 16)
+
+    def install_backbone(self, state, size):
+        """Install five draft layers before capture. The target and its head stay resident."""
+        if size not in (15, 16):
+            raise ValueError("Expected 15 proposals with or without a separate anchor row")
+        self.query = torch.tensor([0, size], device="cuda", dtype=torch.int32)
+        self.extra = torch.tensor([0, WIDTH - size], device="cuda", dtype=torch.int32)
+        self.buf = torch.full((1, size), self.mask, device="cuda", dtype=torch.long)
         self.fc, self.hidden_norm, self.final_norm = [
             state[k].to("cuda", BF) for k in ("fc.weight", "hidden_norm.weight", "norm.weight")
         ]
-        self.dhead = Linear.pack(self.head.to(BF), torch.tensor(0.5, device="cuda"))
         self.dlayers = []
         kv = []
         for i in range(5):
@@ -207,6 +212,7 @@ class Prototype:
             self.dlayers.append(Layer.pack(w, self.cache[72 + 2 * i : 74 + 2 * i]))
         self.kv = torch.cat(kv)
         self.knorm = torch.stack([layer.norms["k_norm.weight"] for layer in self.dlayers])
+        self.cross = Linear.pack(self.fc), Linear.pack(self.kv)
 
     def _features(self, hidden, pos, rot, *, prefill=False):
         x = torch.cat(hidden, -1).to(BF)
@@ -248,24 +254,27 @@ class Prototype:
         return first
 
     def _draft(self):
-        pos = self.pos[:16]
+        size = self.buf.shape[1]
+        pos = self.pos[:size]
         rot = [t.index_select(1, pos) for t in self.rot[BF]]
         length = self.lengths - self.extra
         x = F.embedding(self.buf, self.embedding).to(BF)
         for l in self.dlayers:
             q = K.qkv(l.qkv.draft(K.draft_norm(x, l.before)), l.norms, rot, pos, l.cache)
             y = torch.ops.aten._flash_attention_forward(
-                q[0], l.cache.keys, l.cache.values, self.query, length, 16, SPAN, 0.0, False, False
+                q[0], l.cache.keys, l.cache.values, self.query, length, size, SPAN, 0.0, False, False
             )[0]
-            x = x + l.out.draft(y.view(1, 16, -1))
+            x = x + l.out.draft(y.view(1, size, -1))
             gate, up = l.gate_up.draft(K.draft_norm(x, l.after)).chunk(2, dim=2)
             x = x + l.down.draft(F.silu(gate) * up)
-        logits = self.dhead.draft(K.draft_norm(x, self.final_norm))[0]
+        head = self.draft_head if self.draft_head is not None else self.dhead
+        logits = head.draft(K.draft_norm(x, self.final_norm))[0]
+        # DFlash skips the anchor's logits. DSpark predicts from the anchor itself.
         if self.device_search:
-            self.search.plan(self.buf, logits[1:], self.tree)
+            self.search.plan(self.buf, logits[-15:], self.tree)
         else:
             values, ids = logits.topk(WIDTH)
-            self.ranked = torch.stack([values[1:].float().log_softmax(-1), ids[1:].float()], -1)
+            self.ranked = torch.stack([values[-15:].float().log_softmax(-1), ids[-15:].float()], -1)
 
     def _verify(self):
         # Rotary positions use logical depth, KV writes go into distinct physical rows.
@@ -337,11 +346,15 @@ class Prototype:
         self.buf[0, :1].fill_(output[-1])
         return n
 
-    def capture(self, *, ordered, tables=None, fast_context=False, **scoring):
-        self.device_search = tables is not None
+    def capture(self, *, ordered, tables=None, fast_context=False, search=None, **scoring):
+        self.device_search = tables is not None or search is not None
         self.ordered = ordered
         self.fast_context = fast_context
-        if self.device_search:
+        if search is not None:
+            if tables is not None or scoring:
+                raise ValueError("An explicit search already owns its scoring parameters")
+            self.search = search
+        elif self.device_search:
             self.search = Search(self.products.lib, tables, **scoring)
         elif scoring:
             raise ValueError("Branch scoring requires the count tables")

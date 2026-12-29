@@ -84,12 +84,12 @@ def request(runner, prompt, limit):
     return {"output_ids": visible, "terminal_id": stop, "total_ms": total, **meta}
 
 
-def evaluate(runners, suite, inputs, offset, dest):
+def evaluate(runners, suite, inputs, offset, dest, *, policies=POLICIES, extra_metadata=None):
     # No prefix sharing. All model loading, graph capture and warmup are untimed.
     names = list(runners)
     payload = {
-        "environment": metadata(),
-        "policies": {k: POLICIES[k] for k in names},
+        "environment": {**metadata(), **(extra_metadata or {})},
+        "policies": {k: policies[k] for k in names},
         "suite": suite,
         "offset": offset,
         "groups": {},
