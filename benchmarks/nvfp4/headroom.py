@@ -37,6 +37,31 @@ def stats(entries):
     return result
 
 
+def price(report, rows):
+    """Hold outputs and prefill fixed. What could we afford per wider pass?"""
+    ttft = sum(row["ttft_ms"] for row in rows)
+    decode = sum(row["total_ms"] for row in rows) - ttft
+    visible = sum(len(row["output_ids"]) for row in rows)
+    passes = sum(len(row["block_lengths"]) for row in rows)
+    if passes != report["passes"][WIDTH] or passes < 1 or decode <= 0:
+        raise ValueError("The replay must match the actual 32-slot pass count")
+    current_ms = decode / passes
+
+    def estimate(count):
+        # When the number of passes decreases by 10%, each pass can
+        # take 1/0.9 times as long before the speedup vanishes.
+        return {
+            "break_even_ms_per_pass": decode / count,
+            "extra_us_per_pass_at_break_even": 1000 * (decode / count - current_ms),
+            "tokens_s_at_unchanged_pass_time": 1000 * visible / (ttft + current_ms * count),
+        }
+
+    return {
+        "width": {k: estimate(n) for k, n in report["passes"].items()},
+        "perfect_stopping": estimate(report["perfect_stopping_passes"]),
+    }
+
+
 @torch.inference_mode()
 def audit(args):
     blob = args.trial.read_bytes()
@@ -76,10 +101,16 @@ def audit(args):
     finally:
         engine.close()
     results["mix"] = [entry for group in results.values() for entry in group]
+    groups = {}
+    for name, records in results.items():
+        keys = MIX if name == "mix" else (name,)
+        rows = [r for key in keys for r in trial["groups"][key]["rows"][policy]]
+        table = stats(records)
+        groups[name] = {**table, "budget": price(table, rows)}
     return {
         "policy": policy,
         "trial_sha": hashlib.sha256(blob).hexdigest(),
-        "groups": {k: stats(v) for k, v in results.items()},
+        "groups": groups,
     }
 
 

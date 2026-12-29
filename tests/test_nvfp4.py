@@ -281,6 +281,21 @@ def test_perfect_stopping_uses_only_reachable_pass_boundaries():
     assert perfect_stopping([]) == 0
 
 
+def test_price_wider_passes_at_the_measured_decode_budget():
+    from benchmarks.nvfp4.headroom import price
+
+    example = {"passes": {32: 5, 64: 4}, "perfect_stopping_passes": 5}
+    rows = [{"ttft_ms": 5, "total_ms": 25, "block_lengths": [2] * 5, "output_ids": list(range(10))}]
+    cost = price(example, rows)
+    assert cost["width"][32] == cost["perfect_stopping"]
+    assert cost["width"][32]["tokens_s_at_unchanged_pass_time"] == 400
+    assert cost["width"][64]["break_even_ms_per_pass"] == 5
+    assert cost["width"][64]["extra_us_per_pass_at_break_even"] == 1000
+    assert cost["width"][64]["tokens_s_at_unchanged_pass_time"] == 10000 / 21
+    with pytest.raises(ValueError, match="pass count"):
+        price(example, [dict(rows[0], block_lengths=[2] * 4)])
+
+
 def test_phases_include_copies_and_count_all_context_buckets():
     from benchmarks.nvfp4.phases import breakdown
 
