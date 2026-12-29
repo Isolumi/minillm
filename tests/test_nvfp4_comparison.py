@@ -141,3 +141,22 @@ def test_capped_speed_keeps_early_stops_and_reports_equal_length_subset():
     assert report["both_at_limit"]["requests"] == 1
     assert report["both_at_limit"]["speedup"] == 2.5
     assert report["candidate"]["visible_tokens"] == 3
+
+
+def test_monitor_separates_live_throttle_flags_from_memory_activity():
+    from benchmarks.nvfp4.comparison.monitor import parse
+
+    rows = [
+        "65, 2540, 14000, 490, 575, 95, 78, 28000, Active, Not Active, Not Active",
+        "67, 2500, 14000, 560, 575, 98, 81, 28000, Not Active, Not Active, Not Active",
+    ]
+    result = parse(rows)
+    assert result["samples"] == 2
+    assert result["power_cap_samples"] == 1
+    assert result["hardware_thermal_samples"] == 0
+    assert result["graphics_mhz"]["median"] == 2520
+    assert result["memory_active_percent"]["min"] == 78
+    with pytest.raises(ValueError):
+        parse([rows[0].replace("Active", "N/A")])
+    with pytest.raises(ValueError):
+        parse(["65, 2500"])
