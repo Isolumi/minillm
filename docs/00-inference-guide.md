@@ -54,7 +54,7 @@ The [writing guide](writing-the-guide.md) records the teaching approach and benc
 
 | # | Section | Focus |
 | --- | --- | --- |
-| 08 | Writing a first Triton kernel with RMSNorm | Compare PyTorch RMSNorm with Triton at the model's hidden size. Check error and time for one row and a full prompt. |
+| 08 | Writing a first Triton kernel with RMSNorm | Trace [one fused kernel](../minillm/kernels/triton/rmsnorm.py), compare five implementations and [measure the full request](../benchmarks/rmsnorm/) against eager PyTorch and vLLM. |
 | 09 | Online softmax and FlashAttention | Compare dense attention with a tiled calculation. Check the output and the size of intermediate tensors as context grows. |
 | 10 | Implementing and optimizing decode attention | Time one query against the same KV prefix with PyTorch's optimized attention and Triton. Check decode time in the runner. |
 | 11 | Implementing and optimizing prefill attention | Compare those backends on full prompts and chunks with a cached prefix. Measure prefill time and peak memory. |
@@ -90,6 +90,8 @@ The [writing guide](writing-the-guide.md) records the teaching approach and benc
 ## Where the pieces fit
 
 The [server](../minillm/server.py) and [guide examples](../guide/README.md) use the same [runner](../minillm/runner.py). The [Qwen3-8B forward pass](../minillm/model.py) uses [SDPA](../minillm/attention.py) and [contiguous KV buffers](../minillm/kv_cache.py). Transformers loads weights and checks our results. The [Triton decode experiment](../minillm/kernels/triton/attention.py) runs separately in the [kernel benchmark](../benchmark.py).
+
+On SM120, the runner now uses [Triton RMSNorm](../minillm/kernels/triton/rmsnorm.py) by default. Set `MINILLM_RMSNORM=eager` to reproduce the earlier implementation. The [Section 08 commands](../guide/README.md#08--fuse-rmsnorm-in-triton) compare both paths.
 
 The server defaults to 4,096 combined tokens. The [original Section 07 comparison](../benchmarks/baseline/) uses 1,152 slots and times generation from input IDs to output IDs. New runs go under `benchmarks/runs/`.
 

@@ -24,13 +24,16 @@ The server listens at `http://127.0.0.1:8123`. Qwen’s chat template runs with 
 | `MINILLM_MODEL_PATH` | `models/qwen3-8b` | Local checkpoint directory |
 | `MINILLM_MODEL_NAME` | Directory name | Model ID accepted by the API |
 | `MINILLM_CONTEXT_LENGTH` | 4,096 for MiniLLM | Combined prompt and output budget. The server reserves 576 MiB of KV buffers at this setting. Stay within the checkpoint and GPU memory limits. |
+| `MINILLM_RMSNORM` | `triton` on SM120, `eager` elsewhere | Choose the normalization kernel for the MiniLLM runner. |
 | `MINILLM_BACKEND` | `minillm` | Select `transformers` for another compatible causal LM or a reference run. That backend uses the checkpoint context limit by default. |
 
 For the previous SmolLM2 setup, run `MINILLM_BACKEND=transformers MINILLM_MODEL_PATH=models/smollm2-1.7b-instruct .venv/bin/python main.py`.
 
 ## Verify and measure
 
-Run `.venv/bin/python -m pytest -q` for CPU tests. [Guide commands](guide/README.md) cover the GPU checks, profiling and matched MiniLLM/vLLM timing. The [Section 07 results](benchmarks/baseline/) use 1,024 input IDs and 128 outputs. To inspect them without a GPU, run `.venv/bin/python -m guide.baseline compare --recorded`.
+On the RTX 5090 the runner uses [Triton RMSNorm](minillm/kernels/triton/rmsnorm.py) by default. Set `MINILLM_RMSNORM=eager` for the Section 07 implementation. The [Section 08 results](benchmarks/rmsnorm/) include the kernel sweep, paired generation trials and a fresh vLLM comparison.
+
+Run `.venv/bin/python -m pytest -q` for tests, including GPU checks when CUDA is available. [Guide commands](guide/README.md) cover the GPU checks, profiling and matched MiniLLM/vLLM timing. The [Section 07 results](benchmarks/baseline/) use 1,024 input IDs and 128 outputs. To inspect them without a GPU, run `.venv/bin/python -m guide.baseline compare --recorded`.
 
 ## Responses API
 
