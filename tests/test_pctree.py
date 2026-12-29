@@ -13,6 +13,7 @@ from benchmarks.pctree.parallel import (
     ParallelSearch,
     library,
     priority,
+    vocabulary,
 )
 
 
@@ -91,10 +92,11 @@ def test_cuda_frontier_reproduces_layerwise_search(k, temperature):
     rng = torch.Generator().manual_seed(912)
     # Integer dot products are exactly representable in BF16. Powers of two
     # keep fractional offsets exact in both the scalar and matmul versions.
-    v = SHORTLIST + 31
+    n = SHORTLIST + 64
+    v = n + 31
     left, right = (torch.randint(-1, 2, (v, RANK), generator=rng).float() / 4 for _ in range(2))
-    ids = torch.randperm(v, generator=rng)[:SHORTLIST].sort().values
-    logits = (3 * torch.randn(DEPTH, SHORTLIST, generator=rng)).bfloat16()
+    ids = torch.randperm(v, generator=rng)[:n].sort().values
+    logits = (3 * torch.randn(DEPTH, n, generator=rng)).bfloat16()
     full = torch.full((DEPTH, v), -torch.inf)
     full[:, ids] = logits.float()
     root = min(set(range(v)) - set(ids.tolist()))
@@ -104,6 +106,9 @@ def test_cuda_frontier_reproduces_layerwise_search(k, temperature):
         .topk(SHORTLIST)
         .indices.cpu()
     ]
+    # Normalize over precisely the shortlisted children of each parent.
+    keep = torch.zeros_like(full, dtype=torch.bool).scatter_(1, rank, True)
+    full.masked_fill_(~keep, -torch.inf)
     expected = oracle(root, full, (left, right), k=k, temperature=temperature, priority=rank)
     weights = (left.bfloat16().cuda(), right.bfloat16().cuda())
     runner = ParallelSearch(
@@ -112,3 +117,86 @@ def test_cuda_frontier_reproduces_layerwise_search(k, temperature):
     tree = torch.empty((3, WIDTH), device="cuda", dtype=torch.int64)
     runner.plan(torch.tensor([root], device="cuda"), logits.cuda(), tree)
     assert (tree.tolist(), runner.parents.tolist()) == expected
+
+
+def test_draft_vocabulary_keeps_stop_ids_and_does_not_change_target_head():
+    from types import SimpleNamespace
+
+    from benchmarks.forktree.engine import Linear
+    from benchmarks.pctree.parallel import project
+
+    n = SHORTLIST + 23
+    left = torch.arange(n).float()[:, None]
+    eos = (0, 3)
+    selected = vocabulary(left, eos, SHORTLIST)
+    assert selected.tolist() == [0, 3, *range(25, n)]
+    with pytest.raises(ValueError):
+        vocabulary(left, eos, SHORTLIST - 1)
+    head = Linear(left.clone(), torch.ones(()), torch.tensor(0.5))
+    p = SimpleNamespace(dhead=head, eos=eos)
+    assert torch.equal(project(p, left, SHORTLIST), selected)
+    assert p.dhead is head and torch.equal(p.dhead.weight, left)
+    assert p.draft_head is not head and torch.equal(p.draft_head.weight, left[selected])
+
+
+def test_audit_always_uses_the_original_prefix_and_excludes_copy_and_bonus_tokens():
+    from benchmarks.pctree.diagnostics.prefixes import analyze
+
+    output = [1, 2, 3, 4, 5, 6, 7]
+    meta = {"block_lengths": [2, 2, 2], "lookup_rounds": [False, True, False]}
+    before = [([1, 2, 8], [-1, 0, 1]), ([], []), ([5, 6, 7], [-1, 0, 1])]
+    after = [([1, 2, 3, 4], [-1, 0, 1, 2]), ([], []), ([5, 8], [-1, 0])]
+    a = analyze(output, meta, before, after)
+    assert a["passes"] == 2 and a["excluded_copies"] == 1
+    assert a["longer"] == a["shorter"] == 1
+    assert a["control_accepted"] == 2 and a["candidate_accepted"] == 3
+
+
+def test_replay_validation_checks_stops_and_legacy_pass_boundaries():
+    from copy import deepcopy
+
+    from benchmarks.forktree.report import signature
+    from benchmarks.pctree.report import validate
+
+    row = {
+        "index": 0,
+        "output_ids": [3, 2],
+        "terminal_id": 9,
+        "block_lengths": [1, 1],
+        "lookup_rounds": [False, False],
+    }
+    control = {"x": {"input_sha": "example", "reply_and_path_sha": signature([row])}}
+    sample = deepcopy(row)
+    sample.update(block_lengths=[2], lookup_rounds=[False])
+    data = {"rows": {"hybrid": [row], "compact": [sample]}, "input_sha": "example"}
+    run = {"policies": {"hybrid": {}, "compact": {}}, "groups": {"x": data}}
+    assert validate([run], control) == {"x": 1}
+    sample["terminal_id"] = 8
+    with pytest.raises(ValueError, match="Changed output"):
+        validate([run], control)
+    sample["terminal_id"] = 9
+    data["rows"]["hybrid"] = [sample]
+    with pytest.raises(ValueError, match="control changed"):
+        validate([run], control)
+
+
+@pytest.mark.parametrize("k", [4, 31])
+def test_equal_cost_siblings_have_deterministic_creation_order(k):
+    work = os.getenv("MINILLM_PCTREE_WORK")
+    if not work or not torch.cuda.is_available():
+        pytest.skip("Build the native search and set MINILLM_PCTREE_WORK")
+    # Each candidate has the same score. Ties use the input shortlist order,
+    # then breadth-first parent order. Check the shallower 31-sibling case too.
+    n = SHORTLIST
+    tree = torch.empty((3, WIDTH), dtype=torch.int64, device="cuda")
+    scores = torch.zeros((DEPTH, n), device="cuda", dtype=torch.bfloat16)
+    ids = torch.arange(n, device="cuda").expand(DEPTH, n).contiguous()
+    bias = torch.zeros((DEPTH, n, n), device="cuda", dtype=scores.dtype)
+    parents = torch.empty(WIDTH, device="cuda", dtype=torch.int32)
+    root = torch.tensor([17], device="cuda")
+    from benchmarks.forktree.native import check, pointers
+
+    check(library(Path(work)).plan_tree(*pointers(root, ids, scores, bias, tree, parents), k, 1.0))
+    weights = (torch.zeros(n, 1),) * 2
+    expected = oracle(17, scores.cpu(), weights, k=k)
+    assert (tree.tolist(), parents.tolist()) == expected
