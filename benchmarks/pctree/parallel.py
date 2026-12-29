@@ -69,18 +69,22 @@ class ParallelSearch(Search):
         self.temperature = temperature
         self.bonus = priority(weights, mapping)
 
-    def plan(self, root, logits, tree):
+    def candidates(self, root, logits):
+        """Score edges before spending a fixed number of verifier slots."""
         assert logits.dtype == torch.bfloat16 and logits.shape == (
             DEPTH,
             VOCAB if self.mapping is None else self.mapping.numel(),
         )
-        assert tree.shape == (3, WIDTH) and root.dtype == tree.dtype == torch.int64
         root = root.view(-1)[:1]
         ids = (logits + self.bonus).topk(SHORTLIST).indices
         values = logits.gather(1, ids)
         if self.mapping is not None:
             ids = self.mapping.index_select(0, ids.view(-1)).view(ids.shape)
-        bias = pairwise(root, ids, self.weights)
+        return root, ids, values, pairwise(root, ids, self.weights)
+
+    def plan(self, root, logits, tree):
+        assert tree.shape == (3, WIDTH) and root.dtype == tree.dtype == torch.int64
+        root, ids, values, bias = self.candidates(root, logits)
         check(
             self.planner.plan_tree(
                 *pointers(root, ids, values, bias, tree, self.parents),

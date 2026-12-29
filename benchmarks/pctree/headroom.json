@@ -1,0 +1,94 @@
+{
+  "trial_sha": "5f2e67b1fbbcd06a92ad12f1f9de0727b06e044946b572da40bd09da5b681043",
+  "groups": {
+    "instructions": {
+      "decisions": 29983,
+      "passes": {
+        "32": 7764,
+        "48": 7399,
+        "64": 7185,
+        "96": 6927,
+        "128": 6732,
+        "256": 6343
+      },
+      "decisions_per_pass": {
+        "32": 3.861798042246265,
+        "48": 4.052304365454791,
+        "64": 4.172999304105776,
+        "96": 4.328425003609066,
+        "128": 4.453802733214498,
+        "256": 4.726943086867413
+      },
+      "reasons": {
+        "full_depth": 36,
+        "copy": 23,
+        "absent_at_256": 3691,
+        "conditional_lower": 6141,
+        "recovered_at_256": 3887,
+        "conditional_first": 671,
+        "stop_or_limit": 127,
+        "outside_shortlist": 748,
+        "outside_projection": 18
+      }
+    },
+    "math": {
+      "decisions": 26054,
+      "passes": {
+        "32": 2749,
+        "48": 2631,
+        "64": 2563,
+        "96": 2508,
+        "128": 2463,
+        "256": 2362
+      },
+      "decisions_per_pass": {
+        "32": 9.477628228446708,
+        "48": 9.902698593690612,
+        "64": 10.165431135388216,
+        "96": 10.38835725677831,
+        "128": 10.578156719447827,
+        "256": 11.030482641828959
+      },
+      "reasons": {
+        "recovered_at_256": 1354,
+        "conditional_lower": 1453,
+        "absent_at_256": 572,
+        "conditional_first": 335,
+        "full_depth": 605,
+        "outside_shortlist": 138,
+        "stop_or_limit": 192,
+        "copy": 26
+      }
+    },
+    "mix": {
+      "decisions": 56037,
+      "passes": {
+        "32": 10513,
+        "48": 10030,
+        "64": 9748,
+        "96": 9435,
+        "128": 9195,
+        "256": 8705
+      },
+      "decisions_per_pass": {
+        "32": 5.33025777608675,
+        "48": 5.586939182452642,
+        "64": 5.748563807960608,
+        "96": 5.939268680445151,
+        "128": 6.094290375203915,
+        "256": 6.437334865020103
+      },
+      "reasons": {
+        "full_depth": 641,
+        "copy": 49,
+        "absent_at_256": 4263,
+        "conditional_lower": 7594,
+        "recovered_at_256": 5241,
+        "conditional_first": 1006,
+        "stop_or_limit": 319,
+        "outside_shortlist": 886,
+        "outside_projection": 18
+      }
+    }
+  }
+}

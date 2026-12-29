@@ -109,3 +109,17 @@ An optional [vocabulary stress check](diagnostics/languages.py) asks for four sh
 "$py" -m benchmarks.pctree.diagnostics.languages --fork "$fork" --work "$work" \
     --out "$work/languages.json"
 ```
+
+### What would extra verifier slots buy?
+
+The [replay](diagnostics/headroom.py) rebuilds the draft at every prefix of each archived reply. It checks that slots 0–31 match the live planner, then follows the new pass boundaries with a larger slot budget. Each draft sees only committed features up to that prefix. The replay keeps those features fixed, so it estimates the benefit of extra slots if they took no extra time.
+
+On the 320 requests, [decisions per pass](headroom.json) rose from **5.33** at 32 slots to **5.75** at 64 and **6.44** at 256. Each count includes the compulsory target decision. Of the 9,504 ordinary misses, the wider tree recovered 5,241 at the original pass boundaries. Only 18 were outside the 98,304-token draft projection. This breakdown excludes copies, completed replies and passes that used all 15 proposals.
+
+Rebuild the planner to include the diagnostic kernel, then supply the original FP8 trial.
+
+```bash
+bash benchmarks/pctree/build.sh "$work"
+"$py" -m benchmarks.pctree.diagnostics.headroom "$work/pair-full.json" \
+    --fork "$fork" --work "$work" --out "$work/headroom.json"
+```

@@ -215,3 +215,17 @@ def test_vocabulary_probe_counts_only_eligible_positions_and_requires_exact_stop
     assert (result["interior_tokens"], result["outside_projection"]) == expected
     with pytest.raises(ValueError, match="verified reply"):
         measure({"hybrid": row, "compact": {**row, "terminal_id": 11}}, {1})
+
+
+def test_headroom_follows_the_new_pass_boundaries_and_excludes_the_bonus():
+    from benchmarks.pctree.diagnostics.headroom import replay
+
+    # At width 32 only slot 31 fits. We use the next target decision and
+    # jump to offset two, which has a request-only copy opportunity.
+    trace = [([31, 32, 88], 0), ([], 0), ([], 3), ([5], 0), ([], 0)]
+    assert replay(trace, 32) == 2
+    assert replay(trace, 64) == 2
+    assert replay(trace, 96) == 2
+    assert replay(trace, 16) == 3
+    assert replay([([], 0)], 32) == 1
+    assert replay([], 32) == 0
