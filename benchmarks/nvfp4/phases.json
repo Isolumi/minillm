@@ -1,0 +1,237 @@
+{
+  "trial_sha": "9a621647fda284ea518413ce33f95f86137406f3fdb25b0b6019e282dda0121e",
+  "policies": {
+    "compact": {
+      "instructions": {
+        "passes": 7764,
+        "copies": 23,
+        "decisions_per_pass": 3.861798042246265,
+        "mean_context": 228.18933539412674,
+        "milliseconds": {
+          "propose": 1.2762166422276937,
+          "verify": 6.129582480755373,
+          "draft_features": 0.10643992047048702,
+          "commit": 0.005626530791052254
+        },
+        "gpu_ms": 7.517865574244606,
+        "verify_fraction": 0.8153354725781025
+      },
+      "math": {
+        "passes": 2749,
+        "copies": 26,
+        "decisions_per_pass": 9.477628228446708,
+        "mean_context": 197.79010549290652,
+        "milliseconds": {
+          "propose": 1.2613423593523894,
+          "verify": 6.10920136969668,
+          "draft_features": 0.10643840110943767,
+          "commit": 0.005862146326150676
+        },
+        "gpu_ms": 7.482844276484657,
+        "verify_fraction": 0.816427703686853
+      },
+      "all": {
+        "passes": 10513,
+        "copies": 49,
+        "decisions_per_pass": 5.33025777608675,
+        "mean_context": 220.2403690668696,
+        "milliseconds": {
+          "propose": 1.2723272287753764,
+          "verify": 6.124253110042889,
+          "draft_features": 0.10643952317917868,
+          "commit": 0.005688140902912385
+        },
+        "gpu_ms": 7.508708002900357,
+        "verify_fraction": 0.8156200917224774
+      },
+      "by_context": {
+        "0-127": {
+          "passes": 2648,
+          "copies": 27,
+          "decisions_per_pass": 4.517371601208459,
+          "mean_context": 91.80324773413898,
+          "milliseconds": {
+            "propose": 1.2342434439504255,
+            "verify": 5.990279687135241,
+            "draft_features": 0.10644716494843319,
+            "commit": 0.0056121209720740505
+          },
+          "gpu_ms": 7.336582417006174,
+          "verify_fraction": 0.8164945674500694
+        },
+        "128-255": {
+          "passes": 4501,
+          "copies": 20,
+          "decisions_per_pass": 6.07442790491002,
+          "mean_context": 183.66207509442347,
+          "milliseconds": {
+            "propose": 1.263402699046971,
+            "verify": 6.089322568045486,
+            "draft_features": 0.10643637825074236,
+            "commit": 0.005725092320998651
+          },
+          "gpu_ms": 7.464886737664198,
+          "verify_fraction": 0.8157287286519322
+        },
+        "256-383": {
+          "passes": 2038,
+          "copies": 2,
+          "decisions_per_pass": 5.1491658488714425,
+          "mean_context": 309.7369970559372,
+          "milliseconds": {
+            "propose": 1.2987150849374167,
+            "verify": 6.215310590423943,
+            "draft_features": 0.10643810672837221,
+            "commit": 0.005692184622599666
+          },
+          "gpu_ms": 7.626155966712332,
+          "verify_fraction": 0.8149991447268276
+        },
+        "384-511": {
+          "passes": 1032,
+          "copies": 0,
+          "decisions_per_pass": 4.687984496124031,
+          "mean_context": 441.24612403100775,
+          "milliseconds": {
+            "propose": 1.3326196598914242,
+            "verify": 6.347469363563745,
+            "draft_features": 0.10643224683842918,
+            "commit": 0.005731193934000537
+          },
+          "gpu_ms": 7.792252464227599,
+          "verify_fraction": 0.8145872317027054
+        },
+        "512-1152": {
+          "passes": 294,
+          "copies": 0,
+          "decisions_per_pass": 4.7687074829931975,
+          "mean_context": 540.8809523809524,
+          "milliseconds": {
+            "propose": 1.3574120272584513,
+            "verify": 6.450952683987261,
+            "draft_features": 0.10645420286728412,
+            "commit": 0.005627972927565376
+          },
+          "gpu_ms": 7.920446887040561,
+          "verify_fraction": 0.8144682712969532
+        }
+      }
+    },
+    "both4": {
+      "instructions": {
+        "passes": 7695,
+        "copies": 23,
+        "decisions_per_pass": 3.8510721247563353,
+        "mean_context": 224.14749837556855,
+        "milliseconds": {
+          "propose": 0.7115030582033248,
+          "verify": 3.584387511382868,
+          "draft_features": 0.06266990087301876,
+          "commit": 0.0056173412514156995
+        },
+        "gpu_ms": 4.364177811710627,
+        "verify_fraction": 0.8213202270917315
+      },
+      "math": {
+        "passes": 2690,
+        "copies": 18,
+        "decisions_per_pass": 9.288847583643122,
+        "mean_context": 188.92862453531598,
+        "milliseconds": {
+          "propose": 0.7039718785693654,
+          "verify": 3.555222331281045,
+          "draft_features": 0.06259737577857138,
+          "commit": 0.005867669971306638
+        },
+        "gpu_ms": 4.327659255600288,
+        "verify_fraction": 0.8215116120060384
+      },
+      "all": {
+        "passes": 10385,
+        "copies": 41,
+        "decisions_per_pass": 5.259605199807415,
+        "mean_context": 215.02484352431392,
+        "milliseconds": {
+          "propose": 0.7095522759967431,
+          "verify": 3.576832929343975,
+          "draft_features": 0.06265111488321967,
+          "commit": 0.0056821832597456585
+        },
+        "gpu_ms": 4.354718503483683,
+        "verify_fraction": 0.8213694929953759
+      },
+      "by_context": {
+        "0-127": {
+          "passes": 2694,
+          "copies": 24,
+          "decisions_per_pass": 4.4465478841870825,
+          "mean_context": 91.865998515219,
+          "milliseconds": {
+            "propose": 0.690531729788982,
+            "verify": 3.4485652639676485,
+            "draft_features": 0.06254062540386683,
+            "commit": 0.005653725422603516
+          },
+          "gpu_ms": 4.207291344583101,
+          "verify_fraction": 0.819664002686119
+        },
+        "128-255": {
+          "passes": 4593,
+          "copies": 17,
+          "decisions_per_pass": 5.9655998258219025,
+          "mean_context": 184.16133246244286,
+          "milliseconds": {
+            "propose": 0.7063581211593398,
+            "verify": 3.5473126446320915,
+            "draft_features": 0.06264268466989874,
+            "commit": 0.0057145814280961035
+          },
+          "gpu_ms": 4.322028031889426,
+          "verify_fraction": 0.8207518827871512
+        },
+        "256-383": {
+          "passes": 1899,
+          "copies": 0,
+          "decisions_per_pass": 5.119536598209584,
+          "mean_context": 309.29752501316483,
+          "milliseconds": {
+            "propose": 0.7238682250778194,
+            "verify": 3.672480991352477,
+            "draft_features": 0.06272803678159151,
+            "commit": 0.005647688374813919
+          },
+          "gpu_ms": 4.464724941586702,
+          "verify_fraction": 0.8225548134320964
+        },
+        "384-511": {
+          "passes": 954,
+          "copies": 0,
+          "decisions_per_pass": 4.638364779874214,
+          "mean_context": 440.9842767295597,
+          "milliseconds": {
+            "propose": 0.7391067174120769,
+            "verify": 3.8058882646840573,
+            "draft_features": 0.06282267396180134,
+            "commit": 0.005694255882979564
+          },
+          "gpu_ms": 4.613511911940915,
+          "verify_fraction": 0.8249438469712137
+        },
+        "512-1152": {
+          "passes": 245,
+          "copies": 0,
+          "decisions_per_pass": 4.469387755102041,
+          "mean_context": 537.2979591836735,
+          "milliseconds": {
+            "propose": 0.7525366851261683,
+            "verify": 3.907385168270189,
+            "draft_features": 0.06275983562274855,
+            "commit": 0.005608098075858184
+          },
+          "gpu_ms": 4.7282897870949645,
+          "verify_fraction": 0.8263844527750202
+        }
+      }
+    }
+  }
+}

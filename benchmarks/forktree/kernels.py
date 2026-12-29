@@ -6,7 +6,7 @@ import triton.language as tl
 
 
 @triton.jit
-def _epilogue(X, Qscale, Kscale, Cos, Sin, Pos, Y, K, V):
+def _epilogue(X, Qscale, Kscale, Cos, Sin, Pos, Y, K, V, RowScale):
     program = tl.program_id(0)
     row = program // 48
     h = program % 48
@@ -14,6 +14,8 @@ def _epilogue(X, Qscale, Kscale, Cos, Sin, Pos, Y, K, V):
     a = row * 6144 + h * 128
     pos = tl.load(Pos + row)
     x = tl.load(X + a + c)
+    if RowScale is not None:
+        x = (x * tl.load(RowScale + row)).to(tl.float16)
     if h < 40:
         z = x.to(tl.float32)
         ac, bd = tl.split(tl.reshape(z * z, (32, 2, 2)))
@@ -24,6 +26,8 @@ def _epilogue(X, Qscale, Kscale, Cos, Sin, Pos, Y, K, V):
         w = tl.load(tl.where(h < 32, Qscale + c, Kscale + c))
         w2 = tl.load(tl.where(h < 32, Qscale + pair, Kscale + pair))
         x2 = tl.load(X + a + pair)
+        if RowScale is not None:
+            x2 = (x2 * tl.load(RowScale + row)).to(tl.float16)
         v1 = (z * inv).to(x.dtype) * w
         v2 = (x2.to(tl.float32) * inv).to(x.dtype) * w2
         v = v1 * tl.load(Cos + row * 128 + c) + tl.where(c < 64, -v2, v2) * tl.load(
@@ -37,9 +41,13 @@ def _epilogue(X, Qscale, Kscale, Cos, Sin, Pos, Y, K, V):
         tl.store(V + pos * 1024 + (h - 40) * 128 + c, x)
 
 
-def qkv(x, sa, rot, pos, cache):
+def qkv(x, sa, rot, pos, cache, *, row_scale=None):
     length = x.shape[1]
-    q = torch.empty((length, 32, 128), dtype=x.dtype, device=x.device)
+    if row_scale is not None:
+        assert x.dtype == row_scale.dtype == torch.float32 and row_scale.shape == (length, 1)
+        assert row_scale.is_contiguous() and row_scale.device == x.device
+    dtype = torch.float16 if row_scale is not None else x.dtype
+    q = torch.empty((length, 32, 128), dtype=dtype, device=x.device)
     _epilogue[(length * 48,)](
         x,
         sa["q_norm.weight"],
@@ -50,6 +58,7 @@ def qkv(x, sa, rot, pos, cache):
         q,
         cache.keys,
         cache.values,
+        row_scale,
         enable_fp_fusion=False,
         num_warps=1,
     )

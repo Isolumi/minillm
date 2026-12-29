@@ -23,7 +23,7 @@ Replaying the FP8 drafter at [all 56,037 decision prefixes](../pctree/headroom.j
 
 The verifier reads roughly 5.44 GB of FP8 MLP weights per pass across 36 layers. At the [5090's nominal 1,792 GB/s](https://blogs.nvidia.com/blog/studio-ai-geforce-rtx-50-series-broadcast/), one stream of those weights alone would take 3.03 ms. The [CUDA trace](profile.json) measured 3.78 ms of MLP projections. Switching those matrices to four bits plus one eight-bit scale per 16 weights cuts the weight payload to 3.06 GB and the measured projection time to 2.04 ms. These byte counts come from matrix shapes. They are estimates of the weight stream, not DRAM counter measurements.
 
-The trace covers eight windows of eight consecutive passes per policy, across two workloads and a range of cache lengths. GPU kernel sums and the end-to-end timings above answer different questions. The latter include prefill and host work. The former isolate where GPU time goes and can include profiling overhead.
+The trace covers eight windows of eight consecutive passes per policy, across two workloads and a range of cache lengths. A [separate replay with CUDA events](phases.json) measured **every pass**. Verification took 6.12 of 7.51 ms on FP8 and 3.58 of 4.35 ms on NVFP4. The latter went from 4.21 ms at contexts under 128 tokens to 4.73 ms above 511. GPU kernel sums include some profiling overhead. The wall-clock trials above include prefill and host work.
 
 ## How the verifier changes
 

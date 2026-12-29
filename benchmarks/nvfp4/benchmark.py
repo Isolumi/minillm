@@ -66,12 +66,12 @@ def source_sha():
     return h.hexdigest()
 
 
-def prepare_engine(args):
+def prepare_engine(args, *, engine=Engine):
     prepare_fork(args.fork, offline=True)
     path = prepare(args.pctree, offline=True)
     verify_target(args.model)
     lib = library(args.work)
-    base = Engine(args.fork, args.model)
+    base = engine(args.fork, args.model)
     try:
         p, weights = install(base, path)
         if any(MODES[name][0] for name in args.policies):

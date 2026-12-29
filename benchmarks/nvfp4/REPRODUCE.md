@@ -47,9 +47,10 @@ done
 "$py" -m benchmarks.nvfp4.causal "${paths[@]}" --out "$work/causal.json" \
     "$work/pair-full.json" "$work/pair-reserve.json"
 "$py" -m benchmarks.nvfp4.profile "${paths[@]}" --out "$work/profile.json" "$work/pair-full.json"
+"$py" -m benchmarks.nvfp4.phases "${paths[@]}" --out "$work/phases.json" "$work/pair-full.json"
 ```
 
-The report compares the control's replies **and accepted paths** with their [archived signatures](control.json). The causal check replays every decision in contiguous order without proposals, including stop tokens. The profiler checks a separate replay against the timed output before attributing CUDA kernels to phases. Profiler timings exclude CPU work and the gaps between kernels.
+The report compares the control's replies **and accepted paths** with their [archived signatures](control.json). The causal check replays every decision in contiguous order without proposals, including stop tokens. The profiler checks a separate replay against the timed output before attributing CUDA kernels to phases. Profiler timings exclude CPU work and the gaps between kernels. The `phases` command uses CUDA events in a second replay of all passes, so the sampled profile can be checked against the entire workload.
 
 ## Compare against vLLM
 

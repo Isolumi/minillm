@@ -279,3 +279,64 @@ def test_perfect_stopping_uses_only_reachable_pass_boundaries():
     assert perfect_stopping(paths) == 2
     assert perfect_stopping([([], 3), ([], 0), ([], 0)]) == 1
     assert perfect_stopping([]) == 0
+
+
+def test_phases_include_copies_and_count_all_context_buckets():
+    from benchmarks.nvfp4.phases import breakdown
+
+    step = {"propose": 1.0, "verify": 3.0, "draft_features": 0.25, "commit": 0.05}
+    stats = breakdown([(127, 1, False, step), (128, 3, True, dict(step, propose=0.0))])
+    assert stats["all"]["copies"] == 1
+    assert stats["all"]["decisions_per_pass"] == 2.0
+    assert stats["all"]["gpu_ms"] == pytest.approx(3.8)
+    assert stats["all"]["verify_fraction"] == pytest.approx(3 / 3.8)
+    assert stats["by_context"]["0-127"]["passes"] == 1
+    assert stats["by_context"]["128-255"]["passes"] == 1
+
+
+@pytest.mark.parametrize("rows", [16, 57, 192])
+@torch.inference_mode()
+def test_prefill_restores_fp16_rounding_at_each_boundary(lib, rows):
+    from benchmarks.forktree import kernels as K
+    from benchmarks.nvfp4 import prefill
+    from minillm.kernels.triton.rmsnorm import rmsnorm
+
+    torch.manual_seed(5090)
+    x = torch.randn((1, rows, 4096), device="cuda", dtype=torch.float16)
+    x[:, 0, :].zero_()
+    w = torch.randn(4096, device="cuda", dtype=x.dtype)
+    q, s = K.per_row(rmsnorm(x, w)[0])
+    values, scale = prefill.normalized(x, w)
+    assert torch.equal(values.view(torch.uint8), q.view(torch.uint8))
+    assert torch.equal(scale, s)
+    y = torch.randn((rows, 4096), device="cuda") * 240
+    assert torch.equal(prefill.restore(y, s, x), (y * s).half()[None] + x)
+    y = torch.randn((rows, 24576), device="cuda") * 240
+    gate, up = (y * s).half().chunk(2, dim=1)
+    expected = torch.nn.functional.silu(gate) * up
+    assert torch.equal(prefill.restore(y, s, gate=True)[0], expected)
+
+
+@torch.inference_mode()
+def test_scaled_qkv_matches_original_cache_and_queries(lib):
+    from benchmarks.forktree import kernels as K
+    from benchmarks.forktree.engine import Cache
+    from minillm.attention import angles
+
+    torch.manual_seed(5090)
+    pos = torch.arange(93, device="cuda")
+    rot = angles(pos, torch.float16)
+    scales = torch.rand((len(pos), 1), device="cuda") * 0.01
+    z = torch.randn((1, len(pos), 6144), device="cuda") * 500
+    weights = {
+        k + "_norm.weight": torch.randn(128, dtype=torch.float16, device="cuda") for k in ("q", "k")
+    }
+    caches = [
+        Cache(*torch.empty((2, len(pos), 8, 128), dtype=torch.float16, device="cuda"))
+        for _ in range(2)
+    ]
+    q = K.qkv((z * scales).half(), weights, rot, pos, caches[0])
+    fused = K.qkv(z, weights, rot, pos, caches[1], row_scale=scales)
+    assert torch.equal(q, fused)
+    assert torch.equal(caches[0].keys, caches[1].keys)
+    assert torch.equal(caches[0].values, caches[1].values)
