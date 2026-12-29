@@ -1,10 +1,12 @@
 """FP16 Qwen3-8B forward pass for one sequence."""
+import os
+
 import torch
 import torch.nn.functional as F
 
 from minillm.attention import HEAD, KV_HEADS, THETA, WIDTH, angles, attend, project, rotate
 from minillm.kv_cache import ContiguousKVCache
-from minillm.layers import mlp, norm
+from minillm.layers import get_norm, mlp
 from minillm.tokenizer import DEFAULT_MODEL
 
 
@@ -39,8 +41,10 @@ def validate_qwen3(config):
 
 
 class Qwen3:
-    def __init__(self, weights, capacity):
+    def __init__(self, weights, capacity, *, rmsnorm=None):
         self.embedding = weights["model.embed_tokens.weight"]
+        self.rmsnorm = rmsnorm or os.environ.get("MINILLM_RMSNORM", "eager")
+        self.normalize = get_norm(self.rmsnorm)
         self.final_norm = weights["model.norm.weight"]
         self.head = weights["lm_head.weight"]
         self.layers = []
@@ -66,13 +70,13 @@ class Qwen3:
         x = F.embedding(torch.tensor([ids], device=device), self.embedding)
         rotation = angles(pos, x.dtype)
         for (w, sa), cache in zip(self.layers, self.caches, strict=True):
-            a = norm(x, w["input_layernorm.weight"])
-            q, k, v = project(a, sa)
+            a = self.normalize(x, w["input_layernorm.weight"])
+            q, k, v = project(a, sa, self.normalize)
             heads = attend(rotate(q, rotation), rotate(k, rotation), v, cache)
             x = x + F.linear(heads.flatten(2), sa["o_proj.weight"])
-            h = norm(x, w["post_attention_layernorm.weight"])
+            h = self.normalize(x, w["post_attention_layernorm.weight"])
             x = x + mlp(h, w)
-        last = norm(x[:, -1], self.final_norm)
+        last = self.normalize(x[:, -1], self.final_norm)
         return F.linear(last, self.head)[0]
 
 

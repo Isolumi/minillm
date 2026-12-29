@@ -20,19 +20,19 @@ class Runner:
         self.eos_ids = frozenset(eos_ids)
 
     @classmethod
-    def from_pretrained(cls, model_path=DEFAULT_MODEL, *, capacity=None, backend="minillm"):
+    def from_pretrained(cls, model_path=DEFAULT_MODEL, *, capacity=None, backend="minillm", rmsnorm=None):
         checkpoint = load_checkpoint(model_path, backend=backend)
-        return cls.from_checkpoint(checkpoint, capacity=capacity, backend=backend)
+        return cls.from_checkpoint(checkpoint, capacity=capacity, backend=backend, rmsnorm=rmsnorm)
 
     @classmethod
-    def from_checkpoint(cls, checkpoint, *, capacity=None, backend="minillm"):
+    def from_checkpoint(cls, checkpoint, *, capacity=None, backend="minillm", rmsnorm=None):
         maximum = checkpoint.config.max_position_embeddings
         if capacity is None:
             capacity = min(DEFAULT_CAPACITY, maximum) if backend == "minillm" else maximum
         if not 1 <= capacity <= maximum:
             raise ValueError(f"Context capacity must be between 1 and {maximum}")
         if backend == "minillm":
-            model = Qwen3(checkpoint.state_dict(), capacity)
+            model = Qwen3(checkpoint.state_dict(), capacity, rmsnorm=rmsnorm)
         elif backend == "transformers":
             model = TransformersModel(checkpoint)
         else:

@@ -62,7 +62,8 @@ def prepare(name, request):
             output = model.generate(ids, request["max_tokens"], marks)
             return output, marks
 
-        return generate, {"attention": "PyTorch SDPA", "cache": "contiguous FP16"}
+        return generate, dict(attention="PyTorch SDPA", cache="contiguous FP16",
+                              rmsnorm=model.model.rmsnorm)
 
     os.environ["VLLM_NO_USAGE_STATS"] = "1"
     from vllm import LLM, SamplingParams
@@ -104,6 +105,8 @@ def benchmark(name):
     assert request["stop_ids"] == EOS and request["max_tokens"] == 128
     assert request["temperature"] == 0 and not request["enable_thinking"]
     generate, options = prepare(name, request)
+    if name == "minillm" and options["rmsnorm"] != verified.get("rmsnorm", "eager"):
+        raise ValueError("RMSNorm changed. Repeat guide.verify --baseline.")
     reference = verified["ids"]
     rows = []
     for i in range(WARMUPS + SAMPLES):

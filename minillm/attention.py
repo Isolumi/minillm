@@ -17,13 +17,13 @@ def rotate_half(x: torch.Tensor) -> torch.Tensor:
     return torch.cat((-second, first), dim=-1)
 
 
-def project(x, weights):
+def project(x, weights, normalize=norm):
     def heads(name):
         y = F.linear(x, weights[f"{name}_proj.weight"])
         return y.view(1, x.size(1), -1, HEAD)
 
-    q = norm(heads("q"), weights["q_norm.weight"])
-    k = norm(heads("k"), weights["k_norm.weight"])
+    q = normalize(heads("q"), weights["q_norm.weight"])
+    k = normalize(heads("k"), weights["k_norm.weight"])
     return q, k, heads("v")
 
 

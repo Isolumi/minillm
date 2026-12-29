@@ -65,6 +65,7 @@ def main():
         result = verify(model, runner, request["ids"], request["max_tokens"])
         assert len(result["ids"]) == 128
         result["inputs"] = inputs()
+        result["rmsnorm"] = runner.model.rmsnorm
         run = RUNS / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
         run.mkdir(parents=True)
         copyfile(REQUEST, run / "request.json")
