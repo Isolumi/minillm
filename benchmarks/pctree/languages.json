@@ -1,0 +1,78 @@
+{
+  "limit": 128,
+  "requests_per_language": 4,
+  "by_requested_language": {
+    "English": {
+      "interior_tokens": 504,
+      "outside_projection": 0,
+      "hybrid_passes": 156,
+      "wide_passes": 126,
+      "compact_passes": 126,
+      "decisions": 508,
+      "matched_requests": 4
+    },
+    "Spanish": {
+      "interior_tokens": 504,
+      "outside_projection": 0,
+      "wide_passes": 199,
+      "compact_passes": 199,
+      "hybrid_passes": 185,
+      "decisions": 508,
+      "matched_requests": 4
+    },
+    "Mandarin Chinese, in simplified characters": {
+      "interior_tokens": 504,
+      "outside_projection": 106,
+      "compact_passes": 263,
+      "hybrid_passes": 250,
+      "wide_passes": 248,
+      "decisions": 508,
+      "matched_requests": 4
+    },
+    "Japanese": {
+      "interior_tokens": 504,
+      "outside_projection": 39,
+      "hybrid_passes": 249,
+      "wide_passes": 245,
+      "compact_passes": 249,
+      "decisions": 508,
+      "matched_requests": 4
+    },
+    "Korean": {
+      "interior_tokens": 504,
+      "outside_projection": 29,
+      "wide_passes": 271,
+      "compact_passes": 276,
+      "hybrid_passes": 297,
+      "decisions": 508,
+      "matched_requests": 4
+    },
+    "Russian": {
+      "interior_tokens": 504,
+      "outside_projection": 35,
+      "compact_passes": 260,
+      "hybrid_passes": 249,
+      "wide_passes": 255,
+      "decisions": 508,
+      "matched_requests": 4
+    },
+    "Arabic": {
+      "interior_tokens": 504,
+      "outside_projection": 45,
+      "hybrid_passes": 248,
+      "wide_passes": 253,
+      "compact_passes": 261,
+      "decisions": 508,
+      "matched_requests": 4
+    },
+    "Hindi": {
+      "interior_tokens": 504,
+      "outside_projection": 0,
+      "wide_passes": 169,
+      "compact_passes": 169,
+      "hybrid_passes": 209,
+      "decisions": 508,
+      "matched_requests": 4
+    }
+  }
+}

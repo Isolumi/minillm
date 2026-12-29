@@ -31,6 +31,8 @@ For the previous SmolLM2 setup, run `MINILLM_BACKEND=transformers MINILLM_MODEL_
 
 ## Verify and measure
 
+The batch-one [DFlash](benchmarks/forktree/) and [DSpark with PCTree](benchmarks/pctree/) experiments compare speculative decoding strategies on a separate 32-slot FP8 verifier. Each includes benchmark commands and exact output checks.
+
 On the RTX 5090 the runner uses [Triton RMSNorm](minillm/kernels/triton/rmsnorm.py) by default. Set `MINILLM_RMSNORM=eager` for the Section 07 implementation. The [Section 08 results](benchmarks/rmsnorm/) include the kernel sweep, paired generation trials and a fresh vLLM comparison.
 
 Run `.venv/bin/python -m pytest -q` for tests, including GPU checks when CUDA is available. [Guide commands](guide/README.md) cover the GPU checks, profiling and matched MiniLLM/vLLM timing. The [Section 07 results](benchmarks/baseline/) use 1,024 input IDs and 128 outputs. To inspect them without a GPU, run `.venv/bin/python -m guide.baseline compare --recorded`.

@@ -200,3 +200,18 @@ def test_equal_cost_siblings_have_deterministic_creation_order(k):
     weights = (torch.zeros(n, 1),) * 2
     expected = oracle(17, scores.cpu(), weights, k=k)
     assert (tree.tolist(), parents.tolist()) == expected
+
+
+@pytest.mark.parametrize("stop,expected", [(None, (2, 1)), (9, (3, 2))])
+def test_vocabulary_probe_counts_only_eligible_positions_and_requires_exact_stops(stop, expected):
+    from benchmarks.pctree.diagnostics.languages import measure
+
+    row = {
+        "output_ids": [6, 1, 2, 3],
+        "terminal_id": stop,
+        "block_lengths": [3 + int(stop is not None)],
+    }
+    result = measure({"hybrid": row, "compact": row}, {1})
+    assert (result["interior_tokens"], result["outside_projection"]) == expected
+    with pytest.raises(ValueError, match="verified reply"):
+        measure({"hybrid": row, "compact": {**row, "terminal_id": 11}}, {1})
