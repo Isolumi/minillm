@@ -1,0 +1,52 @@
+{
+  "policy": "both4",
+  "checks": [
+    {
+      "file": "pair-full.json",
+      "sha256": "9a621647fda284ea518413ce33f95f86137406f3fdb25b0b6019e282dda0121e",
+      "groups": {
+        "short": {
+          "requests": 80,
+          "decisions": 9369,
+          "mismatches": 0
+        },
+        "instructions": {
+          "requests": 128,
+          "decisions": 29762,
+          "mismatches": 0
+        },
+        "math": {
+          "requests": 192,
+          "decisions": 25179,
+          "mismatches": 0
+        },
+        "math64": {
+          "requests": 64,
+          "decisions": 8501,
+          "mismatches": 0
+        },
+        "format": {
+          "requests": 92,
+          "decisions": 18270,
+          "mismatches": 0
+        }
+      }
+    },
+    {
+      "file": "pair-reserve.json",
+      "sha256": "99efb1b0d6c46154712dd531d04c2649da74f3ad1e4321226170bdb36c1c5f7c",
+      "groups": {
+        "reserve_instructions": {
+          "requests": 64,
+          "decisions": 19628,
+          "mismatches": 0
+        },
+        "reserve_math": {
+          "requests": 96,
+          "decisions": 12965,
+          "mismatches": 0
+        }
+      }
+    }
+  ]
+}

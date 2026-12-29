@@ -1,0 +1,105 @@
+# Reproduce the single-GPU experiments
+
+Run from the repository root in Bash on an idle RTX 5090. Use the [project environment and pinned Qwen3-8B checkpoint](../../README.md#run), CUDA 13 with `nvcc`, and an SM120a build. Treat each output path as a new trial. Raw replies, fitted tensors and binaries belong under the ignored `benchmarks/runs/` directory.
+
+## Fit once
+
+Start with the [DFlash setup](../forktree/README.md#reproduce) through its first test command. It supplies `forktree.so`, the pinned data and PyArrow. The FP8 target uses the existing [activation scales](../forktree/scales.json).
+
+```bash
+fork=benchmarks/runs/forktree
+tree=benchmarks/runs/pctree
+work=benchmarks/runs/nvfp4
+py=.venv/bin/python
+export CUDA_HOME=${CUDA_HOME:-/usr/local/cuda}
+export PYTHONPATH="$PWD/$fork/deps:$PWD"
+export MINILLM_FORK_WORK="$PWD/$fork" MINILLM_PCTREE_WORK="$PWD/$tree"
+export MINILLM_NVFP4_WORK="$PWD/$work"
+export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 TOKENIZERS_PARALLELISM=false
+"$py" -m benchmarks.pctree.prepare --work "$tree"
+bash benchmarks/pctree/build.sh "$tree"
+bash benchmarks/nvfp4/build.sh "$work"
+"$py" -m pytest -q tests/test_nvfp4.py tests/test_nvfp4_comparison.py
+paths=(--fork "$fork" --pctree "$tree" --work "$work")
+run=("$py" -m benchmarks.nvfp4.benchmark "${paths[@]}")
+"${run[@]}" --suite dev --policies compact --out "$work/dev.json"
+"$py" -m benchmarks.nvfp4.calibration "${paths[@]}" --dev "$work/dev.json"
+```
+
+The calibration script checks the input IDs and the digest of 60 development continuations. It writes one file for each of Qwen's 36 layers and a separate reduced projection for the output shortlist. Use `--head-only` to add that projection to a previously fitted verifier. The remaining 20 development prompts are available for diagnostics. No measured prompt contributes to the fit.
+
+## Isolate verifier and draft costs
+
+The smallest useful comparison is the fourth command below. It runs the same 320 prompts on both configurations. The full set adds short replies, further quality checks and reserve prompts. Rotate the starting policy on every request. Launch each process separately so that the GPU has no competing model.
+
+```bash
+"${run[@]}" --suite full --policies compact both4 --out "$work/pair-full.json"
+"${run[@]}" --suite reserve --offset 1 --policies compact both4 --out "$work/pair-reserve.json"
+"${run[@]}" --suite mix --offset 1 --policies compact draft4 target4 both4 --out "$work/ablation.json"
+"${run[@]}" --suite mix --offset 1 --policies compact both4 --out "$work/pair-repeat.json"
+for suite in full reserve fresh; do
+  "$py" -m benchmarks.forktree.benchmark --work "$fork" --suite "$suite" \
+      --policies reference --out "$work/fp16-$suite.json"
+done
+"$py" -m benchmarks.nvfp4.report --fork "$fork" --out "$work/results.json" \
+    "$work/pair-full.json" "$work/ablation.json" "$work/pair-repeat.json" \
+    "$work/pair-reserve.json" "$work/fp16-full.json" "$work/fp16-reserve.json"
+"$py" -m benchmarks.nvfp4.causal "${paths[@]}" --out "$work/causal.json" \
+    "$work/pair-full.json" "$work/pair-reserve.json"
+"$py" -m benchmarks.nvfp4.profile "${paths[@]}" --out "$work/profile.json" "$work/pair-full.json"
+```
+
+The report compares the control's replies **and accepted paths** with their [archived signatures](control.json). The causal check replays every decision in contiguous order without proposals, including stop tokens. The profiler checks a separate replay against the timed output before attributing CUDA kernels to phases. Profiler timings exclude CPU work and the gaps between kernels.
+
+## Compare against vLLM
+
+The rival uses a separate Python 3.12 environment. The measured installation had vLLM 0.36.0, PyTorch 2.14.0, Triton 3.8.0, Transformers 5.27.1 and FlashInfer 0.7.6.post1. Copy only the requested NVIDIA files, since staging creates symlinks to the source weights. Keep that directory available throughout testing.
+
+```bash
+rival="$work/rival"
+uv venv --python 3.12 "$work/vllm"
+vp="$work/vllm/bin/python"
+uv pip install --python "$vp" vllm==0.36.0 torch==2.14.0 transformers==5.27.1 \
+    triton==3.8.0 flashinfer-python==0.7.6.post1
+.venv/bin/hf download nvidia/Qwen3-8B-NVFP4 \
+    --revision ccd10a893cbca613259517c3efe08e151ddf2b8e \
+    --include '*.json' --include '*.safetensors' --local-dir "$work/nvidia"
+"$py" -m benchmarks.nvfp4.comparison.stage --fork "$fork" --pctree "$tree" \
+    --nv "$work/nvidia" --out "$rival"
+export VLLM_NO_USAGE_STATS=1 MAX_JOBS=2 FLASHINFER_JIT_PREBUILD_MAX_JOBS=2
+v=("$vp" benchmarks/nvfp4/comparison/rival.py --path "$rival" --precision fp8)
+for length in 11 13 15; do
+  "${v[@]}" --length "$length" --out "$work/competitors" --groups instructions math
+done
+"${v[@]}" --length 15 --out "$work/confirm" --groups instructions math
+"${v[@]}" --length 15 --out "$work/competitors" --groups math64 format reserve_instructions reserve_math short
+"${v[@]}" --length 15 --out "$work/competitors" --groups fresh_instructions fresh_math extra_math
+```
+
+The [stager](comparison/stage.py) checks both NVIDIA weight shards and adapts only the KV metadata to use BF16 cache entries. It copies the original DSpark tensors under vLLM's expected configuration and confidence-head names. `--precision fp8` selects the **drafter**. The target is NVIDIA's NVFP4 checkpoint in both variants.
+
+To test NVFP4 draft projections, run [quantize_draft.py](comparison/quantize_draft.py) with `--path "$rival" --model models/qwen3-8b` in the separate TensorRT Edge-LLM 0.12.2 environment. Then run `rival.py` with `--precision nv4_body` at lengths 13 and 15. That version keeps the original BF16 embedding and output head because the vLLM DSpark loader used here expects an unquantized output head.
+
+## Grade separately
+
+Use the [pinned Google IFEval checker](https://github.com/google-research/google-research/tree/b58316bfe718ba898b4a6f332624186b17140061/instruction_following_eval) in an isolated Python environment. The checker sees decoded replies after timing ends. It receives no model or GPU.
+
+```bash
+uv venv --python 3.12 "$work/grade"
+grade="$work/grade/bin/python"
+uv pip install --python "$grade" absl-py==2.5.1 langdetect==1.0.9 \
+    immutabledict==4.3.1 nltk==3.10.4
+export NLTK_DATA="$PWD/$work/nltk"
+"$grade" -m nltk.downloader -d "$NLTK_DATA" punkt_tab
+checker=instruction_following_eval
+revision=b58316bfe718ba898b4a6f332624186b17140061
+mkdir -p "$work/$checker"
+for file in evaluation_lib instructions instructions_registry instructions_util; do
+  curl --fail --location --silent --show-error \
+      "https://raw.githubusercontent.com/google-research/google-research/$revision/$checker/$file.py" \
+      --output "$work/$checker/$file.py"
+done
+export PYTHONPATH="$PWD/$work:$PYTHONPATH"
+```
+
+The [paired report](comparison/report.py) accepts a policy name followed by one or more raw trials, or a directory of rival results. It checks prompts, limits, terminal IDs and prefix reuse. Repeated trials must have identical replies before their per-request times can be averaged. Resampling draws whole requests from each workload separately, with the same indices on both sides.
