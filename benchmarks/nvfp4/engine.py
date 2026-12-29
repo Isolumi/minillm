@@ -64,6 +64,16 @@ class Engine(Prototype):
     fused = False
     proposal = None
     use_buckets = False
+    reduced_first = False
+    prompt_gate = 0
+    plans = None
+    prompt_plans = None
+
+    def close(self):
+        if self.plans is not None:
+            torch.cuda.synchronize()
+            self.plans.close()
+        super().close()
 
     def prefill(self, prompt):
         return prefill.prefill(self, prompt) if self.tiled else super().prefill(prompt)

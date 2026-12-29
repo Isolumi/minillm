@@ -53,7 +53,16 @@ def project(p, layer, x, weight=None):
         if weight is not None:
             x = p.normalize(x, weight)
         q, scale = K.per_row(x.view(rows, -1))
-    # Keep the GEMM identical. The consumer restores each row's scale.
+    return product(p, layer, q, scale)
+
+
+def product(p, layer, q, scale):
+    # The consumer restores each row's scale. Skip shapes that did
+    # not reproduce the original FP32 product during initialization.
+    if p.prompt_plans is not None:
+        planned = p.prompt_plans.project(q, layer)
+        if planned is not None:
+            return planned, scale
     y = torch._scaled_mm(
         q,
         layer.weight.t(),
@@ -95,6 +104,39 @@ def restore(y, scale, residual=None, *, gate=False):
     return out
 
 
+@triton.jit
+def _gate_rows(X, S, Q, T):
+    row = tl.program_id(0)
+    j = tl.arange(0, 16384)
+    keep = j < 12288
+    base = row * 24576 + j
+    factor = tl.load(S + row)
+    up = (tl.load(X + base + 12288, keep, 0.0) * factor).to(tl.float16)
+    gate = (tl.load(X + base, keep, 0.0) * factor).to(tl.float16).to(tl.float32)
+    y = tl.div_rn(gate, 1.0 + libdevice.exp(-gate)).to(tl.float16)
+    value = (y * up).to(tl.float32)
+    scale = tl.maximum(tl.max(tl.abs(value), 0), 1.0e-8) * (1.0 / 448)
+    tl.store(T + row, scale)
+    tl.store(Q + row * 12288 + j, tl.div_rn(value, scale).to(tl.float8e4nv), keep)
+
+
+def gate_rows(y, scale, warps):
+    n = len(y)
+    assert y.shape == (n, 24576) and y.dtype == torch.float32 and y.is_contiguous()
+    assert scale.shape == (n, 1) and scale.dtype == torch.float32 and scale.is_contiguous()
+    q = torch.empty((n, 12288), device=y.device, dtype=torch.float8_e4m3fn)
+    s = torch.empty_like(scale)
+    _gate_rows[(n,)](y, scale, q, s, num_warps=warps)
+    return q, s
+
+
+def first_token(p, x):
+    last = p.normalize(x[:, -1], p.norm)
+    if p.reduced_first:
+        return p._score(last.expand(WIDTH, -1).contiguous())[0]
+    return F.linear(last, p.head)[0].argmax()
+
+
 def prefill(p, prompt):
     n = len(prompt)
     x = F.embedding(torch.tensor([prompt], device="cuda"), p.embedding)
@@ -106,11 +148,15 @@ def prefill(p, prompt):
         q = K.qkv(z[None], layer.norms, rot, pos, layer.cache, row_scale=scale)
         y = sdpa(q, layer.cache.keys[None, :n], layer.cache.values[None, :n], causal=n > 1)
         x = restore(*project(p, layer.out, y.flatten(2).contiguous()), x)
-        gated = restore(*project(p, layer.gate_up, x, layer.after), gate=True)
-        x = restore(*project(p, layer.down, gated), x)
+        up = project(p, layer.gate_up, x, layer.after)
+        if p.prompt_gate:
+            x = restore(*product(p, layer.down, *gate_rows(*up, p.prompt_gate)), x)
+        else:
+            gated = restore(*up, gate=True)
+            x = restore(*project(p, layer.down, gated), x)
         if i in p.features:
             hidden.append(x)
-    first = F.linear(p.normalize(x[:, -1], p.norm), p.head)[0].argmax()
+    first = first_token(p, x)
     # The five draft layers share a KV allocation. Write all five in one
     # launch and leave the first ID on the GPU until the cache is ready.
     features = F.linear(torch.cat(hidden, -1).to(BF), p.fc)

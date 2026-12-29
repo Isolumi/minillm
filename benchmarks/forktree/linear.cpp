@@ -39,8 +39,8 @@ static int set_scales(Plan *p, const float *xs, const float *ws) {
                                          sizeof(xs)));
     return 0;
 }
-extern "C" int init_plan(Plan **out, int M, int N, int K, int bf, const float *xs, const float *ws,
-                         uint64_t size) {
+static int make_plan(Plan **out, int M, int N, int K, cudaDataType_t dtype, const float *xs,
+                     const float *ws, uint64_t size) {
     auto p = *out = new Plan;
     CHECK(cublasLtCreate(&p->handle));
     CHECK(cublasLtMatmulDescCreate(&p->desc, CUBLAS_COMPUTE_32F, CUDA_R_32F));
@@ -54,7 +54,7 @@ extern "C" int init_plan(Plan **out, int M, int N, int K, int bf, const float *x
         return rc;
     CHECK(cublasLtMatrixLayoutCreate(&p->w, CUDA_R_8F_E4M3, K, N, K));
     CHECK(cublasLtMatrixLayoutCreate(&p->x, CUDA_R_8F_E4M3, K, M, K));
-    CHECK(cublasLtMatrixLayoutCreate(&p->y, bf ? CUDA_R_16BF : CUDA_R_16F, N, M, N));
+    CHECK(cublasLtMatrixLayoutCreate(&p->y, dtype, N, M, N));
     CHECK(cublasLtMatmulPreferenceCreate(&p->pref));
     CHECK(cublasLtMatmulPreferenceSetAttribute(p->pref, CUBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES,
                                                &size, sizeof(size)));
@@ -67,6 +67,16 @@ extern "C" int init_plan(Plan **out, int M, int N, int K, int bf, const float *x
         if (choices[i].state == CUBLAS_STATUS_SUCCESS && choices[i].workspaceSize <= size)
             p->choices.push_back(choices[i]);
     return int(p->choices.size());
+}
+extern "C" int init_plan(Plan **out, int M, int N, int K, int bf, const float *xs, const float *ws,
+                         uint64_t size) {
+    return make_plan(out, M, N, K, bf ? CUDA_R_16BF : CUDA_R_16F, xs, ws, size);
+}
+// Per-row prompt scales are applied by the next kernel. Rounding this
+// intermediate result to 16 bits would change the prompt and its KV cache.
+extern "C" int init_prefill(Plan **out, int M, int N, int K, const float *xs, const float *ws,
+                            uint64_t size) {
+    return make_plan(out, M, N, K, CUDA_R_32F, xs, ws, size);
 }
 extern "C" int describe(Plan *p, int n, int *values) {
     if (n < 0 || n >= int(p->choices.size()))

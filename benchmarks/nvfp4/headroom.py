@@ -166,7 +166,9 @@ if __name__ == "__main__":
     cli = parser(__doc__)
     cli.add_argument(
         "--policy",
-        choices=["both4", "stream4", "rank4", "tiled4", "bucket4", "fused4", "light4"],
+        choices=[
+            name for name, cfg in POLICIES.items() if cfg["target_nvfp4"] and cfg["draft_nvfp4"]
+        ],
         default="both4",
     )
     cli.add_argument("trial", type=Path)

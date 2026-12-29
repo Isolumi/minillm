@@ -26,61 +26,55 @@ from .matrix import library
 from .output import BUCKETS as OUTPUT_BUCKETS
 from .output import KEEP as OUTPUT_KEEP
 from .output import RANK, TILED_RANK, load_output, load_proposal
+from .prompt_plans import Plans
 from .search import BUCKETS, SHORTLIST, BucketSearch
 
 HERE = Path(__file__).resolve().parent
 WORK = Path("benchmarks/runs/nvfp4")
 CONTROL = "compact"
-# The first four configurations independently switch the two sets of decode
-# projections. Later trials build on both4. Values are (target, draft).
-MODES = {
-    "compact": (False, False),
-    "draft4": (False, True),
-    "target4": (True, False),
-    "both4": (True, True),
-    "stream4": (True, True),
-    "rank4": (True, True),
-    "tiled4": (True, True),
-    "bucket4": (True, True),
-    "fused4": (True, True),
-    "light4": (True, True),
-}
-POLICIES = {
-    name: {
-        **SETTINGS[CONTROL],
-        "target_nvfp4": target,
-        "draft_nvfp4": draft,
-        "calibrated": target,
-        **(
-            {"defer_residual": True, "native_top32": True, "evict_weights_first": True}
-            if name in ("stream4", "rank4", "tiled4", "bucket4", "fused4", "light4")
-            else {}
-        ),
-        **({"output_rank": RANK} if name in ("rank4", "tiled4") else {}),
-        **(
-            {"attention_warps": 4, "fused_prefill": True}
-            if name in ("tiled4", "bucket4", "fused4", "light4")
-            else {}
-        ),
-        **(
-            {
-                "output_rank": TILED_RANK,
-                "output_buckets": OUTPUT_BUCKETS,
-                "output_keep": OUTPUT_KEEP,
-            }
-            if name in ("bucket4", "fused4", "light4")
-            else {}
-        ),
-        **(
-            {"paired_attention": True, "fused_mlp": True, "parallel_reduction": True}
-            if name in ("fused4", "light4")
-            else {}
-        ),
-        **({"proposal_rank": 1280, "rescore": True} if name == "light4" else {}),
+
+
+# Each row states the incremental changes from its parent.
+def policy(base, **settings):
+    return {**base, **settings}
+
+
+def control(target, draft):
+    return policy(
+        SETTINGS[CONTROL],
+        target_nvfp4=target,
+        draft_nvfp4=draft,
+        calibrated=target,
         **({"shortlist": SHORTLIST, "buckets": BUCKETS} if draft else {}),
-    }
-    for name, (target, draft) in MODES.items()
+    )
+
+
+POLICIES = {
+    CONTROL: control(False, False),
+    "draft4": control(False, True),
+    "target4": control(True, False),
+    "both4": control(True, True),
 }
+POLICIES["stream4"] = policy(
+    POLICIES["both4"], defer_residual=True, native_top32=True, evict_weights_first=True
+)
+POLICIES["rank4"] = policy(POLICIES["stream4"], output_rank=RANK)
+POLICIES["tiled4"] = policy(POLICIES["rank4"], attention_warps=4, fused_prefill=True)
+POLICIES["bucket4"] = policy(
+    POLICIES["tiled4"],
+    output_rank=TILED_RANK,
+    output_buckets=OUTPUT_BUCKETS,
+    output_keep=OUTPUT_KEEP,
+)
+POLICIES["fused4"] = policy(
+    POLICIES["bucket4"], paired_attention=True, fused_mlp=True, parallel_reduction=True
+)
+POLICIES["light4"] = policy(POLICIES["fused4"], proposal_rank=1280, rescore=True)
+POLICIES["planned4"] = policy(POLICIES["fused4"], prompt_plans=True)
+POLICIES["tuned4"] = policy(POLICIES["light4"], prompt_plans=True)
+POLICIES["first4"] = policy(POLICIES["tuned4"], reduced_first=True)
+POLICIES["quick4"] = policy(POLICIES["first4"], prompt_gate=32)
+MODES = {name: (cfg["target_nvfp4"], cfg["draft_nvfp4"]) for name, cfg in POLICIES.items()}
 
 
 def source_sha():
@@ -112,11 +106,13 @@ def prepare_engine(args, *, engine=Engine, draft=True):
         }
         if draft and any(MODES[name][1] for name in args.policies):
             p.pack_draft(lib, path, weights)
-            if "light4" in args.policies:
+            if any("proposal_rank" in POLICIES[k] for k in args.policies):
                 p.light = load_proposal(
                     lib, p.head, p.mapping, args.work, POLICIES["light4"]["proposal_rank"]
                 )
             p.bucket_planner = planner(args.work, name="bucket.so", shortlist=SHORTLIST)
+        if any(POLICIES[k].get("prompt_plans") for k in args.policies):
+            p.plans = Plans(p.products, p.layers[0])
         return p, weights
     except Exception:
         base.close()
@@ -126,7 +122,10 @@ def prepare_engine(args, *, engine=Engine, draft=True):
 def configure(p, name, *, draft=True):
     p.target4 = MODES[name][0]
     cfg = POLICIES[name]
+    p.reduced_first = cfg.get("reduced_first", False)
+    p.prompt_gate = cfg.get("prompt_gate", 0)
     p.deferred = cfg.get("defer_residual", False)
+    p.prompt_plans = p.plans if cfg.get("prompt_plans") else None
     p.fused = cfg.get("fused_mlp", False)
     p.tiled = "attention_warps" in cfg
     p.use_buckets = "output_buckets" in cfg
@@ -176,11 +175,13 @@ def run(args, *, inputs=None):
         runners = {name: variant(p, weights, name, args.pctree).generate for name in args.policies}
         policies = POLICIES
         extra = {}
+        if p.plans is not None:
+            extra["prompt_plans"] = len(p.plans.handles)
         if p.bases:
             extra["basis_sha"] = next(iter(p.bases.values()))[2]
         if any(MODES[k][1] for k in args.policies):
             extra["bucket_sha"] = hashlib.sha256((args.work / "bucket.so").read_bytes()).hexdigest()
-        if "light4" in args.policies:
+        if any("proposal_rank" in POLICIES[k] for k in args.policies):
             extra["proposal_sha"] = p.light[2]
         if args.local:
             policies = {k: dict(v, calibrated=False) for k, v in POLICIES.items()}

@@ -196,7 +196,11 @@ if __name__ == "__main__":
     cli.add_argument(
         "--policies",
         nargs="+",
-        choices=[CONTROL, "both4", "stream4", "rank4", "tiled4", "bucket4", "fused4", "light4"],
+        choices=[
+            name
+            for name, cfg in POLICIES.items()
+            if name == CONTROL or (cfg["target_nvfp4"] and cfg["draft_nvfp4"])
+        ],
         default=[CONTROL, "both4"],
     )
     profile(cli.parse_args())

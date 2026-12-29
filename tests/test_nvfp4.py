@@ -227,6 +227,8 @@ def test_compare_permits_different_targets_but_never_different_drafts():
         "both4": [result(2, [2])],
         "stream4": [result(2, [2])],
         "rank4": [result(3, [2])],
+        "light4": [result(3, [2])],
+        "quick4": [result(4, [2])],
     }
     control = {"math": {"reply_and_path_sha": signature(rows["compact"]), "input_sha": "one"}}
     run = {
@@ -234,6 +236,11 @@ def test_compare_permits_different_targets_but_never_different_drafts():
         "groups": {"math": {"rows": rows, "input_sha": "one"}},
     }
     assert validate([run], control) == {"math": 1}
+    rows["tuned4"] = [result(4, [2])]
+    run["policies"]["tuned4"] = POLICIES["tuned4"]
+    with pytest.raises(ValueError, match="target decision"):
+        validate([run], control)
+    rows["tuned4"] = [result(3, [2])]
     rows["stream4"] = [result(3, [2])]
     with pytest.raises(ValueError, match="target decision"):
         validate([run], control)
@@ -364,6 +371,10 @@ def test_prefill_restores_fp16_rounding_at_each_boundary(lib, rows):
     gate, up = (y * s).half().chunk(2, dim=1)
     expected = torch.nn.functional.silu(gate) * up
     assert torch.equal(prefill.restore(y, s, gate=True)[0], expected)
+    packed, factors = prefill.gate_rows(y, s, 32)
+    original, scales = K.per_row(expected)
+    assert torch.equal(packed.view(torch.uint8), original.view(torch.uint8))
+    assert torch.equal(factors, scales)
 
 
 @torch.inference_mode()
@@ -598,3 +609,19 @@ def test_teacher_forced_scores_keep_shortlist_misses_separate_from_quantization(
     assert changed[1] > changed[0]
     assert changed[2] > 0
     assert changed[3:].tolist() == [2, 0, 0, 0, 0, 0]
+
+
+def test_prefill_plan_uses_only_swept_projection_shapes_and_prompt_lengths():
+    from benchmarks.nvfp4.prompt_plans import tile
+
+    assert tile(100, 6144, 4096) == 15
+    assert tile(87, 6144, 4096) is None
+    assert tile(129, 6144, 4096) is None
+    assert tile(101, 24576, 4096) == 20
+    assert tile(129, 24576, 4096) == 18
+    assert tile(129, 4096, 12288) == 15
+    assert tile(128, 4096, 12288) is None
+    assert tile(80, 4096, 4096) == 15
+    assert tile(128, 4096, 6144) is None
+    assert tile(79, 4096, 4096) is None
+    assert tile(193, 4096, 4096) is None
