@@ -9,7 +9,7 @@ import torch
 from benchmarks.forktree.benchmark import MIX
 from benchmarks.forktree.data import cases, digest
 from benchmarks.forktree.native import WIDTH
-from benchmarks.pctree.diagnostics.headroom import Probe, analyze, summarize
+from benchmarks.pctree.diagnostics.headroom import Probe, analyze, replay, summarize
 
 from .benchmark import POLICIES, configure, parser, prepare_engine
 from .search import SHORTLIST, BucketSearch
@@ -29,8 +29,41 @@ def perfect_stopping(trace):
     return passes[0]
 
 
+def best_width_cost(trace, prices):
+    """Oracle choosing a width before each pass. Commit the whole accepted path.
+
+    Costs are multiples of one normal 32-node verification round. The copy
+    path always uses the ordinary graph. At runtime the suffix is unknown.
+    """
+    cost = [0.0] * (len(trace) + 1)
+    for i in reversed(range(len(trace))):
+        path, copy = trace[i]
+        if copy:
+            cost[i] = 1 + cost[i + copy]
+        else:
+            cost[i] = min(
+                price + cost[i + 1 + sum(slot < width for slot in path)]
+                for width, price in prices.items()
+            )
+    return cost[0]
+
+
 def stats(entries):
     result = summarize(entries)
+    for width in (8, 16, 24):
+        count = sum(replay(t, width) for t, _ in entries)
+        result["passes"][width] = count
+        result["decisions_per_pass"][width] = result["decisions"] / count
+    # Sensitivity analysis, not measured runtimes of other graphs.
+    result["adaptive_scenarios"] = []
+    for prices in ({16: 0.95, 32: 1.0}, {32: 1.0, 64: 1.10}, {16: 0.95, 32: 1.0, 64: 1.10}):
+        cost = sum(best_width_cost(t, prices) for t, _ in entries)
+        result["adaptive_scenarios"].append(
+            {
+                "relative_pass_costs": prices,
+                "oracle_decode_time_reduction": 1 - cost / result["passes"][WIDTH],
+            }
+        )
     lower = sum(perfect_stopping(trace) for trace, _ in entries)
     result["perfect_stopping_passes"] = lower
     result["perfect_stopping_decisions_per_pass"] = result["decisions"] / lower
@@ -117,7 +150,9 @@ def audit(args):
 if __name__ == "__main__":
     cli = parser(__doc__)
     cli.add_argument(
-        "--policy", choices=["both4", "stream4", "rank4", "tiled4", "bucket4"], default="both4"
+        "--policy",
+        choices=["both4", "stream4", "rank4", "tiled4", "bucket4", "fused4"],
+        default="both4",
     )
     cli.add_argument("trial", type=Path)
     args = cli.parse_args()

@@ -65,6 +65,11 @@ def test_native_product(lib, m, n, k):
     y = mat.project(x)
     compare(y, x)
     assert torch.equal(y, mat.streamed().project(x))
+    if m == 32 and (n, k) in {(4096, 4096), (6144, 4096), (4096, 12288)}:
+        assert torch.equal(y, mat.streamed(parallel=True).project(x))
+    else:
+        with pytest.raises(ValueError, match="parallel reduction"):
+            mat.streamed(parallel=True)
     assert torch.count_nonzero(y[0, 0]) == 0
     if n == 24576:
         gain = torch.rand(k, device="cuda", dtype=dtype)
@@ -79,6 +84,35 @@ def test_native_product(lib, m, n, k):
         z = torch.randn(1, m, k * 2, dtype=torch.float16, device="cuda")
         gate, up = z[0].chunk(2, dim=1)
         compare(mat.gate(z), torch.nn.functional.silu(gate) * up)
+
+
+@torch.inference_mode()
+def test_fused_mlp_matches_intermediate_values_and_output(lib):
+    torch.manual_seed(5090)
+
+    def sample(*shape):
+        return torch.randn(*shape, dtype=torch.float16, device="cuda")
+
+    gate = Matrix(lib, sample(24576, 4096) * 0.02, 32, 5.25)
+    down = Matrix(lib, sample(4096, 12288) * 0.01, 32, 20.5)
+    x, delta = sample(2, 1, 32, 4096)
+    x[0, 0].zero_()
+    delta[0, 0].zero_()
+    gain = sample(4096)
+    with pytest.raises(ValueError, match="calibrated"):
+        gate.mlp(x, gain, delta, down)
+
+    gate.adaptive = down.adaptive = True
+    up, total = gate.norm(x, gain, delta)
+    reference = down.gate(up)
+    storage = tuple(a.clone() for a in down.x)
+    for a in down.x:
+        a.fill_(17)
+    result, residual = gate.mlp(x, gain, delta, down.streamed(parallel=True))
+    assert torch.equal(total, residual)
+    for a, b in zip(storage, down.x, strict=True):
+        assert torch.equal(a, b)
+    assert torch.equal(reference, result)
 
 
 @pytest.mark.parametrize("start", [1, 113, 114, 412, 1151])
@@ -390,6 +424,10 @@ def test_tiled_attention_reads_only_visible_positions_and_preserves_branch_order
             a[start + 32 :].fill_(float("nan"))
         cache = SimpleNamespace(keys=key, values=value)
         m.attend(q, cache, pos, tree, path)
+        single = [t.clone() for t in m.x]
+        m.attend(q, cache, pos, tree, path, paired=True)
+        for a, b in zip(single, m.x, strict=True):
+            assert torch.equal(a, b)
         packed = unpack(m.x, m.activation_scale)
         assert torch.isfinite(packed).all()
         # PyTorch reference with an explicit boolean mask and FP32 reduction.
@@ -416,7 +454,7 @@ def test_tiled_attention_reads_only_visible_positions_and_preserves_branch_order
                 kv.append(t)
             qs = torch.zeros_like(q)
             qs[0, :n] = q[0, rows]
-            m.attend(qs, SimpleNamespace(keys=kv[0], values=kv[1]), pos, full, None)
+            m.attend(qs, SimpleNamespace(keys=kv[0], values=kv[1]), pos, full, None, paired=True)
             assert torch.equal(packed[rows], unpack(m.x, m.activation_scale)[:n])
 
 
@@ -439,3 +477,26 @@ def test_bucket_ids_restore_original_vocabulary_indices_and_tie_order(lib):
     local = x.view(WIDTH, BUCKETS, span).argsort(dim=-1, descending=True, stable=True)[:, :, :KEEP]
     expected = perm[local + torch.arange(BUCKETS, device="cuda")[None, :, None] * span]
     assert torch.equal(bucket_ids(x), expected.view(WIDTH, -1).int())
+
+
+def test_adaptive_width_oracle_prices_only_preexisting_draft_paths():
+    from benchmarks.nvfp4.headroom import best_width_cost
+
+    # Width 16 loses the second token. If a wider pass costs less than
+    # a pair of 16-slot passes, pay for one wider pass. Copy stays fixed.
+    entries = [([1, 16], 0), ([], 0), ([], 0), ([], 2), ([], 0)]
+    assert best_width_cost(entries, {16: 0.95, 32: 1.0}) == 2.0
+    assert best_width_cost(entries, {16: 0.95, 32: 2.0}) == pytest.approx(2.9)
+
+
+def test_dense_head_is_exhaustive_and_breaks_ties_by_token_index():
+    from benchmarks.nvfp4.causal import DenseHead
+
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA FP32 GEMM output required")
+    h = torch.zeros(32, 128, device="cuda", dtype=torch.float16)
+    w = torch.zeros(1536, 128, device="cuda", dtype=h.dtype)
+    h[1:, 0] = 1
+    w[-2:, 0] = 2
+    ids = DenseHead._score(SimpleNamespace(head=w), h)
+    assert ids.tolist() == [0] + [1534] * 31

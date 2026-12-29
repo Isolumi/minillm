@@ -64,10 +64,11 @@ def classify(kernels):
     # The deferred graph folds the residual into the next normalization.
     # Its final layer still ends in a standalone residual addition.
     deferred = names[dot + 1] == "_winner"
-    stride = 11 - int(deferred) - int(bool(tiles))
+    fused = any(k.removeprefix("void ") == "fused_mlp" for k in names)
+    stride = 11 - int(deferred) - int(bool(tiles)) - int(fused)
     if len(attn) != 36 or any(a + stride != b for a, b in pairwise(attn)):
         raise ValueError("Expected the 36-layer verification graph")
-    first, after = attn[0] - 3, attn[-1] + 8 - int(bool(tiles))
+    first, after = attn[0] - 3, attn[-1] + 8 - int(bool(tiles)) - int(fused)
     four = names[first].startswith("void normalize")
     if not (plan < first < after < dot < end and names[end + 1 : end + 3] == ["accept", "compact"]):
         raise ValueError("Unexpected phase order")
@@ -76,14 +77,16 @@ def classify(kernels):
         raise ValueError("Check the reranking kernel boundaries")
     extra_pack = int(four and not tiles)
     for i in attn:
-        gate = names[i + 4 + extra_pack].removeprefix("void ")
-        if names[i - 1] != "_epilogue" or not gate.startswith("silu_mul" if four else "_gate_fp8"):
+        gate = names[i + 4 + extra_pack - int(fused)].removeprefix("void ")
+        if names[i - 1] != "_epilogue" or not gate.startswith(
+            "fused_mlp" if fused else "silu_mul" if four else "_gate_fp8"
+        ):
             raise ValueError(f"Check the projection kernel boundaries {names[i - 3 : i + 7]}")
     components = [sum(t[i - 3 + j] for i in attn) for j in range(stride)]
     qkv = components[1]
     out = components[4 + extra_pack]
     gate = components[6 + extra_pack]
-    down = components[8 + extra_pack] if four else sum(components[8:10])
+    down = components[8 + extra_pack - int(fused)] if four else sum(components[8:10])
     attention = components[3]
     layer_other = sum(t[first:after]) - qkv - out - gate - down - attention
     # Draft head is the last draft GEMM before candidate selection.
@@ -193,7 +196,7 @@ if __name__ == "__main__":
     cli.add_argument(
         "--policies",
         nargs="+",
-        choices=[CONTROL, "both4", "stream4", "rank4", "tiled4", "bucket4"],
+        choices=[CONTROL, "both4", "stream4", "rank4", "tiled4", "bucket4", "fused4"],
         default=[CONTROL, "both4"],
     )
     profile(cli.parse_args())

@@ -26,9 +26,12 @@ class Block:
     gate_up: Matrix
     down: Matrix
 
-    def streamed(self):
+    def streamed(self, *, parallel=False):
         return Block(
-            self.qkv.streamed(), self.out.streamed(), self.gate_up.streamed(), self.down.streamed()
+            self.qkv.streamed(parallel=parallel),
+            self.out.streamed(parallel=parallel),
+            self.gate_up.streamed(),
+            self.down.streamed(parallel=parallel),
         )
 
     @classmethod
@@ -58,6 +61,7 @@ class Engine(Prototype):
     deferred = False
     basis = None
     tiled = False
+    fused = False
     use_buckets = False
 
     def prefill(self, prompt):
@@ -141,7 +145,7 @@ class Engine(Prototype):
             q = K.qkv(z, layer.norms, rot, self.pos, layer.cache)
             cache = layer.cache
             if self.tiled:
-                att = block.out.attend(q, cache, self.pos, self.tree, paths)
+                att = block.out.attend(q, cache, self.pos, self.tree, paths, paired=self.fused)
             else:
                 if self.ordered:
                     y = K.ordered(q, cache.keys, cache.values, self.pos, self.tree, paths)
@@ -149,27 +153,30 @@ class Engine(Prototype):
                     # Audit in contiguous chunks without the sparse tree gather.
                     y = K.attention(q, cache.keys, cache.values, self.tree[2], self.pos, WIDTH)
                 att = block.out.project(y.view(WIDTH, -1))
-            h, x = block.gate_up.norm(x, layer.after, att)
-            residual = block.down.gate(h)
+            if self.fused:
+                residual, x = block.gate_up.mlp(x, layer.after, att, block.down)
+            else:
+                h, x = block.gate_up.norm(x, layer.after, att)
+                residual = block.down.gate(h)
             if not self.deferred:
                 x = x + residual
                 residual = None
         if residual is not None:
             x = x + residual
         last = self.normalize(x, self.norm)[0]
+        self.choices = self._score(last)
+        self._features(hidden, self.pos, [a.index_select(1, positions) for a in self.rot[BF]])
+        if self.device_search:
+            self.search.commit(
+                self.tree, self.choices, self.pos, self.lengths, self.buf, self.cache, self.eos
+            )
+
+    def _score(self, last):
         if self.basis is None:
             approx = self.head4.project(last)[0]
         else:
             features, matrix, _ = self.basis
             approx = matrix.project(last @ features)[0]
         if self.deferred:
-            self.choices = output.choose(
-                self.head4.lib, last, approx, self.head, buckets=self.use_buckets
-            )
-        else:
-            self.choices = K.choose(last, approx, self.head)
-        self._features(hidden, self.pos, [a.index_select(1, positions) for a in self.rot[BF]])
-        if self.device_search:
-            self.search.commit(
-                self.tree, self.choices, self.pos, self.lengths, self.buf, self.cache, self.eos
-            )
+            return output.choose(self.head4.lib, last, approx, self.head, buckets=self.use_buckets)
+        return K.choose(last, approx, self.head)

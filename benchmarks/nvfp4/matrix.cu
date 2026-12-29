@@ -45,22 +45,37 @@ __device__ __forceinline__ void encode(Block<T> x, unsigned *bits, uint8_t *scal
         }
     }
 
-    // For the calibrated MLP try mapping the peak to 4 as well as 6,
-    // keeping the less lossy representation for this group of 16.
+    // Compare the same two E4M3 scales for every calibrated MLP block.
+    // Pack pairs as we measure their reconstruction error. The chosen bits
+    // are already available, so there is no third conversion on this path.
+    unsigned chosen[2] = {};
     if constexpr (Refine) {
         __nv_fp8_e4m3 alt(fmaxf(peak * (inverse * 0.25f), 1.f / 512));
         float u = inverse / float(factor), v = inverse / float(alt);
         float s = 1.f / u, t = 1.f / v;
         float err6 = 0, err4 = 0;
+        unsigned other[2] = {};
 #pragma unroll
-        for (float x : a) {
-            float d6 = float(__nv_fp4_e2m1(x * u)) * s - x;
-            float d4 = float(__nv_fp4_e2m1(x * v)) * t - x;
-            err6 += d6 * d6;
-            err4 += d4 * d4;
+        for (int j = 0; j < 8; j++) {
+            float x0 = a[2 * j], x1 = a[2 * j + 1];
+            auto e = __nv_fp4x2_e2m1(make_float2(x0 * u, x1 * u));
+            auto f = __nv_fp4x2_e2m1(make_float2(x0 * v, x1 * v));
+            int shift = 8 * (j % 4);
+            chosen[j / 4] |= unsigned(e.__x) << shift;
+            other[j / 4] |= unsigned(f.__x) << shift;
+            auto c = static_cast<float2>(e), d = static_cast<float2>(f);
+            float dx = c.x * s - x0, dy = c.y * s - x1;
+            float dz = d.x * t - x0, dw = d.y * t - x1;
+            err6 += dx * dx;
+            err6 += dy * dy;
+            err4 += dz * dz;
+            err4 += dw * dw;
         }
-        if (err4 < err6)
+        if (err4 < err6) {
             factor = alt;
+            chosen[0] = other[0];
+            chosen[1] = other[1];
+        }
     }
     // Within a tile: [row % 8, lane in group, K half, row / 8].
     // A lane holds rows g and g+8 at both offsets 0 and 32 along K.
@@ -68,6 +83,11 @@ __device__ __forceinline__ void encode(Block<T> x, unsigned *bits, uint8_t *scal
     int high = (row % 16) / 8;
     int base = tile * 128 + (row % 8) * 16 + (group % 2) * 8 + high + ((group % 4) / 2) * 2;
     scales[tile * 64 + (row % 8) * 8 + high * 4 + group % 4] = factor.__x;
+    if constexpr (Refine) {
+        bits[base] = chosen[0];
+        bits[base + 4] = chosen[1];
+        return;
+    }
     float multiplier = inverse / float(factor);
 #pragma unroll
     for (int j = 0; j < 2; j++) {
@@ -242,16 +262,15 @@ template <bool Stream> __device__ __forceinline__ uint2 read_scales(const uint2 
 }
 // One CTA computes M rows by N columns, splitting K across Warps.
 // A 16-column weight tile provides two 8-column B fragments.
-template <int M, int N, int Warps, int Unroll, bool Stream>
-__global__ void product(const uint4 *__restrict__ x, const unsigned *__restrict__ sx,
-                        const uint4 *__restrict__ w, const unsigned *__restrict__ sw, half *y,
-                        int n, int k, float alpha) {
+template <int M, int N, int Warps, int Unroll, bool Stream, bool Pair>
+__device__ __forceinline__ void
+accumulate(const uint4 *__restrict__ x, const unsigned *__restrict__ sx,
+           const uint4 *__restrict__ w, const unsigned *__restrict__ sw, int k,
+           float4 (&acc)[M / 16][N / 16][2]) {
     constexpr int A = M / 16, B = N / 16;
     int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
-    int base = blockIdx.x * B;
     int group = lane / 4, sub = lane % 4;
     int tiles = k / 64;
-    float4 acc[A][B][2] = {};
 #pragma unroll Unroll
     for (int z = warp; z < tiles; z += Warps) {
         uint4 av[A], bv[B];
@@ -259,7 +278,10 @@ __global__ void product(const uint4 *__restrict__ x, const unsigned *__restrict_
         uint2 bs[B];
 #pragma unroll
         for (int j = 0; j < B; j++) {
-            int pos = (base + j) * tiles + z;
+            // Paired columns produce the gate and up values for the same
+            // channels. The checkpoint stores these in two separate halves.
+            int col = Pair ? blockIdx.x + j * (12288 / 16) : blockIdx.x * B + j;
+            int pos = col * tiles + z;
             bv[j] = once<Stream>(w + pos * 32 + lane);
             bs[j] = read_scales<Stream>(reinterpret_cast<const uint2 *>(sw + pos * 16 + 2 * group));
         }
@@ -280,6 +302,18 @@ __global__ void product(const uint4 *__restrict__ x, const unsigned *__restrict_
             }
         }
     }
+}
+
+template <int M, int N, int Warps, int Unroll, bool Stream>
+__global__ void product(const uint4 *__restrict__ x, const unsigned *__restrict__ sx,
+                        const uint4 *__restrict__ w, const unsigned *__restrict__ sw, half *y,
+                        int n, int k, float alpha) {
+    constexpr int A = M / 16, B = N / 16;
+    int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
+    int base = blockIdx.x * B;
+    int group = lane / 4, sub = lane % 4;
+    float4 acc[A][B][2] = {};
+    accumulate<M, N, Warps, Unroll, Stream, false>(x, sx, w, sw, k, acc);
     // The different K slices reduce in shared memory. One warp writes the result.
     __shared__ float4 partial[Warps - 1][A][B][2][32];
     {
@@ -319,6 +353,90 @@ __global__ void product(const uint4 *__restrict__ x, const unsigned *__restrict_
         }
     }
 }
+// These three target shapes use eight warps per tile. Let the warps
+// share the epilogue instead of serializing all the additions in warp 0.
+// Each result is still reduced from warp 0 to 7, in that order.
+template <int N, int K, int Unroll>
+__global__ void distributed(const uint4 *__restrict__ x, const unsigned *__restrict__ sx,
+                            const uint4 *__restrict__ w, const unsigned *__restrict__ sw, half *y,
+                            int n, float alpha) {
+    constexpr int Warps = 8, B = N / 16;
+    int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
+    float4 acc[2][B][2] = {};
+    accumulate<32, N, Warps, Unroll, true, false>(x, sx, w, sw, K, acc);
+    __shared__ float4 partial[Warps][4 * B][32];
+#pragma unroll
+    for (int f = 0; f < 4 * B; f++)
+        partial[warp][f][lane] = acc[f / (2 * B)][(f / 2) % B][f % 2];
+    __syncthreads();
+    constexpr int chunks = 4 * B * 32 / Warps;
+    if (lane >= chunks)
+        return;
+    int offset = warp * chunks + lane, f = offset / 32, slot = offset % 32;
+    int i = f / (2 * B), j = f / 2 % B, r = f % 2;
+    auto a = partial[0][f][slot];
+#pragma unroll
+    for (int t = 1; t < Warps; t++) {
+        auto b = partial[t][f][slot];
+        a.x += b.x;
+        a.y += b.y;
+        a.z += b.z;
+        a.w += b.w;
+    }
+    auto dst = y + (i * 16 + slot / 4) * n + blockIdx.x * N + j * 16 + r * 8 + 2 * (slot % 4);
+    *reinterpret_cast<half2 *>(dst) = __floats2half2_rn(a.x * alpha, a.y * alpha);
+    *reinterpret_cast<half2 *>(dst + 8 * n) = __floats2half2_rn(a.z * alpha, a.w * alpha);
+}
+
+// Replace the 32 x 24576 intermediate with 32 x 16 gate/up pairs per
+// CTA. Each pair rounds to FP16 at the original GEMM boundary. Preserve
+// the SiLU and multiplication rounding points before NVFP4 encoding.
+__global__ void fused_mlp(const uint4 *__restrict__ x, const unsigned *__restrict__ sx,
+                          const uint4 *__restrict__ w, const unsigned *__restrict__ sw,
+                          unsigned *bits, uint8_t *scales, float inv, float alpha) {
+    int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
+    int group = lane / 4, sub = lane % 4;
+    float4 acc[2][2][2] = {};
+    accumulate<32, 32, 2, 4, true, true>(x, sx, w, sw, 4096, acc);
+    __shared__ float4 parts[2][2][2][2][32];
+#pragma unroll
+    for (int f = 0; f < 8; f++) {
+        int i = f / 4, j = f / 2 % 2, r = f % 2;
+        parts[warp][i][j][r][lane] = acc[i][j][r];
+    }
+    __syncthreads();
+    __shared__ __align__(16) half2 buf[32][8];
+    auto combine = [&](float a, float b) {
+        float v = float(half(a * alpha));
+        return __hmul(half(v / (1.f + __expf(-v))), half(b * alpha));
+    };
+#pragma unroll
+    for (int r = 0; r < 2; r++) {
+        auto reduce = [&](int j) {
+            auto a = parts[0][warp][j][r][lane], b = parts[1][warp][j][r][lane];
+            return make_float4(a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w);
+        };
+        auto gate = reduce(0), up = reduce(1);
+        int row = warp * 16 + group;
+        buf[row][r * 4 + sub] = __halves2half2(combine(gate.x, up.x), combine(gate.y, up.y));
+        buf[row + 8][r * 4 + sub] = __halves2half2(combine(gate.z, up.z), combine(gate.w, up.w));
+    }
+    __syncthreads();
+    if (warp == 0) {
+        auto a = *reinterpret_cast<Block<half> *>(buf[lane]);
+        encode<false, true>(a, bits, scales, lane, blockIdx.x, 12288, inv);
+    }
+}
+
+extern "C" int gate_up(cudaStream_t s, const uint4 *x, const unsigned *sx, const uint4 *w,
+                       const unsigned *sw, unsigned *bits, uint8_t *scales, float inv,
+                       float alpha) {
+    if (!(inv > 0 && alpha > 0))
+        return -1;
+    fused_mlp<<<12288 / 16, 64, 0, s>>>(x, sx, w, sw, bits, scales, inv, alpha);
+    return cudaGetLastError();
+}
+
 // Fixed plans from the 5090 sweep. The fifteenth draft row is followed by
 // one zero-padded row so both model shapes are multiples of sixteen.
 template <bool Stream>
@@ -371,6 +489,21 @@ extern "C" int stream_project(cudaStream_t stream, const uint4 *x, const unsigne
                               const uint4 *w, const unsigned *sw, half *y, int m, int n, int k,
                               float alpha) {
     return dispatch<true>(stream, x, sx, w, sw, y, m, n, k, alpha);
+}
+
+extern "C" int fast_project(cudaStream_t s, const uint4 *x, const unsigned *sx, const uint4 *w,
+                            const unsigned *sw, half *y, int m, int n, int k, float alpha) {
+    if (!(alpha > 0) || m != 32)
+        return -1;
+    if (n == 4096 && k == 4096)
+        distributed<32, 4096, 2><<<n / 32, 256, 0, s>>>(x, sx, w, sw, y, n, alpha);
+    else if (n == 6144 && k == 4096)
+        distributed<16, 4096, 4><<<n / 16, 256, 0, s>>>(x, sx, w, sw, y, n, alpha);
+    else if (n == 4096 && k == 12288)
+        distributed<32, 12288, 2><<<n / 32, 256, 0, s>>>(x, sx, w, sw, y, n, alpha);
+    else
+        return -1;
+    return cudaGetLastError();
 }
 
 #include "verify.cuh"

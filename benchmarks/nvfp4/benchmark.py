@@ -42,6 +42,7 @@ MODES = {
     "rank4": (True, True),
     "tiled4": (True, True),
     "bucket4": (True, True),
+    "fused4": (True, True),
 }
 POLICIES = {
     name: {
@@ -51,18 +52,27 @@ POLICIES = {
         "calibrated": target,
         **(
             {"defer_residual": True, "native_top32": True, "evict_weights_first": True}
-            if name in ("stream4", "rank4", "tiled4", "bucket4")
+            if name in ("stream4", "rank4", "tiled4", "bucket4", "fused4")
             else {}
         ),
         **({"output_rank": RANK} if name in ("rank4", "tiled4") else {}),
-        **({"attention_warps": 4, "fused_prefill": True} if name in ("tiled4", "bucket4") else {}),
+        **(
+            {"attention_warps": 4, "fused_prefill": True}
+            if name in ("tiled4", "bucket4", "fused4")
+            else {}
+        ),
         **(
             {
                 "output_rank": TILED_RANK,
                 "output_buckets": OUTPUT_BUCKETS,
                 "output_keep": OUTPUT_KEEP,
             }
-            if name == "bucket4"
+            if name in ("bucket4", "fused4")
+            else {}
+        ),
+        **(
+            {"paired_attention": True, "fused_mlp": True, "parallel_reduction": True}
+            if name == "fused4"
             else {}
         ),
         **({"shortlist": SHORTLIST, "buckets": BUCKETS} if draft else {}),
@@ -111,12 +121,13 @@ def configure(p, name, *, draft=True):
     p.target4 = MODES[name][0]
     cfg = POLICIES[name]
     p.deferred = cfg.get("defer_residual", False)
+    p.fused = cfg.get("fused_mlp", False)
     p.tiled = "attention_warps" in cfg
     p.use_buckets = "output_buckets" in cfg
     p.basis = p.bases.get(cfg.get("output_rank"))
     p.draft4 = draft and MODES[name][1]
     if p.deferred:
-        p.target_blocks = [b.streamed() for b in p.target_blocks]
+        p.target_blocks = [b.streamed(parallel=p.fused) for b in p.target_blocks]
         p.head4 = p.head4.streamed()
         if p.basis is not None:
             features, head, digest = p.basis

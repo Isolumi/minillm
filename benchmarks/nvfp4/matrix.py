@@ -28,7 +28,9 @@ def library(work):
     lib.project.argtypes = [p] * 6 + [i, i, i, f]
     lib.stream_project.argtypes = lib.project.argtypes
     lib.select32.argtypes = [p] * 4
-    lib.tree_pack.argtypes = [p] * 9 + [f]
+    lib.tree_pack.argtypes = [p] * 9 + [f, i]
+    lib.fast_project.argtypes = lib.project.argtypes
+    lib.gate_up.argtypes = [p] * 7 + [f, f]
     return lib
 
 
@@ -81,10 +83,14 @@ class Matrix:
                 t.zero_()
         check(lib.quantize(*pointers(weights, *self.w), self.n, self.k, 1 / self.weight_scale, 2))
 
-    def streamed(self):
+    def streamed(self, *, parallel=False):
         """Change cache priority at capture time. The packed data and math stay identical."""
         view = copy.copy(self)
-        view._multiply = self.lib.stream_project
+        if parallel and (
+            self.rows != 32 or (self.n, self.k) not in ((6144, 4096), (4096, 4096), (4096, 12288))
+        ):
+            raise ValueError("Unsupported parallel reduction shape")
+        view._multiply = self.lib.fast_project if parallel else self.lib.stream_project
         return view
 
     def _project(self):
@@ -113,7 +119,7 @@ class Matrix:
         )
         return self._project()
 
-    def norm(self, x, weight, residual=None):
+    def _pack_normalized(self, x, weight, residual):
         if self.k != 4096:
             raise ValueError("RMSNorm expects 4096 channels")
         _require(x, (1, self.rows, self.k))
@@ -132,10 +138,34 @@ class Matrix:
                 int(self.adaptive),
             )
         )
+        return out
+
+    def norm(self, x, weight, residual=None):
+        out = self._pack_normalized(x, weight, residual)
         return self._project(), out
 
-    def attend(self, q, cache, pos, tree, paths):
-        """One block per node and KV head. No path indices for contiguous causal replay."""
+    def mlp(self, x, weight, residual, down):
+        """Compute the calibrated SwiGLU directly into the down projection's input."""
+        if (
+            (self.rows, self.n, self.k) != (32, 24576, 4096)
+            or (down.rows, down.n, down.k) != (32, 4096, 12288)
+            or not self.adaptive
+            or not down.adaptive
+            or residual is None
+        ):
+            raise ValueError("Fused MLP requires both calibrated target projections")
+        out = self._pack_normalized(x, weight, residual)
+        check(
+            self.lib.gate_up(
+                *pointers(*self.x, *self.w, *down.x),
+                1 / down.activation_scale,
+                self.weight_scale * self.activation_scale,
+            )
+        )
+        return down._project(), out
+
+    def attend(self, q, cache, pos, tree, paths, *, paired=False):
+        """One or two nodes per block and KV head. A null path selects contiguous causal replay."""
         if self.rows != 32 or self.k != 4096 or self.n != 4096:
             raise ValueError("Tree attention needs the target output projection")
         _require(q, (1, 32, 32, 128), (FP,))
@@ -149,6 +179,7 @@ class Matrix:
             self.lib.tree_pack(
                 *pointers(q, cache.keys, cache.values, pos, tree, paths, *self.x),
                 1 / self.activation_scale,
+                int(paired),
             )
         )
         return self._project()
