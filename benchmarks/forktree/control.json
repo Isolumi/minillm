@@ -1,0 +1,31 @@
+{
+  "prototype": "tuned",
+  "base_revision": "ace8de1",
+  "groups": {
+    "short": {
+      "input_sha": "9278592cb4b466470c673ea07d1433c1e8a7c870ae6158b433c4f61b02e2d3ee",
+      "requests": 80,
+      "reply_and_path_sha": "fb52d86dca7a6810f7009910f7c7520c1d470342e04d98c3af43b6efd4333faa"
+    },
+    "instructions": {
+      "input_sha": "e06add0e4d1ec8623fd9e5c50fd0d4cfd864e592bae7a7a0945ecba9878bd513",
+      "requests": 128,
+      "reply_and_path_sha": "d2437e3dfcef37c30778a7fc1089ad9eccf9adc2c809210ef42b28aa049319c5"
+    },
+    "math": {
+      "input_sha": "73ebb26b38e7bbd20ead7a91055d9191f88f3cab881726f5868b8815496ad668",
+      "requests": 192,
+      "reply_and_path_sha": "07a1b48efef43142338e68c579b3d108c09a5412b6a941a00b9151dac3362087"
+    },
+    "math64": {
+      "input_sha": "188e19c355044f12afbd0f144872c4e3371624ec7776c98e7906ec7d7027fa80",
+      "requests": 64,
+      "reply_and_path_sha": "444cad93309e16ec90de8a51632f0e338ebddbcb30df291cb23e9e146f09d07a"
+    },
+    "format": {
+      "input_sha": "c623f30fb42c1d5efa6231a06ba53d5732c76edc69095f0f492d894c6e98c226",
+      "requests": 92,
+      "reply_and_path_sha": "5650d26018a9d62162a20a28ca94d7b2737b1b62f88d85144b3dfa04c00beb2a"
+    }
+  }
+}
