@@ -12,6 +12,7 @@ from benchmarks.forktree.native import WIDTH
 from benchmarks.pctree.diagnostics.headroom import Probe, analyze, replay, summarize
 
 from .benchmark import POLICIES, configure, parser, prepare_engine
+from .coverage import Coverage, profile
 from .search import SHORTLIST, BucketSearch
 
 
@@ -67,6 +68,9 @@ def stats(entries):
     lower = sum(perfect_stopping(trace) for trace, _ in entries)
     result["perfect_stopping_passes"] = lower
     result["perfect_stopping_decisions_per_pass"] = result["decisions"] / lower
+    result["no_prompt_copies_passes"] = sum(
+        replay([(path, 0) for path, _ in trace], WIDTH) for trace, _ in entries
+    )
     return result
 
 
@@ -108,6 +112,7 @@ def audit(args):
     args.policies = [policy]
     inputs = cases(args.fork, args.model)
     results = {}
+    coverage = {name: Coverage() for name in MIX}
     engine, weights = prepare_engine(args)
     try:
         configure(engine, policy)
@@ -129,7 +134,11 @@ def audit(args):
             for case, row in zip(inputs[g], batch["rows"][policy], strict=True):
                 if case["index"] != row["index"]:
                     raise ValueError("Request order changed")
-                results[g].append(analyze(engine, case["prompt"], row, batch["limit"]))
+                results[g].append(
+                    analyze(
+                        engine, case["prompt"], row, batch["limit"], observe=coverage[g].observe
+                    )
+                )
             print(g, stats(results[g]), flush=True)
     finally:
         engine.close()
@@ -139,7 +148,13 @@ def audit(args):
         keys = MIX if name == "mix" else (name,)
         rows = [r for key in keys for r in trial["groups"][key]["rows"][policy]]
         table = stats(records)
-        groups[name] = {**table, "budget": price(table, rows)}
+        hypotheses = profile([coverage[k] for k in keys])
+        if (
+            sum(hypotheses["miss_rank"].values())
+            != table["reasons"]["absent_at_256"] + table["reasons"]["recovered_at_256"]
+        ):
+            raise ValueError("Not all missed edges were accounted for")
+        groups[name] = {**table, "coverage": hypotheses, "budget": price(table, rows)}
     return {
         "policy": policy,
         "trial_sha": hashlib.sha256(blob).hexdigest(),

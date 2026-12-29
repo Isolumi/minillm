@@ -60,7 +60,7 @@ def replay(trace, width):
     return passes
 
 
-def analyze(engine, prompt, row, limit):
+def analyze(engine, prompt, row, limit, *, observe=None):
     output, meta = engine.generate(prompt, limit)
     assert output == all_ids(row)
     for k in ("block_lengths", "lookup_rounds"):
@@ -148,6 +148,9 @@ def analyze(engine, prompt, row, limit):
                 reasons["conditional_first" if rank == 0 else "conditional_lower"] += 1
         i += count
     assert i == n and replay(trace, WIDTH) == len(row["block_lengths"])
+    if observe is not None:
+        # The extra analysis sees the suffix only after every tree has been built.
+        observe(trace, row, seq, ids, values, search.weights)
     return trace, reasons
 
 

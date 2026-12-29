@@ -540,3 +540,47 @@ def test_proposal_shortlist_is_rescored_before_the_parent_adjustment(lib):
     assert torch.equal(ids, expected_ids)
     assert torch.equal(scores, (hidden[:, :1] * head[ids, 0]).bfloat16())
     assert torch.count_nonzero(adjust) == 0
+
+
+def test_conditional_ranks_use_the_actual_parent_and_stable_shortlist_order():
+    from benchmarks.nvfp4.coverage import ranks
+
+    seq = torch.tensor([0, 2, 1, 2, 0])
+    ids = torch.tensor([[[1, 2], [1, 2]], [[1, 2], [1, 0]]])
+    base = torch.tensor([[[0, 0], [0, 0]], [[1, 2], [1, 2]]], dtype=torch.bfloat16)
+    left = torch.tensor([[1], [0], [-1]], dtype=torch.bfloat16)
+    right = torch.tensor([[0], [0], [2]], dtype=torch.bfloat16)
+    plain, conditional = ranks(seq, ids, base, (left, right))
+    assert plain == [[2, 1], [2, 0]]
+    assert conditional == [[1, 1], [1, 0]]
+
+
+def test_conditional_coverage_does_not_grant_a_free_final_token_or_break_prompt_copy():
+    from benchmarks.nvfp4.coverage import Coverage, count_paths, profile
+
+    trace = [([], 0), ([1], 0), ([], 2), ([], 0), ([], 0)]
+    ranks = [[2, 0, 1, 1], [1, 0, 1], [1, 1], [1], []]
+    assert count_paths(trace, ranks, top=1) == 3
+    assert count_paths(trace, ranks, top=2) == 3
+    assert count_paths(trace, ranks, rescue=2) == 3
+    assert count_paths(trace, ranks) == 1
+    obs = Coverage()
+    obs.add(trace, {"block_lengths": [1, 2, 1, 1]}, ranks, ranks, 512)
+    stats = profile([obs])
+    assert stats["miss_rank"] == {"missing": 1, "1": 1, "2": 1}
+    assert stats["miss_rank_at_first_edge"] == {"1": 1, "2": 1}
+    assert stats["hypothetical_decisions_per_pass"]["perfect_15"] == 5
+
+
+def test_queued_replay_stops_at_copy_boundaries_and_respects_scratch_capacity():
+    from benchmarks.forktree.engine import SPAN
+    from benchmarks.nvfp4.host import BURST, burst
+
+    copies = [False] * 100
+    assert burst(copies, 2, 24) == 2 + BURST
+    copies[5] = copies[9] = True
+    assert burst(copies, 2, 24) == 5
+    assert burst(copies, 5, 24) == 9
+    assert burst(copies, 5, SPAN - 32) == 6
+    with pytest.raises(ValueError):
+        burst(copies, 5, SPAN - 31)
