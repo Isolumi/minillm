@@ -40,10 +40,21 @@ def validate_qwen3(config):
         raise ValueError("Expected Qwen3-8B. For other models set MINILLM_BACKEND=transformers.")
 
 
+def select_rmsnorm(device, override=None):
+    if override is not None:
+        return override
+    if "MINILLM_RMSNORM" in os.environ:
+        return os.environ["MINILLM_RMSNORM"]
+    # Only use the tuned kernel by default on the measured architecture.
+    if device.type == "cuda" and torch.cuda.get_device_capability(device) == (12, 0):
+        return "triton"
+    return "eager"
+
+
 class Qwen3:
     def __init__(self, weights, capacity, *, rmsnorm=None):
         self.embedding = weights["model.embed_tokens.weight"]
-        self.rmsnorm = rmsnorm or os.environ.get("MINILLM_RMSNORM", "eager")
+        self.rmsnorm = select_rmsnorm(self.embedding.device, rmsnorm)
         self.normalize = get_norm(self.rmsnorm)
         self.final_norm = weights["model.norm.weight"]
         self.head = weights["lm_head.weight"]

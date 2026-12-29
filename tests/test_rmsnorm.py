@@ -4,14 +4,29 @@ import torch
 from guide.rmsnorm import SHAPES
 from minillm.attention import project
 from minillm.layers import get_norm, norm
+from minillm.model import select_rmsnorm
 
 cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 
 
+def test_automatic_backend_and_overrides(monkeypatch):
+    monkeypatch.delenv("MINILLM_RMSNORM", raising=False)
+    device = torch.device("cuda")
+    assert select_rmsnorm(torch.device("cpu")) == "eager"
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: (9, 0))
+    assert select_rmsnorm(device) == "eager"
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: (12, 0))
+    assert select_rmsnorm(device) == "triton"
+    monkeypatch.setenv("MINILLM_RMSNORM", "eager")
+    assert select_rmsnorm(device) == "eager"
+    assert select_rmsnorm(device, "triton") == "triton"
+
+
 def test_eager_rounds_before_scaling():
-    x = torch.tensor([[0., 1., -3., 512.]], dtype=torch.float16)
+    x = torch.tensor([[1., 2., 3., 4.]], dtype=torch.float16)
     w = torch.tensor([1., 1.3, 1.5, -0.7], dtype=x.dtype)
     y = x.float() * torch.rsqrt(x.float().square().mean(-1, keepdim=True) + 1e-6)
+    assert not torch.equal(y.half() * w, (y * w).half())
     assert torch.equal(get_norm("eager")(x, w), y.half() * w)
     with pytest.raises(ValueError, match="Unknown RMSNorm"):
         get_norm("typo")
