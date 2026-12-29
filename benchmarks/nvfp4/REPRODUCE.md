@@ -52,6 +52,20 @@ done
 
 The report compares the control's replies **and accepted paths** with their [archived signatures](control.json). The causal check replays every decision in contiguous order without proposals, including stop tokens. The profiler checks a separate replay against the timed output before attributing CUDA kernels to phases. Profiler timings exclude CPU work and the gaps between kernels. The `phases` command uses CUDA events in a second replay of all passes, so the sampled profile can be checked against the entire workload.
 
+## Time the follow-up changes
+
+`stream4` preserves the decisions and accepted paths of `both4`. The other three change either the output shortlist or the floating-point reduction order. Measure their task scores independently. These runs share read-only weights and alternate requests on one stream.
+
+```bash
+layers=(stream4 rank4 tiled4 bucket4)
+"${run[@]}" --suite full --policies "${layers[@]}" --out "$work/layers-full.json"
+"${run[@]}" --suite reserve --offset 1 --policies "${layers[@]}" --out "$work/layers-reserve.json"
+"$py" -m benchmarks.nvfp4.profile "${paths[@]}" --policies rank4 bucket4 \
+    --out "$work/layer-prof.json" "$work/layers-full.json"
+"${run[@]}" --suite mix --offset 1 --policies bucket4 tiled4 rank4 stream4 \
+    --out "$work/layers-repeat.json"
+```
+
 ## Compare against vLLM
 
 The rival uses a separate Python 3.12 environment. The measured installation had vLLM 0.36.0, PyTorch 2.14.0, Triton 3.8.0, Transformers 5.27.1 and FlashInfer 0.7.6.post1. Copy only the requested NVIDIA files, since staging creates symlinks to the source weights. Keep that directory available throughout testing.

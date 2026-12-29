@@ -15,7 +15,7 @@ DSREV = "8429d5d3d08f094eaff98bc6f542c96df82bf0a9"
 STOP = REQUEST["stop_ids"]
 
 
-def load(path, draft_length, precision):
+def load(path, draft_length, precision, *, topk=512, counters=False):
     os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"
     from vllm import LLM, SamplingParams
 
@@ -28,7 +28,7 @@ def load(path, draft_length, precision):
         "enable_prefix_caching": False,
         "gpu_memory_utilization": 0.85,
         "generation_config": "vllm",
-        "disable_log_stats": True,
+        "disable_log_stats": not counters,
         "seed": 0,
         "skip_tokenizer_init": True,
         "performance_mode": "interactivity",
@@ -36,7 +36,7 @@ def load(path, draft_length, precision):
             "method": "dspark",
             "model": str(path / ("flat_dspark" if precision == "fp8" else "spark4body")),
             "num_speculative_tokens": draft_length,
-            "dspark_draft_topk": 512,
+            "dspark_draft_topk": topk,
             "quantization": "fp8" if precision == "fp8" else "modelopt_fp4",
         },
     }
@@ -65,7 +65,7 @@ def load(path, draft_length, precision):
         draft_revision=DSREV,
         input_tokenizer_revision=REQUEST["revision"],
     )
-    return generate, info
+    return generate, info, model
 
 
 def measure(rows, limit, generate):
@@ -95,8 +95,8 @@ def run(args):
     inputs = json.loads((args.path / "data.json").read_bytes())
     warm = [REQUEST["ids"], *json.loads((HERE / "warmup.json").read_bytes())]
     args.out.mkdir(parents=True, exist_ok=True)
-    name = f"v_ds_{args.length}_512_{args.precision}"
-    generate, settings = load(args.path.resolve(), args.length, args.precision)
+    name = f"v_ds_{args.length}_{args.topk}_{args.precision}"
+    generate, settings, _ = load(args.path.resolve(), args.length, args.precision, topk=args.topk)
     for group in args.groups:
         path = args.out / f"{name}.{group}.results.json"
         if path.exists():
@@ -145,7 +145,8 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--path", type=Path, required=True)
     cli.add_argument("--out", type=Path, required=True)
-    cli.add_argument("--length", type=int, choices=(7, 9, 11, 13, 15), default=15)
+    cli.add_argument("--length", type=int, choices=range(1, 16), default=15)
+    cli.add_argument("--topk", type=int, choices=(128, 256, 512, 1024), default=512)
     cli.add_argument("--precision", choices=("fp8", "nv4_body"), default="fp8")
     cli.add_argument("--groups", nargs="+", default=["instructions", "math"])
     run(cli.parse_args())

@@ -25,6 +25,10 @@ FRESH = ("fresh_instructions", "fresh_math", "extra_math")
 TASKS = {
     "primary_strict": ("instructions",),
     "primary_math": ("math",),
+    "reserve_strict": ("reserve_instructions",),
+    "reserve_math": ("reserve_math",),
+    "initial_strict": ("instructions", "format", "reserve_instructions"),
+    "initial_math": ("math", "math64", "reserve_math"),
     "fresh_strict": ("fresh_instructions",),
     "fresh_math": ("fresh_math", "extra_math"),
     "all_strict": ("instructions", "format", "reserve_instructions", "fresh_instructions"),
@@ -103,6 +107,8 @@ def report(args):
                     subgroup_goal = 2 * paired.timing(baseline[g])["tokens_s"]
                     if budget := paired.decode_budget(batch[g], subgroup_goal):
                         entry["groups"][g]["decode"] = budget
+                    if name != args.against:
+                        entry["groups"][g]["relative"] = paired.relative([batch[g]], [baseline[g]])
             if name != args.against:
                 entry["relative"] = paired.relative(
                     [batch[g] for g in groups], [baseline[g] for g in groups]
@@ -117,7 +123,10 @@ def report(args):
                 )
         for label, keys in {
             "primary": TIMED["primary"],
+            "reserve": TIMED["reserve"],
+            "short": TIMED["short"],
             "initial": SEEN,
+            "fresh_timed": TIMED["fresh"],
             "fresh": FRESH,
             "all": SEEN + FRESH,
         }.items():

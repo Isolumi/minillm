@@ -109,7 +109,17 @@ def collect(name, files, inputs):
             external(data, name)
             settings = data["configuration"]
             batches = {data["group"]: data}
-            records = {data["group"]: data["rows"]}
+            rows = data["rows"]
+            # The earlier torch.compile control always runs a DFlash chain.
+            # It logged pass lengths before prompt copies were introduced.
+            if (
+                name == "p_fp8_draft8"
+                and settings.get("draft") == "dflash"
+                and settings.get("compiled") == "target and draft layers"
+            ):
+                for row in rows:
+                    row.setdefault("lookup_rounds", [False] * len(row["block_lengths"]))
+            records = {data["group"]: rows}
         if config is not None and config != settings:
             raise ValueError(f"Changed configuration for {name}")
         config = settings

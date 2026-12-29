@@ -1,9 +1,10 @@
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from benchmarks.forktree.data import digest
-from benchmarks.nvfp4.comparison import paired, protocol, rival, stage
+from benchmarks.nvfp4.comparison import paired, protocol, rival, rival_counts, stage
 
 
 def result(ids, elapsed=1, stop=151645):
@@ -53,14 +54,33 @@ def test_pass_budget_uses_visible_tokens_and_averages_ttft():
     budget = paired.decode_budget(rows, 500)
     assert budget["decisions_per_pass"] == 1.5
     assert budget["accepted_per_pass"] == 0.5
+    assert budget["draft_pass_lengths"] == {1: 1}
+    assert budget["accepted_per_draft_pass"] == 0
+    assert budget["ttft_fraction"] == 3 / 11
+    assert budget["tokens_s_without_ttft"] == 375
     assert budget["mean_ttft_ms"] == 3
     assert budget["pass_ms"] == 4
     assert budget["goal_pass_ms_at_current_acceptance"] == 1.5
+    assert budget["goal_mean_ttft_ms_at_current_decode"] is None
+    assert paired.decode_budget(rows, 300)["goal_mean_ttft_ms_at_current_decode"] == 2.0
     assert budget["goal_decisions_per_pass_at_current_time"] == 4
     assert paired.decode_budget(rows, 1000)["goal_pass_ms_at_current_acceptance"] is None
     assert paired.decode_budget([result([1])], 500) is None
     with pytest.raises(ValueError, match="path changed"):
         protocol.average([[row], [dict(row, block_lengths=[1, 2])]])
+
+
+def test_rival_counters_sum_scalar_labels_and_ignore_position_vectors():
+    model = SimpleNamespace(
+        get_metrics=lambda: [
+            SimpleNamespace(name="vllm:spec_decode_num_drafts", value=8),
+            SimpleNamespace(name="vllm:spec_decode_num_drafts", value=9),
+            SimpleNamespace(name="vllm:spec_decode_num_accepted_tokens", value=23),
+            SimpleNamespace(name="vllm:spec_decode_num_accepted_tokens_per_pos", values=[16, 7]),
+            SimpleNamespace(name="vllm:some_other_counter", value=112),
+        ]
+    )
+    assert rival_counts.counters(model) == {"drafts": 17, "accepted_tokens": 23}
 
 
 def test_raw_ids_and_stops_match_between_protocols(tmp_path):

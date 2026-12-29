@@ -40,9 +40,17 @@ def decode_budget(rows, goal_tokens_s):
     visible = sum(len(row["output_ids"]) for row in rows)
     ttft = sum(row["ttft_ms"] for row in rows)
     decode = sum(row["total_ms"] for row in rows) - ttft
+    if decode <= 0 or goal_tokens_s <= 0:
+        raise ValueError("Expected a positive decode duration and throughput goal")
     # The first decision is in TTFT. A sampled stop costs a decision but
     # contributes no visible token to the throughput numerator.
     budget = 1000 * visible / goal_tokens_s - ttft
+    proposed = Counter(
+        n
+        for row in rows
+        for n, copied in zip(row["block_lengths"], row["lookup_rounds"], strict=True)
+        if not copied
+    )
     return {
         "passes": passes,
         "copy_passes": sum(sum(row["lookup_rounds"]) for row in rows),
@@ -51,13 +59,27 @@ def decode_budget(rows, goal_tokens_s):
         "accepted_per_pass": (decisions - passes) / passes,
         "pass_ms": decode / passes,
         "mean_ttft_ms": ttft / len(rows),
+        "ttft_fraction": ttft / (ttft + decode),
+        "visible_tokens_per_request": visible / len(rows),
+        "draft_pass_lengths": dict(sorted(proposed.items())),
+        "accepted_per_draft_pass": (
+            sum((n - 1) * count for n, count in proposed.items()) / proposed.total()
+            if proposed
+            else None
+        ),
         "ttft_seconds": ttft / 1000,
         "decode_seconds": decode / 1000,
         "goal_tokens_s": goal_tokens_s,
         "goal_pass_ms_at_current_acceptance": budget / passes if budget > 0 else None,
+        "goal_mean_ttft_ms_at_current_decode": (
+            (1000 * visible / goal_tokens_s - decode) / len(rows)
+            if 1000 * visible / goal_tokens_s > decode
+            else None
+        ),
         "goal_decisions_per_pass_at_current_time": (
             decisions / passes * decode / budget if budget > 0 else None
         ),
+        "tokens_s_without_ttft": 1000 * visible / decode,
     }
 
 
