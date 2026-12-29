@@ -20,8 +20,10 @@ def test_offline_scoring_never_exports_answers():
 def test_time_ratios_and_throughput_differ_with_output_lengths():
     # Three visible tokens in two ms vs two tokens in four ms. Stops are hidden.
     a, b = [result([1]), result([2, 3])], [result([1], 2), result([3], 2)]
-    metrics = paired.relative([a[:1], a[1:]], [b[:1], b[1:]])
+    metrics = paired.relative([a[:1], a[1:]], [b[:1], b[1:]], marks=[(1, 1), (0, 1)])
     assert metrics["speedup"] == 3
+    assert metrics["both_correct"]["requests"] == 1
+    assert metrics["both_correct"]["speedup"] == 2
     assert metrics["wall_time_ratio"] == 2
     assert metrics["speedup_95"] == [3, 3]
     assert paired.exact(a, b)["identical_replies_and_stops"] == 1

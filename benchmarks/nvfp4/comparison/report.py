@@ -88,6 +88,17 @@ def report(args):
         outputs[name], files[name] = collect(name, sources, prompts)
     ref, baseline = outputs["reference"], outputs[args.against]
     scores = score(args, outputs, prompts)
+
+    def relative(name, groups):
+        marks = None
+        if all(g in scores[name] and g in scores[args.against] for g in groups):
+            marks = zip(
+                flatten(scores[name], groups), flatten(scores[args.against], groups), strict=True
+            )
+        return paired.relative(
+            [outputs[name][g] for g in groups], [baseline[g] for g in groups], marks=marks
+        )
+
     result = {"against": args.against, "sources": files, "timing": {}, "quality": {}}
     for label, groups in TIMED.items():
         if not all(g in baseline for g in groups):
@@ -108,11 +119,9 @@ def report(args):
                     if budget := paired.decode_budget(batch[g], subgroup_goal):
                         entry["groups"][g]["decode"] = budget
                     if name != args.against:
-                        entry["groups"][g]["relative"] = paired.relative([batch[g]], [baseline[g]])
+                        entry["groups"][g]["relative"] = relative(name, (g,))
             if name != args.against:
-                entry["relative"] = paired.relative(
-                    [batch[g] for g in groups], [baseline[g] for g in groups]
-                )
+                entry["relative"] = relative(name, groups)
             print(label, name, round(entry["tokens_s"], 2))
     for name, groups in outputs.items():
         section = result["quality"][name] = {}

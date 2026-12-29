@@ -98,7 +98,7 @@ def interval(values):
     return np.percentile(values, [2.5, 97.5]).tolist()
 
 
-def relative(a, b):
+def relative(a, b, *, marks=None):
     n = sum(len(g) for g in a)
     matches = [(x, y) for g, h in zip(a, b, strict=True) for x, y in zip(g, h, strict=True)]
 
@@ -125,6 +125,12 @@ def relative(a, b):
         pairs = [(x, y) for x, y in matches if fn(x) and fn(y)]
         if pairs:
             result[key] = ratio(pairs)
+    if marks is not None:
+        # A sensitivity check on the same prompts. This is a selected
+        # subset, so do not substitute it for the all-request estimate.
+        correct = [p for p, (x, y) in zip(matches, marks, strict=True) if x and y]
+        if correct:
+            result["both_correct"] = ratio(correct)
     draws = resample(
         [
             [
