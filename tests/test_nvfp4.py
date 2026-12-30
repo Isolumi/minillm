@@ -806,6 +806,19 @@ def test_six_bit_projections_keep_fp16_or_packed_outputs(lib, n, k):
         assert torch.equal(capture(packed)[0].view(torch.uint8), base[0].view(torch.uint8))
         with pytest.raises(ValueError, match="unstriped"):
             packed.stripe_down()
+    if n == 6144:
+        residual, gain = sample(1, 32, k), sample(k)
+        for mat in (m, packed):
+            for skip in (None, residual):
+                mat.prefetch_qkv = False
+                expected = [t.clone() for t in (*mat.norm(x[None], gain, skip), *mat.x)]
+                mat.prefetch_qkv = True
+                actual = [*mat.norm(x[None], gain, skip), *mat.x]
+                assert all(
+                    torch.equal(a.view(torch.uint8), b.view(torch.uint8))
+                    for a, b in zip(actual, expected, strict=True)
+                )
+            mat.prefetch_qkv = False
     if n == 24576:
         packed.prefetch_gate = True
         assert all(
@@ -820,6 +833,11 @@ def test_six_bit_projections_keep_fp16_or_packed_outputs(lib, n, k):
     else:
         # Guard the prefetch offsets into the 48 MiB pair of matrices.
         if k == 4096:
+            if n != 6144:
+                m.prefetch_qkv = True
+                with pytest.raises(ValueError, match="QKV prefetch"):
+                    m.norm(x[None], sample(4096), sample(1, 32, k))
+                m.prefetch_qkv = False
             m.prefetch_gate = True
             with pytest.raises(ValueError, match="Gate prefetch"):
                 m.norm(x[None], sample(4096))

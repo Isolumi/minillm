@@ -145,11 +145,37 @@ __device__ __forceinline__ void prefetch_gate(const char *data) {
     }
 }
 
-template <bool Add, class T, bool Refine = false, bool Native = false, bool Ahead = false>
+// The weight stream is much larger than L2. Give reused keys, values
+// and scratch a chance to stay in L2 when streaming a projection.
+__device__ __forceinline__ unsigned long long stream_policy() {
+    unsigned long long policy;
+    asm volatile("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;" : "=l"(policy));
+    return policy;
+}
+
+// A compact 6144 x 4096 QKV matrix has 1152 KiB of scales. Each of
+// the 32 blocks requests four 9 KiB pieces. This also fits in the
+// uncompressed scale buffer. Reads after the hint are ordinary loads.
+__device__ __forceinline__ void prefetch_qkv(const char *scales) {
+    if (threadIdx.x < 4) {
+        constexpr int bytes = 9216;
+        int tile = threadIdx.x * 32 + blockIdx.x;
+        asm volatile("cp.async.bulk.prefetch.L2.global.L2::cache_hint [%0], %1, %2;"
+                     :
+                     : "l"(scales + bytes * tile), "r"(bytes), "l"(stream_policy()));
+    }
+}
+
+enum class Prefetch { None, Gate, QKV };
+
+template <bool Add, class T, bool Refine = false, bool Native = false,
+          Prefetch Next = Prefetch::None>
 __global__ void normalize(const Block<T> *x, const Block<half> *residual, const Block<T> *weight,
                           Block<T> *sum, unsigned *bits, uint8_t *scales, float inv,
                           const char *weights = nullptr) {
-    if constexpr (Ahead)
+    if constexpr (Next == Prefetch::QKV)
+        prefetch_qkv(weights);
+    else if constexpr (Next == Prefetch::Gate)
         prefetch_gate(weights);
     int row = blockIdx.x, c = threadIdx.x, idx = row * 256 + c;
     Block<T> a = x[idx], w = weight[c];
@@ -240,13 +266,23 @@ extern "C" int rms(cudaStream_t stream, const void *x, const void *r, const void
     return cudaGetLastError();
 }
 
+extern "C" int qkv_rms(cudaStream_t stream, const Block<half> *x, const Block<half> *r,
+                       const Block<half> *w, Block<half> *sum, unsigned *bits, uint8_t *scales,
+                       float inv, const char *factors) {
+    if (!r || !factors || !(inv > 0))
+        return -1;
+    normalize<true, half, false, false, Prefetch::QKV>
+        <<<32, 256, 0, stream>>>(x, r, w, sum, bits, scales, inv, factors);
+    return cudaGetLastError();
+}
+
 extern "C" int gate_rms(cudaStream_t stream, const Block<half> *x, const Block<half> *r,
                         const Block<half> *w, Block<half> *sum, unsigned *bits, uint8_t *scales,
                         float inv, const char *weights) {
     if (!r || !weights || !(inv > 0))
         return -1;
-    normalize<true, half, true, false, true><<<32, 256, 0, stream>>>(x, r, w, sum, bits, scales,
-                                                                    inv, weights);
+    normalize<true, half, true, false, Prefetch::Gate>
+        <<<32, 256, 0, stream>>>(x, r, w, sum, bits, scales, inv, weights);
     return cudaGetLastError();
 }
 
@@ -258,7 +294,7 @@ extern "C" int draft_gate_rms(cudaStream_t stream, const Block<__nv_bfloat16> *x
                               float inv, const char *weights) {
     if (!r || !weights || !(inv > 0))
         return -1;
-    normalize<true, __nv_bfloat16, false, false, true>
+    normalize<true, __nv_bfloat16, false, false, Prefetch::Gate>
         <<<32, 256, 0, stream>>>(x, r, w, sum, bits, scales, inv, weights);
     return cudaGetLastError();
 }
@@ -290,14 +326,6 @@ __device__ __forceinline__ uint4 keep(const uint4 *p) {
                  : "l"(p));
     return v;
 }
-// The weight stream is much larger than L2. Give reused keys, values
-// and scratch a chance to stay in L2 when streaming a projection.
-__device__ __forceinline__ unsigned long long stream_policy() {
-    unsigned long long policy;
-    asm volatile("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;" : "=l"(policy));
-    return policy;
-}
-
 template <bool Stream> __device__ __forceinline__ uint4 once(const uint4 *p) {
     uint4 v;
     if constexpr (Stream) {

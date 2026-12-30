@@ -239,6 +239,17 @@ While [rotating the queries and keys](rotary.cuh), `preview4` asks L2 for the fi
 
 Compare the time for the entire pass. Measuring rotary alone charges the cost of issuing the hint and misses any benefit to the next projection.
 
+### Fetch QKV scale factors during RMSNorm
+
+`qkv4` also asks for the first 1,152 KiB of [QKV weight scales](matrix.cu) during the residual addition and RMSNorm at the start of layers 2–36. This covers all the six-bit scales for one layer, or the same number of bytes from its eight-bit fallback. The first layer has no preceding residual addition. The arithmetic, tensor layout and draft are unchanged.
+
+```bash
+"${run[@]}" --suite mix --policies preview4 qkv4 --offset 1 --out "$work/qkv.json"
+"${run[@]}" --suite mix --policies qkv4 preview4 --offset 1 --out "$work/qkv-repeat.json"
+```
+
+Check the visible tokens, stop IDs, pass lengths and prompt lookups for each request before comparing times.
+
 ### Fit multiple policies in one process
 
 When two or more policies use compact scales, the benchmark [shares the packed scales and striped weights](matrix.py) for identical source tensors. Each policy keeps its own projection flags. The cache belongs to the experiment and goes away when its engine is released. A single-policy run skips the cache. To check sampling order or memory limits, compare the per-policy output tokens and block lengths against the same prompts run separately. Measure peak allocation with `torch.cuda.max_memory_allocated()` after warming all policies.

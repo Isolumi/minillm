@@ -106,6 +106,7 @@ POLICIES["nonterminal4"] = policy(POLICIES["prefix4"], exclude_draft_stops=True)
 POLICIES["draft_mlp4"] = policy(POLICIES["nonterminal4"], compact_draft_mlp=True)
 POLICIES["bridge4"] = policy(POLICIES["draft_mlp4"], fit_bridge=True)
 POLICIES["preview4"] = policy(POLICIES["bridge4"], prefetch_output=True)
+POLICIES["qkv4"] = policy(POLICIES["preview4"], prefetch_qkv=True)
 
 
 def uses_spine(name):
@@ -196,6 +197,8 @@ def configure(p, name, *, draft=True):
         for block in p.target_blocks:
             if cfg.get("share_ancestors"):
                 block.out.share_ancestors = True
+            if cfg.get("prefetch_qkv"):
+                block.qkv.prefetch_qkv = True
             if cfg.get("prefetch_output"):
                 block.qkv.output_bits = block.out.w[0]
             if cfg.get("prefix_tiles"):

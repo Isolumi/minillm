@@ -16,6 +16,7 @@ COMPACT = (
     "draft_mlp4",
     "bridge4",
     "preview4",
+    "qkv4",
 )
 PROJECTIONS = ("qkv", "out", "gate_up", "down")
 

@@ -155,6 +155,7 @@ class Matrix:
     prefetch_gate = False
     striped = False
     output_bits = None
+    prefetch_qkv = False
 
     def streamed(self, *, parallel=False):
         """Change cache priority at capture time. The packed data and math stay identical."""
@@ -225,20 +226,30 @@ class Matrix:
             if x.dtype == BF and self.adaptive:
                 raise ValueError("The BF16 draft uses unrefined activation scales")
         out = x if residual is None else torch.empty_like(x)
-        if self.prefetch_gate:
-            if (
-                (self.rows, self.n) != (32, 24576)
-                or residual is None
-                or self.adaptive != (x.dtype == FP)
-            ):
-                raise ValueError("Gate prefetch requires a 32-row target or draft MLP")
-            op = self.lib.gate_rms if self.adaptive else self.lib.draft_gate_rms
+        qkv = self.prefetch_qkv and residual is not None
+        if self.prefetch_gate or qkv:
+            if qkv:
+                if (self.rows, self.n) != (32, 6144) or self.adaptive or x.dtype != FP:
+                    raise ValueError("QKV prefetch requires a 32-row target attention projection")
+                shape = (12288, 24, 4) if self.scale_bits == 6 else (384, 64, 64)
+                _require(self.w[1], shape, (torch.uint8,))
+                op = self.lib.qkv_rms
+                data = self.w[1]
+            else:
+                if (
+                    (self.rows, self.n) != (32, 24576)
+                    or residual is None
+                    or self.adaptive != (x.dtype == FP)
+                ):
+                    raise ValueError("Gate prefetch requires a 32-row target or draft MLP")
+                op = self.lib.gate_rms if self.adaptive else self.lib.draft_gate_rms
+                data = self.w[0]
             op.argtypes = [C.c_void_p] * 7 + [C.c_float, C.c_void_p]
             check(
                 op(
                     *pointers(x, residual, weight, out, *self.x),
                     1 / self.activation_scale,
-                    self.w[0].data_ptr(),
+                    data.data_ptr(),
                 )
             )
             return out
