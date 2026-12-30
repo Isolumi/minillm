@@ -459,6 +459,20 @@ MINILLM_NVFP4_WORK="$work" "$py" -m pytest -q tests/test_nvfp4_draft_tiles.py
     --out "$work/tiles-causal.json" "$work/tiles.json" "$work/tiles-reserve.json"
 ```
 
+### Build the draft cache while Qwen scores the tree
+
+The next draft needs five intermediate Qwen states. Once those states exist, computing the ten new KV planes is independent of the LM head. In `concurrent4`, the [verification graph](engine.py) forks before the final normalization. One stream picks the next token for each row. The other [packs the five states directly](staged.cuh), normalizes their projection and writes the draft cache. Commit waits for both streams before copying rows on the accepted path.
+
+Compare against `draft_tiles4`. Require identical token IDs, stops, pass lengths and copy decisions. The [phase timer](phases.py) measures the wait that remains after scoring. The [kernel trace](profile.py) assigns overlapping time to the earlier kernel and records the overlap separately. Neither measure is the sum of the component times in isolation.
+
+```bash
+"${run[@]}" --suite mix --policies draft_tiles4 concurrent4 --out "$work/concurrent.json"
+"${run[@]}" --suite reserve --offset 1 --policies draft_tiles4 concurrent4 \
+    --out "$work/concurrent-reserve.json"
+"$py" -m benchmarks.nvfp4.causal "${paths[@]}" --policy concurrent4 \
+    "$work/concurrent.json" "$work/concurrent-reserve.json" --out "$work/concurrent-check.json"
+```
+
 ### How much do verifier precision and the shortlist each buy?
 
 The [verifier comparison](diagnostics/verifier.py) keeps the fitted `sender4` drafter, 32 slots and tree planner. Interleave two choices of decode weights (NVFP4 or FP8) with two ways to choose a token (rescore 256 candidates or multiply by the full FP16 head). Every run in the first command uses the same FP8 prefill and shortlisted first token. The program checks that each request starts with the same token across all four runs.

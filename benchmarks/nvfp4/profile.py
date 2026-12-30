@@ -129,8 +129,31 @@ def kernel_timeline(intervals):
     return kernels, overlap_us
 
 
+def group_context(kernels):
+    """Restore logical phase order after charging overlap in GPU start order."""
+    names = [k.partition("(")[0].removeprefix("void ") for k, _ in kernels]
+    if "draft::gather" not in names:
+        return kernels
+    # Only the cache fork indexes rotary tables here. It has two table
+    # reads, two packs, two projections, a norm and a final KV write.
+    begin = max(i for i, name in enumerate(names) if name.startswith("verifier::attend"))
+    end = names.index("accept", begin)
+    score, context = [], []
+    for step, name in zip(kernels[begin:end], names[begin:end], strict=True):
+        feature = (
+            name.startswith(("draft::", "at::native::vectorized_gather_kernel"))
+            or name in ("_norm", "_write_pair")
+            or "indexSelect" in name
+        )
+        (context if feature else score).append(step)
+    if len(context) != 8 or context[-1][0] != "_write_pair":
+        raise ValueError("Unexpected draft context kernels")
+    return [*kernels[:begin], *score, *context, *kernels[end:]]
+
+
 def classify(kernels):
     """Attribute GPU execution only. Check the layout before using offsets."""
+    kernels = group_context(kernels)
     names = [k.split("(")[0] for k, _ in kernels]
     t = [us / 1000 for _, us in kernels]
     plan = next(

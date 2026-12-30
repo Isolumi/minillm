@@ -148,6 +148,31 @@ extern "C" int matched_attention(cudaStream_t stream, const half *q, const half 
 // DSpine's 32 rows form one causal chain. Two queries can always
 // share their keys and values. Each query masks its own future.
 namespace draft {
+// These five states were produced on separate layers. Interleave their
+// packed tiles directly, avoiding an intermediate 32 by 20480 FP16 copy.
+using State = Block<half>;
+__global__ void gather(const State *a, const State *b, const State *c, const State *d,
+                       const State *e, unsigned *bits, uint8_t *scales, float inv) {
+    int part = blockIdx.x % 5, row = blockIdx.x / 5;
+    int tile = threadIdx.x;
+    cudaTriggerProgrammaticLaunchCompletion();
+    const auto *src = part == 0 ? a : part == 1 ? b : part == 2 ? c : part == 3 ? d : e;
+    encode<false>(src[256 * row + tile], bits, scales, row, 256 * part + tile, 20480, inv);
+}
+
+__global__ void pack_state(const Block<__nv_bfloat16> *input, unsigned *bits, uint8_t *scales,
+                           float inv) {
+    int tile = blockIdx.x * blockDim.x + threadIdx.x;
+    cudaTriggerProgrammaticLaunchCompletion();
+    encode<false>(input[tile], bits, scales, tile / 256, tile % 256, 4096, inv);
+}
+
+template <int N, int K, int Warps>
+__global__ void features(const uint4 *x, const unsigned *sx, const uint4 *w, const unsigned *sw,
+                         half *y, float alpha) {
+    distributed_impl<16, K, 4, 32, true, Warps>(x, sx, w, sw, y, N, alpha);
+}
+
 constexpr int AttentionWarps = 8;
 __global__ void attend(const __nv_bfloat16 *q, const __nv_bfloat16 *k, const __nv_bfloat16 *v,
                        const int64_t *pos, unsigned *bits, uint8_t *scales, float inv,
@@ -156,6 +181,27 @@ __global__ void attend(const __nv_bfloat16 *q, const __nv_bfloat16 *k, const __n
         q, k, v, pos, nullptr, nullptr, bits, scales, inv, out);
 }
 } // namespace draft
+
+extern "C" int draft_features(cudaStream_t s, const draft::State *a, const draft::State *b,
+                              const draft::State *c, const draft::State *d, const draft::State *e,
+                              unsigned *x, unsigned *sx, const uint4 *w, const unsigned *sw, half *y,
+                              float inv, float alpha) {
+    draft::gather<<<160, 256, 0, s>>>(a, b, c, d, e, x, reinterpret_cast<uint8_t *>(sx), inv);
+    if (auto err = cudaGetLastError())
+        return err;
+    return staged::launch(s, 256, 256, draft::features<4096, 20480, 8>,
+                          reinterpret_cast<const uint4 *>(x), sx, w, sw, y, alpha);
+}
+
+extern "C" int draft_cache(cudaStream_t s, const Block<__nv_bfloat16> *state, unsigned *x,
+                           unsigned *sx, const uint4 *w, const unsigned *sw, half *y, float inv,
+                           float alpha) {
+    draft::pack_state<<<64, 128, 0, s>>>(state, x, reinterpret_cast<uint8_t *>(sx), inv);
+    if (auto err = cudaGetLastError())
+        return err;
+    return staged::launch(s, 640, 128, draft::features<10240, 4096, 4>,
+                          reinterpret_cast<const uint4 *>(x), sx, w, sw, y, alpha);
+}
 
 extern "C" int draft_rotary(cudaStream_t stream, const void *input, const verifier::DraftFour *qs,
                             const verifier::DraftFour *ks, const verifier::DraftFour *cosine,

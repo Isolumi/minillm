@@ -70,16 +70,18 @@ def qkv(x, sa, rot, pos, cache, *, row_scale=None):
 def _norm(X, W, Y):
     r = tl.program_id(0)
     i = tl.arange(0, 4096)
-    x = tl.load(X + r * 4096 + i)
+    # Fused draft products can supply FP16. Preserve the BF16 rounding
+    # point before accumulating the sum of squares.
+    x = tl.load(X + r * 4096 + i).to(Y.dtype.element_ty)
     xf = x.to(tl.float32)
     inv = tl.rsqrt(tl.sum(xf * xf, axis=0) * (1 / 4096) + 1.0e-6)
     w = tl.load(W + i)
     tl.store(Y + r * 4096 + i, (xf * inv).to(x.dtype) * w)
 
 
-def draft_norm(x, w):
+def draft_norm(x, w, *, round_bf16=False):
     assert x.shape[-1] == 4096
-    y = torch.empty_like(x)
+    y = torch.empty_like(x, dtype=torch.bfloat16 if round_bf16 else x.dtype)
     _norm[(x.numel() // 4096,)](x, w, y, num_warps=8)
     return y
 
@@ -94,7 +96,7 @@ def _write_pair(X, Scale, Cos, Sin, Pos, Y, SPAN: tl.constexpr):
     a = row * 10240 + layer * 2048 + h * 128
     pos = tl.load(Pos + row)
     b = layer * 2 * SPAN * 1024 + pos * 1024 + h * 128
-    z = tl.load(X + a + c).to(tl.float32)
+    z = tl.load(X + a + c).to(tl.bfloat16).to(tl.float32)
     ac, bd = tl.split(tl.reshape(z * z, (32, 2, 2)))
     p, r = tl.split(ac)
     q, s = tl.split(bd)
@@ -102,7 +104,7 @@ def _write_pair(X, Scale, Cos, Sin, Pos, Y, SPAN: tl.constexpr):
     pair = c ^ 64
     w = tl.load(Scale + layer * 128 + c)
     w2 = tl.load(Scale + layer * 128 + pair)
-    x2 = tl.load(X + a + pair)
+    x2 = tl.load(X + a + pair).to(tl.bfloat16)
     v1 = (z * inv).to(tl.bfloat16) * w
     v2 = (x2.to(tl.float32) * inv).to(tl.bfloat16) * w2
     out = v1 * tl.load(Cos + row * 128 + c) + tl.where(c < 64, -v2, v2) * tl.load(
@@ -116,7 +118,7 @@ def write_pair(x, w, rot, pos, y):
     n = x.shape[1]
     assert x.shape == (1, n, 10240) and x.is_contiguous() and y.is_contiguous()
     assert y.shape == (10, y.shape[1], 1024) and w.shape == (5, 128)
-    assert w.dtype == x.dtype == y.dtype == torch.bfloat16
+    assert w.dtype == y.dtype == torch.bfloat16 and x.dtype in (torch.float16, torch.bfloat16)
     _write_pair[(40 * n,)](
         x, w, rot[0], rot[1], pos, y, y.shape[1], enable_fp_fusion=False, num_warps=1
     )

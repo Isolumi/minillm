@@ -78,6 +78,12 @@ def _bind_draft_tiles(lib):
     lib.draft_attention.argtypes = [C.c_void_p] * 7 + [C.c_float, C.c_void_p]
 
 
+@cache
+def _bind_features(lib):
+    lib.draft_features.argtypes = [C.c_void_p] * 11 + [C.c_float] * 2
+    lib.draft_cache.argtypes = [C.c_void_p] * 7 + [C.c_float] * 2
+
+
 def _storage(rows, k):
     # Tile-major, including the padding for the last draft tile.
     tiles = ((rows + 15) // 16, k // 64)
@@ -279,6 +285,29 @@ class Matrix:
             self._multiply = partial(self.lib.staged_project, int(self.scale_bits == 6))
         self.staged = True
         self.staged_draft = draft
+
+    def draft_context(self, *inputs):
+        """Pack the five taps or their normalized projection for DSpine."""
+        if self.rows != 32 or self.scale_bits != 8:
+            raise ValueError("Expected 32 draft feature rows and uncompressed scales")
+        _bind_features(self.lib)
+        if (self.n, self.k, len(inputs)) == (4096, 20480, 5):
+            op, dtype = self.lib.draft_features, FP
+        elif (self.n, self.k, len(inputs)) == (10240, 4096, 1):
+            op, dtype = self.lib.draft_cache, BF
+        else:
+            raise ValueError("Expected five target states or one normalized draft state")
+        for x in inputs:
+            _require(x, (1, 32, 4096), (dtype,))
+        out = torch.empty((1, 32, self.n), device=inputs[0].device, dtype=FP)
+        check(
+            op(
+                *pointers(*inputs, *self.x, *self.w, out),
+                1 / self.activation_scale,
+                self.weight_scale * self.activation_scale,
+            )
+        )
+        return out
 
     def _project(self):
         out = torch.empty((1, self.padded, self.n), device="cuda", dtype=FP)

@@ -121,6 +121,7 @@ POLICIES["staged_draft4"] = policy(POLICIES["staged4"], overlap_draft=True)
 POLICIES["sender4"] = policy(POLICIES["staged_draft4"], fused_messages=True)
 POLICIES["paired4"] = policy(POLICIES["sender4"], match_rows=True)
 POLICIES["draft_tiles4"] = policy(POLICIES["paired4"], pack_draft_attention=True)
+POLICIES["concurrent4"] = policy(POLICIES["draft_tiles4"], overlap_context=True)
 
 
 def uses_spine(name):
@@ -256,6 +257,7 @@ def configure(p, name, *, draft=True, graph_factory=PromptGraphs):
     p.use_buckets = "output_buckets" in cfg
     p.basis = p.bases.get(cfg.get("output_rank"))
     p.draft4 = draft and MODES[name][1]
+    p.context_stream = torch.cuda.Stream() if p.draft4 and cfg.get("overlap_context") else None
     if p.draft4 and cfg.get("learn_masks"):
         p.spine = copy.copy(p.masked)
         p.spine.pooled = cfg["buckets"] == spine.POOLS

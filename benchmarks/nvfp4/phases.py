@@ -38,11 +38,21 @@ class Timed(Engine):
         self.events["end"].record()
 
     def _features(self, hidden, pos, rot, *, prefill=False):
-        if not prefill:
+        measure = not prefill and self.context_stream is None
+        if measure:
             self.events["draft_features"].record()
         super()._features(hidden, pos, rot, prefill=prefill)
-        if not prefill:
+        if measure:
             self.events["commit"].record()
+
+    def _finish_context(self, hidden, positions):
+        # In a forked graph the scoring stream already paid for overlap.
+        # Charge only the wait after the winner is known to draft_features.
+        if self.context_stream is None:
+            return super()._finish_context(hidden, positions)
+        self.events["draft_features"].record()
+        super()._finish_context(hidden, positions)
+        self.events["commit"].record()
 
     def durations(self, copied):
         # The host can substitute a prompt copy without launching the draft graph.

@@ -66,6 +66,7 @@ class Engine(Prototype):
     basis = None
     tiled = False
     match_rows = False
+    context_stream = None
     fused = False
     fuse_draft = False
     exclude_draft_stops = False
@@ -139,9 +140,14 @@ class Engine(Prototype):
     def _features(self, hidden, pos, rot, *, prefill=False):
         if prefill or not self.draft4:
             return super()._features(hidden, pos, rot, prefill=prefill)
-        z = self.feature4.project(torch.cat(hidden, -1)[0])
-        h = K.draft_norm(z.to(BF), self.hidden_norm)
-        ctx = self.context4.project(h[0]).to(BF)
+        if self.context_stream is None:
+            z = self.feature4.project(torch.cat(hidden, -1)[0])
+            h = K.draft_norm(z.to(BF), self.hidden_norm)
+            ctx = self.context4.project(h[0]).to(BF)
+        else:
+            z = self.feature4.draft_context(*hidden)
+            h = K.draft_norm(z, self.hidden_norm, round_bf16=True)
+            ctx = self.context4.draft_context(h)
         K.write_pair(ctx, self.knorm, rot, pos, self.cache[-2 * len(self.dlayers) :].view(BF))
 
     def _draft(self):
@@ -222,13 +228,32 @@ class Engine(Prototype):
                 residual = None
         if residual is not None:
             x = x + residual
-        last = self.normalize(x, self.norm)[0]
-        self.choices = self._verify_scores(last)
-        self._features(hidden, self.pos, [a.index_select(1, positions) for a in self.rot[BF]])
+        self._score_and_cache(x, hidden, positions)
         if self.device_search:
             self.search.commit(
                 self.tree, self.choices, self.pos, self.lengths, self.buf, self.cache, self.eos
             )
+
+    def _score_and_cache(self, x, hidden, positions):
+        # DSpine needs five earlier Qwen states, independently of the
+        # final normalization and LM head. Join before commit selects KV
+        # rows. Keep hidden and positions alive until both streams meet.
+        if self.context_stream is not None:
+            self.context_stream.wait_stream(torch.cuda.current_stream())
+            with torch.cuda.stream(self.context_stream):
+                self._prepare_context(hidden, positions)
+        last = self.normalize(x, self.norm)[0]
+        self.choices = self._verify_scores(last)
+        self._finish_context(hidden, positions)
+
+    def _prepare_context(self, hidden, positions):
+        self._features(hidden, self.pos, [a.index_select(1, positions) for a in self.rot[BF]])
+
+    def _finish_context(self, hidden, positions):
+        if self.context_stream is None:
+            self._prepare_context(hidden, positions)
+        else:
+            torch.cuda.current_stream().wait_stream(self.context_stream)
 
     def _verify_scores(self, last):
         if not self.target4:

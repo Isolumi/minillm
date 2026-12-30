@@ -495,14 +495,13 @@ __global__ void product(const uint4 *__restrict__ x, const unsigned *__restrict_
         }
     }
 }
-// These three target shapes use eight warps per tile. Let the warps
-// share the epilogue instead of serializing all the additions in warp 0.
-// Each result is still reduced from warp 0 to 7, in that order.
-template <int N, int K, int Unroll, int M, bool Staged = false, class Scales>
+// Share the epilogue while preserving the original reduction order.
+// Target products use eight warps. The draft KV projection uses four.
+template <int N, int K, int Unroll, int M, bool Staged = false, int Warps = 8, class Scales>
 __device__ __forceinline__ void
 distributed_impl(const uint4 *x, const unsigned *sx, const uint4 *__restrict__ w, Scales sw,
                  half *y, int n, float alpha) {
-    constexpr int Warps = 8, B = N / 16;
+    constexpr int B = N / 16;
     int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
     constexpr int A = M / 16, fragments = 2 * A * B;
     static_assert(M % 16 == 0 && fragments <= 2 * Warps);
