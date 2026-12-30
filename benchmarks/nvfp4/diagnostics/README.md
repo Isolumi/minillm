@@ -115,6 +115,17 @@ probe diagnostics.prompt prompts
 
 [Prompt profiling](prompt.py) uses one cold logical prompt at each length. It measures seven synchronized requests through the first token and profiles three more calls separately. The GPU times include split reductions in the corresponding projections. The final interval includes the first token and the initial draft cache.
 
+### Time a local HTTP request
+
+```bash
+probe diagnostics.loopback private --trial "$work/change-draft.json"
+probe diagnostics.loopback chat --prompt 'Which NBA team is based in Toronto?' --limit 32
+```
+
+[Loopback](loopback.py) uses the existing Responses API with a temporary DSpine runner in an isolated process. One client sends JSON over a private Unix socket and keeps the connection open. Each request has storage disabled. The timer covers client JSON encoding through parsing the reply. The nested generation timer includes the GPU work. Subtracting it leaves HTTP, scheduling, formatting, tokenization and response handling. This excludes network distance, concurrent requests and process startup.
+
+The trial form reconstructs all 320 prompts, checks their token IDs, and requires the original tokens, stops, accepted paths and prompt copies. The single-question form prints the reply. Neither changes the normal MiniLLM server.
+
 ## Run whole requests at longer contexts
 
 [The length sweep](../comparison/span.py) uses synthetic order numbers and six-digit pickup codes. For each prompt budget, eight queries ask for one code and eight ask for twelve. The requested keys stay the same as the table grows and move through the prompt. Two independent requests cap output at 1 and 128 tokens, alternating their order. The first gives a wall-clock measurement through one visible token. On the longer runs MiniLLM also records first-token time, decisions per pass and decode milliseconds per pass. The grader extracts digit runs and checks each position and the full list in order. Include the optional FP16 and FP8 controls to separate failures common to all four configurations from changes with the lower precision path. The report also counts exact reply and stop matches against both controls.
