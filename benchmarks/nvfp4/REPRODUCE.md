@@ -648,6 +648,19 @@ done
 
 Omit `--groups` for the 320-request run. Give `rival_counts` the same draft and head arguments. For the 15-token FP8 draft with the FP8 head the result key is `v_dflash2_zeng_15_fp8_noasync_head_fp8`. Early 15-token pilot files use `v_dm-fp8-native` for the H20 checkpoint and `v_ar-fp8-native` for Arbora. The draft revision in each file identifies the weights.
 
+### Choose attention and scheduling independently
+
+The vLLM runs use one request at a time with prefix caching disabled. To compare attention backends, run the same draft configuration with these variants and keep the output directories for each launch separate.
+
+| `--variant` | Target attention | Scheduling |
+| --- | --- | --- |
+| `interactivity` | vLLM default | vLLM default |
+| `noasync` | vLLM default | Synchronous |
+| `infer` | FlashInfer | vLLM default |
+| `infer_sync` | FlashInfer | Synchronous |
+
+Each of these keeps `performance_mode=interactivity`. The separate `--backend` option selects the linear algebra kernels. Check the vLLM startup log to see what the defaults resolve to on the installed build. Include the same options in counter replays.
+
 ### Refine parallel predictions with XPress
 
 [Qwen3-8B-XPress-b16](https://huggingface.co/UIUC-SSAIL/Qwen3-8B-XPress-b16/tree/278146509737924005a8e15d64787a32b27bb7ad) predicts 15 positions beside the current token. A Jacobi pass updates all 15 guesses in parallel using the previous guesses as context. Extra passes cost time even when the guesses have already settled. Measure both the iteration count and the shortlist per position.

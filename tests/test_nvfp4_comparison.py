@@ -1306,6 +1306,32 @@ def test_dflash2_uses_pinned_draft_and_validates_precision(tmp_path, monkeypatch
         rival.selected(parser.parse_args([*base, "--draft-bf16"]))
 
 
+@pytest.mark.parametrize(
+    "variant, backend, scheduling",
+    [("noasync", None, False), ("infer", "FLASHINFER", None), ("infer_sync", "FLASHINFER", False)],
+)
+def test_vllm_can_vary_attention_and_scheduling_independently(
+    tmp_path, monkeypatch, variant, backend, scheduling
+):
+    import argparse
+    import sys
+
+    monkeypatch.setenv("VLLM_ENABLE_V1_MULTIPROCESSING", "0")
+    monkeypatch.setitem(sys.modules, "vllm", SimpleNamespace(LLM=dict, SamplingParams=dict))
+    parser = argparse.ArgumentParser()
+    rival.arguments(parser)
+    args = parser.parse_args(
+        ["--path", str(tmp_path), "--out", str(tmp_path), "--variant", variant]
+    )
+    _, settings, model = rival.selected(args)
+    assert rival.name_for(args).endswith("_" + variant)
+    for record in (settings, model):
+        assert record.get("attention_backend") == backend
+        assert record.get("async_scheduling") is scheduling
+        assert record["max_num_seqs"] == 1
+        assert not record["enable_prefix_caching"]
+
+
 def test_xpress_staging_keeps_the_checkpoint_and_binds_the_iteration_count(tmp_path, monkeypatch):
     import argparse
     import hashlib

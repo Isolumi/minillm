@@ -85,7 +85,7 @@ def arguments(cli):
     )
     cli.add_argument(
         "--variant",
-        choices=("interactivity", "default", "noasync", "triton_adapt", "infer"),
+        choices=("interactivity", "default", "noasync", "triton_adapt", "infer", "infer_sync"),
         default="interactivity",
     )
 
@@ -297,8 +297,10 @@ def load(
     elif variant == "triton_adapt":
         settings["attention_backend"] = "TRITON_ATTN"
         settings["speculative_config"]["enable_adaptive_verification"] = True
-    elif variant == "infer":
+    elif variant in ("infer", "infer_sync"):
         settings["attention_backend"] = "FLASHINFER"
+        if variant == "infer_sync":
+            settings["async_scheduling"] = False
     elif variant != "interactivity":
         raise ValueError(f"Unexpected vLLM variant {variant}")
     if backend == "b12x_all":
