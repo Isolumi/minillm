@@ -11,7 +11,7 @@ from tokenizers import Tokenizer
 from benchmarks.forktree.data import WORK, cases, digest, grade
 from minillm.tokenizer import DEFAULT_MODEL
 
-from . import paired
+from . import paired, samples
 from .protocol import collect
 
 TIMED = {
@@ -179,6 +179,9 @@ def launch_rates(files, plan, groups):
 def report(args):
     prompts = cases(args.fork, args.model, remaining=True)
     plan = json.loads(args.panel.read_bytes()) if args.panel else None
+    destination = getattr(args, "samples", None)
+    if destination and (not plan or destination.exists() or destination == args.out):
+        raise ValueError("Use --panel and a new, separate path for --samples")
     outputs, files = {}, {}
     for name, *sources in args.data:
         if not sources or name in outputs:
@@ -284,6 +287,11 @@ def report(args):
         }.items():
             if all(g in groups and g in ref for g in keys):
                 section[label + "_exact"] = paired.exact(flatten(groups, keys), flatten(ref, keys))
+    if destination:
+        columns = samples.export(plan, prompts, outputs, scores)
+        with destination.open("x") as f:
+            json.dump(columns, f, allow_nan=False, separators=(",", ":"))
+            f.write("\n")
     return result
 
 
@@ -304,6 +312,7 @@ if __name__ == "__main__":
         help="Frozen family finalists and prompt digests for the fresh comparison",
     )
     cli.add_argument("--race", nargs="+", help="Candidate followed by all primary competitors")
+    cli.add_argument("--samples", type=Path, help="Export paired measurements for --panel")
     cli.add_argument(
         "--data",
         action="append",

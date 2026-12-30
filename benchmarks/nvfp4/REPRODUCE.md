@@ -611,3 +611,12 @@ The panel compares against each frozen configuration. It also takes the fastest 
 The `launch_rates` check shows variability across the two measured launches. Give the report the initial and repeat paths in the same order for every engine. It pairs the initial runs together, then the repeats. A final stress check compares MiniLLM’s slower launch with the fastest observed control launch. Prompt resampling measures a separate source of uncertainty.
 
 A separate ranking uses correct replies per second, including the time spent on every failed answer. The report also compares speed where the two engines returned exactly the same IDs and stop. Treat this subset as a diagnostic. It favors shorter and more predictable replies.
+
+Pass `--samples "$work/samples.json"` alongside `--panel` to save aligned request lengths, measured times and grades. Each prompt assigns a local number to every distinct reply and stop, starting with zero for the FP16 reference. This preserves exact matches between any two engines without publishing prompt or reply text. The additional math set has no timing column.
+
+Use Python's standard library to recompute the rates or estimate a different mix. For example, the second command gives instructions 80% of requests. It weights mean tokens and mean wall time separately and then selects the leading runtime for that mix. This is an estimate from the same two sets of requests.
+
+```bash
+python3 benchmarks/nvfp4/comparison/samples.py "$work/samples.json"
+python3 benchmarks/nvfp4/comparison/samples.py "$work/samples.json" --instructions 0.8
+```
