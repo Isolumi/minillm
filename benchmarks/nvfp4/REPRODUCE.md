@@ -570,6 +570,30 @@ python -m benchmarks.nvfp4.comparison.edge --engine "$work/quick32" \
 
 The [llama.cpp control](comparison/llama.md) uses a pinned C++ build and passes the same prompt IDs through its server context.
 
+### ExLlamaV3
+
+The [EXL3 runner](comparison/exl.py) uses [ExLlamaV3 1.7.6](https://github.com/turboderp-org/exllamav3/releases/tag/v1.7.6) with PyTorch 2.13.0 and the existing DFlash checkpoint. Use a separate environment with the matching release wheel. The 3.0 and 4.0 bits-per-weight exports both use a six-bit output head. The runner checks their exact weights, configuration and tokenizer. It passes token IDs directly to a greedy job, resets the page table before every request and rejects cached tokens. Physical cache capacity rounds up to whole pages with room for the final speculative pass. The logical request limit stays at 1,152.
+
+```bash
+for bits in 3 4; do
+    revision=c663f6db9256da28873d311634f481caeb81a2ef
+    if [[ "$bits" == 4 ]]; then revision=1fd66d10f8fbdf071a0ff35842a2d1bf0df94b45; fi
+    hf download turboderp/Qwen3-8B-exl3 --revision "$revision" \
+        --include '*.safetensors' --include '*.json' --include 'merges.txt' \
+        --local-dir "$work/exl-$bits"
+    exl=(python -m benchmarks.nvfp4.comparison.exl --path "$rival" --bits "$bits"
+        --model "$work/exl-$bits" --draft "$fork/dflash" --out "$work/competitors")
+    for length in 5 7 11 15; do
+        "${exl[@]}" --length "$length" --groups pilot_instructions pilot_math
+    done
+    "${exl[@]}" --length 15 --dynamic --groups pilot_instructions pilot_math
+    "${exl[@]}" --length 7 --sparse 32768 --groups pilot_instructions pilot_math
+    "${exl[@]}" --length 11 --dynamic --sparse 32768 --groups pilot_instructions pilot_math
+done
+```
+
+The dynamic option lets the runtime shorten the verification window. The sparse option limits the draft head to a vocabulary subset. Its frequency profile starts empty in each process. Verification still uses the full target head. Repeat selected configurations with `--groups instructions math` and a new output directory for each additional launch.
+
 ## Grade separately
 
 Use the [pinned Google IFEval checker](https://github.com/google-research/google-research/tree/b58316bfe718ba898b4a6f332624186b17140061/instruction_following_eval) in an isolated Python environment. The checker sees decoded replies after timing ends. It receives no model or GPU.

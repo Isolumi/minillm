@@ -6,6 +6,7 @@ import pytest
 from benchmarks.forktree.data import digest
 from benchmarks.nvfp4.comparison import (
     edge,
+    exl,
     paired,
     protocol,
     rival,
@@ -22,6 +23,34 @@ def test_offline_scoring_never_exports_answers():
     item = {"index": 42, "prompt": [1, 2, 3], "expected": "42", "tag": "format"}
     data = stage.export({"dev_math": [item], "dev_instructions": [item]})
     assert data["pilot_math"] == data["dev_math"] == [{"index": 42, "prompt": [1, 2, 3]}]
+
+
+def test_exl_keeps_actual_stop_and_requires_an_uncached_prompt():
+    prompt = [5, 3]
+    stop = exl.STOP[1]
+    row = {
+        "eos_reason": "stop_token",
+        "eos_triggering_token_id": stop,
+        "cached_tokens": 0,
+        "new_tokens": 2,
+    }
+    ids = [*prompt, 4, stop]
+    assert exl.completed(row, ids, prompt, 12) == ([4, stop], {"cached_tokens": 0})
+    assert exl.completed(dict(row, eos_reason="max_new_tokens"), [*prompt, 4, 5], prompt, 2)[0] == [
+        4,
+        5,
+    ]
+    for change in [
+        {"cached_tokens": 1},
+        {"cached_pages": 1},
+        {"new_tokens": 1},
+        {"eos_triggering_token_id": exl.STOP[0]},
+        {"eos_reason": "loop_detected"},
+    ]:
+        with pytest.raises(ValueError):
+            exl.completed({**row, **change}, ids, prompt, 12)
+    with pytest.raises(ValueError):
+        exl.completed(row, ids, list(reversed(prompt)), 12)
 
 
 def test_edge_replay_removes_warmup_and_counts_only_returned_decisions():
