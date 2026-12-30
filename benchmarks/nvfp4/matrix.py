@@ -144,11 +144,14 @@ class Matrix:
         out = self._pack_normalized(x, weight, residual)
         return self._project(), out
 
+    # The standalone width sweep binds a different, capacity-checked kernel.
+    verifier_rows = 32
+
     def mlp(self, x, weight, residual, down):
         """Compute the calibrated SwiGLU directly into the down projection's input."""
         if (
-            (self.rows, self.n, self.k) != (32, 24576, 4096)
-            or (down.rows, down.n, down.k) != (32, 4096, 12288)
+            (self.rows, self.n, self.k) != (self.verifier_rows, 24576, 4096)
+            or (down.rows, down.n, down.k) != (self.verifier_rows, 4096, 12288)
             or not self.adaptive
             or not down.adaptive
             or residual is None
@@ -166,15 +169,15 @@ class Matrix:
 
     def attend(self, q, cache, pos, tree, paths, *, paired=False):
         """One or two nodes per block and KV head. A null path selects contiguous causal replay."""
-        if self.rows != 32 or self.k != 4096 or self.n != 4096:
+        if self.rows != self.verifier_rows or self.k != 4096 or self.n != 4096:
             raise ValueError("Tree attention needs the target output projection")
-        _require(q, (1, 32, 32, 128), (FP,))
+        _require(q, (1, self.rows, 32, 128), (FP,))
         for t in (cache.keys, cache.values):
             _require(t, (SPAN, 8, 128), (FP,))
-        _require(pos, (32,), (torch.long,))
-        _require(tree, (3, 32), (torch.long,))
+        _require(pos, (self.rows,), (torch.long,))
+        _require(tree, (3, self.rows), (torch.long,))
         if paths is not None:
-            _require(paths, (32, 32), (torch.int32,))
+            _require(paths, (self.rows, 32), (torch.int32,))
         check(
             self.lib.tree_pack(
                 *pointers(q, cache.keys, cache.values, pos, tree, paths, *self.x),

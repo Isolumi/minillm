@@ -56,7 +56,7 @@ __device__ __forceinline__ int physical(int logical, int n, int end, const int *
 // KV head. Use the remaining four columns for the next node when paired.
 // This halves the reads of the common prefix. At the branch point each
 // query still reads its own ancestors in its original reduction order.
-template <int Nodes>
+template <int Nodes, int M = 32>
 __global__ void attend(const half *__restrict__ q, const half *__restrict__ key,
                        const half *__restrict__ value, const ID *pos, const ID *tree,
                        const int *path, unsigned *bits, uint8_t *scales, float inv) {
@@ -66,7 +66,7 @@ __global__ void attend(const half *__restrict__ q, const half *__restrict__ key,
         warp = threadIdx.x / 32, g = lane / 4, u = lane % 4;
     // A null index is the independent causal replay. Its rows form a chain.
     int n = pos[0];
-    auto length = [&](int r) { return n + (path ? int(tree[32 + r]) : r) + 1; };
+    auto length = [&](int r) { return n + (path ? int(tree[M + r]) : r) + 1; };
     int first = length(row), second = Nodes == 2 ? length(row + 1) : first;
     int extent = max(first, second);
     int query = row + (Nodes == 2 ? g / 4 : 0);

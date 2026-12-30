@@ -12,3 +12,5 @@ compile matrix nvfp4 "$src/select.cu"
 compile feedback feedback
 compile ../pctree/frontier bucket -DPCTREE_SHORTLIST=512
 compile ../pctree/diagnostics/extend extend -DPCTREE_SHORTLIST=512
+compile diagnostics/rows rows
+compile diagnostics/tree tree -DPCTREE_SHORTLIST=512

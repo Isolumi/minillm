@@ -143,12 +143,15 @@ class Engine(Prototype):
             scores = (small_head.project(hidden @ project)[0].to(BF), hidden, self.head)
         self.search.plan(self.buf, scores, self.tree)
 
+    def _paths(self):
+        return K.paths(self.tree) if self.ordered else None
+
     def _verify(self):
         if not self.target4:
             return super()._verify()
         positions = self.pos[:1] + self.tree[1]
         rot = [a.index_select(1, positions) for a in self.rot[FP]]
-        paths = K.paths(self.tree) if self.ordered else None
+        paths = self._paths()
         x = F.embedding(self.tree[0:1], self.embedding)
         hidden = []
         residual = None

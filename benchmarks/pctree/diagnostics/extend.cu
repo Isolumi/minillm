@@ -2,13 +2,14 @@
 // Store large rows in global scratch, keeping one best edge per node in shared memory.
 #include "../frontier.cu"
 // The first 32 nodes must reproduce the compact tree for every prefix.
-constexpr int SLOTS = 256;
-static_assert(SLOTS % W == 0);
+
 struct Node {
     int id, depth, parent, rank;
 };
+template <int SLOTS>
 __global__ void extended(const Id *root, const Id *ids, const BF *base, const BF *bias, Node *nodes,
                          float *edges) {
+    static_assert(SLOTS >= 16 && SLOTS <= 256 && SLOTS % 16 == 0);
     __shared__ int level[SLOTS], token[SLOTS];
     __shared__ float live[SLOTS];
     int lane = threadIdx.x;
@@ -67,6 +68,6 @@ __global__ void extended(const Id *root, const Id *ids, const BF *base, const BF
 }
 extern "C" int wider(cudaStream_t stream, const Id *root, const Id *ids, const BF *base,
                      const BF *bias, Node *nodes, float *edges) {
-    extended<<<1, W, 0, stream>>>(root, ids, base, bias, nodes, edges);
+    extended<256><<<1, W, 0, stream>>>(root, ids, base, bias, nodes, edges);
     return cudaGetLastError();
 }

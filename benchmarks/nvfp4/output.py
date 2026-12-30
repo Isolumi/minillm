@@ -108,9 +108,9 @@ def _buckets(
 
 def bucket_ids(logits):
     """Keep four scores per shuffled vocabulary bucket, in original model IDs."""
-    _require(logits, (WIDTH, VOCAB), (torch.float16,))
-    ids = torch.empty((WIDTH, BUCKETS * KEEP), dtype=torch.int32, device=logits.device)
-    _buckets[(WIDTH * BUCKETS,)](
+    _require(logits, (len(logits), VOCAB), (torch.float16,))
+    ids = torch.empty((len(logits), BUCKETS * KEEP), dtype=torch.int32, device=logits.device)
+    _buckets[(len(logits) * BUCKETS,)](
         logits,
         ids,
         VOCAB,
@@ -125,11 +125,12 @@ def bucket_ids(logits):
 
 def choose(lib, last, approx, head, *, buckets=False):
     ids = bucket_ids(approx) if buckets else top32(lib, approx)
-    count = ids.shape[1]
+    rows, count = ids.shape
+    _require(last, (rows, 4096), (torch.float16,))
     scores = torch.empty_like(ids, dtype=torch.float16)
-    _dot_candidates[(WIDTH * count,)](last, head, ids, scores, count, num_warps=4)
-    y = torch.empty(WIDTH, device="cuda", dtype=torch.long)
-    _winner[(WIDTH,)](scores, ids, y, count, num_warps=1)
+    _dot_candidates[(rows * count,)](last, head, ids, scores, count, num_warps=4)
+    y = torch.empty(rows, device="cuda", dtype=torch.long)
+    _winner[(rows,)](scores, ids, y, count, num_warps=1)
     return y
 
 

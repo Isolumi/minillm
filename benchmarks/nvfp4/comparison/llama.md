@@ -53,7 +53,7 @@ The [file digests](llama.sha256) identify this machine's quantization outputs. B
 ```bash
 llama=("$py" -m benchmarks.nvfp4.comparison.llama --path "$rival" --out "$probe/out"
     --models "$models" --exe "$build/bin/minillm-probe")
-choice=(--target Q4_0 --draft 7 --length 7 --precision Q4_0 --threshold 0)
+choice=(--target Q4_K_S --draft 7 --length 7 --precision Q4_0 --threshold 0)
 "${llama[@]}" "${choice[@]}" --groups pilot_instructions pilot_math
 "$py" -m benchmarks.nvfp4.comparison.pilots --fork "$fork" --out "$probe/pilots.json" "$probe/out"
 "${llama[@]}" "${choice[@]}" --groups instructions math

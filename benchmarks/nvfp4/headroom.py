@@ -13,6 +13,7 @@ from benchmarks.pctree.diagnostics.headroom import Probe, analyze, replay, summa
 
 from .benchmark import POLICIES, configure, parser, prepare_engine
 from .coverage import Coverage, profile
+from .diagnostics.prices import model
 from .search import SHORTLIST, BucketSearch
 
 
@@ -155,7 +156,16 @@ def audit(args):
         ):
             raise ValueError("Not all missed edges were accounted for")
         groups[name] = {**table, "coverage": hypotheses, "budget": price(table, rows)}
+        if args.widths:
+            lengths = [len(r["prompt"]) for key in keys for r in inputs[key]]
+            samples = json.loads(args.widths.read_bytes())["samples"]
+            groups[name]["estimated_width_costs"] = model(samples, records, rows, lengths)
     return {
+        **(
+            {"widths_sha": hashlib.sha256(args.widths.read_bytes()).hexdigest()}
+            if args.widths
+            else {}
+        ),
         "policy": policy,
         "trial_sha": hashlib.sha256(blob).hexdigest(),
         "groups": groups,
@@ -172,5 +182,6 @@ if __name__ == "__main__":
         default="both4",
     )
     cli.add_argument("trial", type=Path)
+    cli.add_argument("--widths", type=Path, help="Optional output from diagnostics.widths")
     args = cli.parse_args()
     args.out.write_text(json.dumps(audit(args), indent=2) + "\n")

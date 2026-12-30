@@ -64,7 +64,7 @@ def classify(kernels):
     # The deferred graph folds the residual into the next normalization.
     # Its final layer still ends in a standalone residual addition.
     deferred = names[dot + 1] == "_winner"
-    fused = any(k.removeprefix("void ") == "fused_mlp" for k in names)
+    fused = any(k.removeprefix("void ") in ("fused_mlp", "fused_mlp<32>") for k in names)
     stride = 11 - int(deferred) - int(bool(tiles)) - int(fused)
     if len(attn) != 36 or any(a + stride != b for a, b in pairwise(attn)):
         raise ValueError("Expected the 36-layer verification graph")

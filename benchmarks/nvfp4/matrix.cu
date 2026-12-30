@@ -356,20 +356,22 @@ __global__ void product(const uint4 *__restrict__ x, const unsigned *__restrict_
 // These three target shapes use eight warps per tile. Let the warps
 // share the epilogue instead of serializing all the additions in warp 0.
 // Each result is still reduced from warp 0 to 7, in that order.
-template <int N, int K, int Unroll>
+template <int N, int K, int Unroll, int M = 32>
 __global__ void distributed(const uint4 *__restrict__ x, const unsigned *__restrict__ sx,
                             const uint4 *__restrict__ w, const unsigned *__restrict__ sw, half *y,
                             int n, float alpha) {
     constexpr int Warps = 8, B = N / 16;
     int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
-    float4 acc[2][B][2] = {};
-    accumulate<32, N, Warps, Unroll, true, false>(x, sx, w, sw, K, acc);
-    __shared__ float4 partial[Warps][4 * B][32];
+    constexpr int A = M / 16, fragments = 2 * A * B;
+    static_assert(M % 16 == 0 && fragments <= Warps);
+    float4 acc[A][B][2] = {};
+    accumulate<M, N, Warps, Unroll, true, false>(x, sx, w, sw, K, acc);
+    __shared__ float4 partial[Warps][fragments][32];
 #pragma unroll
-    for (int f = 0; f < 4 * B; f++)
+    for (int f = 0; f < fragments; f++)
         partial[warp][f][lane] = acc[f / (2 * B)][(f / 2) % B][f % 2];
     __syncthreads();
-    constexpr int chunks = 4 * B * 32 / Warps;
+    constexpr int chunks = fragments * 32 / Warps;
     if (lane >= chunks)
         return;
     int offset = warp * chunks + lane, f = offset / 32, slot = offset % 32;
@@ -388,43 +390,50 @@ __global__ void distributed(const uint4 *__restrict__ x, const unsigned *__restr
     *reinterpret_cast<half2 *>(dst + 8 * n) = __floats2half2_rn(a.z * alpha, a.w * alpha);
 }
 
-// Replace the 32 x 24576 intermediate with 32 x 16 gate/up pairs per
+// Replace the M x 24576 intermediate with M x 16 gate/up pairs per
 // CTA. Each pair rounds to FP16 at the original GEMM boundary. Preserve
 // the SiLU and multiplication rounding points before NVFP4 encoding.
+template <int M>
 __global__ void fused_mlp(const uint4 *__restrict__ x, const unsigned *__restrict__ sx,
                           const uint4 *__restrict__ w, const unsigned *__restrict__ sw,
                           unsigned *bits, uint8_t *scales, float inv, float alpha) {
     int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
     int group = lane / 4, sub = lane % 4;
-    float4 acc[2][2][2] = {};
-    accumulate<32, 32, 2, 4, true, true>(x, sx, w, sw, 4096, acc);
-    __shared__ float4 parts[2][2][2][2][32];
+    static_assert(M >= 16 && M <= 64 && M % 16 == 0);
+    constexpr int A = M / 16;
+    float4 acc[A][2][2] = {};
+    accumulate<M, 32, 2, 4, true, true>(x, sx, w, sw, 4096, acc);
+    __shared__ float4 parts[2][A][2][2][32];
 #pragma unroll
-    for (int f = 0; f < 8; f++) {
+    for (int f = 0; f < 4 * A; f++) {
         int i = f / 4, j = f / 2 % 2, r = f % 2;
         parts[warp][i][j][r][lane] = acc[i][j][r];
     }
     __syncthreads();
-    __shared__ __align__(16) half2 buf[32][8];
+    __shared__ __align__(16) half2 buf[M][8];
     auto combine = [&](float a, float b) {
         float v = float(half(a * alpha));
         return __hmul(half(v / (1.f + __expf(-v))), half(b * alpha));
     };
 #pragma unroll
-    for (int r = 0; r < 2; r++) {
-        auto reduce = [&](int j) {
-            auto a = parts[0][warp][j][r][lane], b = parts[1][warp][j][r][lane];
-            return make_float4(a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w);
-        };
-        auto gate = reduce(0), up = reduce(1);
-        int row = warp * 16 + group;
-        buf[row][r * 4 + sub] = __halves2half2(combine(gate.x, up.x), combine(gate.y, up.y));
-        buf[row + 8][r * 4 + sub] = __halves2half2(combine(gate.z, up.z), combine(gate.w, up.w));
+    for (int tile = warp; tile < A; tile += 2) {
+#pragma unroll
+        for (int r = 0; r < 2; r++) {
+            auto reduce = [&](int j) {
+                auto a = parts[0][tile][j][r][lane], b = parts[1][tile][j][r][lane];
+                return make_float4(a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w);
+            };
+            auto gate = reduce(0), up = reduce(1);
+            int row = tile * 16 + group;
+            buf[row][r * 4 + sub] = __halves2half2(combine(gate.x, up.x), combine(gate.y, up.y));
+            buf[row + 8][r * 4 + sub] =
+                __halves2half2(combine(gate.z, up.z), combine(gate.w, up.w));
+        }
     }
     __syncthreads();
-    if (warp == 0) {
-        auto a = *reinterpret_cast<Block<half> *>(buf[lane]);
-        encode<false, true>(a, bits, scales, lane, blockIdx.x, 12288, inv);
+    if (threadIdx.x < M) {
+        auto a = *reinterpret_cast<Block<half> *>(buf[threadIdx.x]);
+        encode<false, true>(a, bits, scales, threadIdx.x, blockIdx.x, 12288, inv);
     }
 }
 
@@ -433,7 +442,7 @@ extern "C" int gate_up(cudaStream_t s, const uint4 *x, const unsigned *sx, const
                        float alpha) {
     if (!(inv > 0 && alpha > 0))
         return -1;
-    fused_mlp<<<12288 / 16, 64, 0, s>>>(x, sx, w, sw, bits, scales, inv, alpha);
+    fused_mlp<32><<<12288 / 16, 64, 0, s>>>(x, sx, w, sw, bits, scales, inv, alpha);
     return cudaGetLastError();
 }
 
