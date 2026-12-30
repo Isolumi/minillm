@@ -37,12 +37,15 @@ probe host host --policy quick4 "$work/full.json"
     --trial "$work/full.json" --out "$work/sensors.json"
 probe bandwidth bandwidth
 probe diagnostics.products products
+probe diagnostics.context context
 ```
 
 * [Phases](../phases.py) puts CUDA events around every draft and verification pass. [Profile](../profile.py) samples eight windows of eight passes to split the GPU work by operation. Neither instrumented run sets the speed result.
 * [Host](../host.py) compares normal readback with a replay that knows in advance when prompt copies occur and how many passes remain. Grouping up to 16 replays lets us estimate what eliminating host round trips might save. The replay does not know which tokens to select. It checks its output against the timed trial.
 * [Monitor](../comparison/monitor.py) checks clock, power and temperature readings in a separate run. [Bandwidth](../bandwidth.py) measures a large read and compares distinct weights with reusing one address. Effective weight bandwidth divides packed payload by elapsed time. It does not count traffic at the DRAM pins.
 * [Products](products.py) runs both implementations on the same packed weights and synthetic activations. It converts the layout once and checks relative error before collecting CUDA event times. The comparison includes the products only. Full requests also need activation packing, nonlinearities, attention and output selection.
+
+[Context](context.py) times all 36 attention calls on a synthetic chain with FP16 KV. It varies the prefix from 128 to 32,768 tokens and includes packing for the following projection. The paired and separate kernels must produce identical packed buffers. The FlashAttention control uses a lower-right causal mask, so it only works for this chain. Above 1,152 tokens these are kernel measurements outside the engine's supported range.
 
 ## Vary the proposals
 
@@ -59,6 +62,6 @@ probe forced forced --policies compact target4 draft4 both4 quick4 \
 
 [Headroom](../headroom.py) runs the drafter at every possible starting position on each recorded reply. It follows matching edges until the first miss. The fixed-width replay shows how many passes each tree would save for free. [The cost model](prices.py) then interpolates measured verification times by prefix length and holds the other costs at the original per-request mean. The oracle can choose a different width at every position using future matches. It gives an optimistic estimate for these proposals. It cannot run online.
 
-[Trees](trees.py) measures complete requests at 16, 32, 48 and 64 slots. A slot includes the root, which is already known. The 16-slot path caps prompt copies at 15 guesses. The 32-slot diagnostic checks the compact planner's accepted path as well as the reply. [Paths](paths.py) compares sibling branches with a single parent-conditioned chain. Its independent control computes the same candidate set, then removes the parent-dependent score before ranking tree edges. Every run checks all emitted tokens and stop IDs.
+[Trees](trees.py) measures complete requests at 16, 32, 48 and 64 slots. A slot includes the root, which is already known. To reserve 64 positions for verifier scratch, all variants in this diagnostic warm up with a 96-token limit. The timed prompts retain their 512-token limit. The 16-slot path caps prompt copies at 15 guesses. The 32-slot diagnostic checks the compact planner's accepted path as well as the reply. [Paths](paths.py) compares sibling branches with a single parent-conditioned chain. Its independent control computes the same candidate set, then removes the parent-dependent score before ranking tree edges. Every run checks all emitted tokens and stop IDs.
 
 [Forced replay](../forced.py) substitutes the FP16 decision just before the path walk. The draft and all target projections still run. This holds the text fixed across numerical policies to separate changes in acceptance and pass cost from changes in what Qwen says.

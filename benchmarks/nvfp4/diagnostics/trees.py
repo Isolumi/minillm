@@ -146,6 +146,8 @@ def run(args):
             args.offset,
             args.out,
             policies=settings,
+            # Keep 64 scratch positions after the 1,024-token warmup.
+            warmup_limit=96,
         )
         check_results(json.loads(args.out.read_bytes()))
     finally:

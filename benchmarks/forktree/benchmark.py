@@ -86,7 +86,16 @@ def request(runner, prompt, limit):
 
 
 def evaluate(
-    runners, suite, inputs, offset, dest, *, policies=POLICIES, extra_metadata=None, groups=None
+    runners,
+    suite,
+    inputs,
+    offset,
+    dest,
+    *,
+    policies=POLICIES,
+    extra_metadata=None,
+    groups=None,
+    warmup_limit=128,
 ):
     # No prefix sharing. All model loading, graph capture and warmup are untimed.
     names = list(runners)
@@ -98,7 +107,7 @@ def evaluate(
         "groups": {},
     }
     for run in runners.values():
-        run(REQUEST["ids"], 128)
+        run(REQUEST["ids"], warmup_limit)
     for group in SUITES[suite] if groups is None else groups:
         data = inputs[group]
         limit = 128 if group == "short" else 512

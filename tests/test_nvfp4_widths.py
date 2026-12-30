@@ -149,3 +149,26 @@ def test_chain_tracks_parent_indices_across_depths(n, work):
     assert tree[0, :16].tolist() == target
     assert tree[1, :16].tolist() == list(range(16))
     assert parents.tolist() == [*range(-1, 15), *([-1] * (n - 16))]
+
+
+def test_large_tree_reserves_warmup_space_without_changing_timed_limits(tmp_path, monkeypatch):
+    from benchmarks.forktree import benchmark
+
+    calls = []
+
+    def run(prompt, limit):
+        calls.append((len(prompt), limit))
+        return [1] * limit, {}
+
+    monkeypatch.setattr(benchmark, "metadata", dict)
+    benchmark.evaluate(
+        {"wide": run},
+        "mix",
+        {"instructions": [{"index": 1, "prompt": [2, 3]}]},
+        0,
+        tmp_path / "test.json",
+        policies={"wide": {}},
+        groups=["instructions"],
+        warmup_limit=96,
+    )
+    assert calls == [(1024, 96), (2, 512)]
