@@ -374,8 +374,8 @@ def test_prompt_graphs_reject_unsupported_lengths_before_allocating():
 def test_prompt_graphs_require_exact_length_and_read_the_current_input(monkeypatch):
     from benchmarks.nvfp4 import prefill
 
-    def tiny(p, ids, *, fuse=False, packed=None):
-        return ids[0].sum() + (1000 if fuse else 0)
+    def tiny(p, ids, *, fuse=False, packed=None, attention=None):
+        return ids[0].sum() + (1000 if fuse else 0) + (10 if attention is not None else 0)
 
     monkeypatch.setattr(prefill, "_prompt", tiny)
     p = SimpleNamespace(prompt_gate=32)
@@ -384,6 +384,7 @@ def test_prompt_graphs_require_exact_length_and_read_the_current_input(monkeypat
         expected = token * count + (1000 if count in (16, 17) else 0)
         assert prefill.prefill(p, [token] * count) == expected
     assert prefill.prefill(p, [1] * 16, packed={}) == 16
+    assert prefill.prefill(p, [1] * 16, attention=tiny) == 26
 
 
 @pytest.mark.parametrize("rows", [16, 57, 192])

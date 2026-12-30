@@ -401,6 +401,30 @@ levels=("$py" -m benchmarks.nvfp4.diagnostics.scales "${paths[@]}")
 
 Compare `spine4` and `refit` to see how changing the available scales affects replies and acceptance. Both use one byte per scale. Compare `refit` and `compressed` to isolate the cost of moving that data. The latter reads two four-bit indices per byte and [expands them in registers](diagnostics/levels.cu). The test requires identical tokens, stops and pass boundaries for those two runs. The MLP byte count covers packed weight tensors and their scale arrays, excluding the 16-byte tables passed as kernel arguments. It measures the logical storage of one model, even though all three configurations share GPU memory in this experiment.
 
+### Separate long prompt costs from decode
+
+[Cold retrieval](diagnostics/cold.py) fixes the decode path to the [paired KV reads and split draft](diagnostics/README.md#can-we-share-more-reads-without-changing-qwens-attention-values). It varies the precision of the prompt's projection weights and attention scores independently. Every run starts from the same 64 synthetic prompts and an empty logical cache.
+
+```bash
+cold=("$py" -m benchmarks.nvfp4.diagnostics.cold "${paths[@]}" --policy mask4 \
+      --longest 8192 --extra-queries 64)
+for weights in fp8 nvfp4; do
+    for attention in sdpa int8; do
+        options=()
+        if [[ $attention == int8 ]]; then options+=(--int8-qk); fi
+        "${cold[@]}" --projections "$weights" "${options[@]}" \
+            --out "$work/cold-$weights-$attention.json"
+    done
+done
+CUDA_VISIBLE_DEVICES="" "${cold[@]}" --compare "$work"/cold-{fp8,nvfp4}-{sdpa,int8}.json \
+    --out "$work/cold-summary.json"
+```
+
+The [INT8 kernel](diagnostics/prompt_int8.py) quantizes each query and key independently. An INT32 dot product and the two scales give a score for the online softmax. Values and the decode cache stay FP16. The NVFP4 path [adjusts the activation ranges](diagnostics/prefill4.py) using the same 60 development prompts as the short-context study. It reuses the calibrated decoder weights in a second layout and releases the FP8 prefill matrices.
+
+Compare the wall time to return one token with the time to finish a reply capped at 128. Each prompt asks for twelve codes. Score each position and the full ordered list. The intervals resample whole prompts to keep their answers together. A separate contiguous replay must match every decision for that setting. Use `same_replies` to see how often changing prefill precision preserves the control's complete output and stop.
+
+
 ## Compare against vLLM
 
 The rival uses a separate Python 3.12 environment. The measured installation had vLLM 0.36.0, PyTorch 2.14.0, Triton 3.8.0, Transformers 5.27.1 and FlashInfer 0.7.6.post1. Copy only the requested NVIDIA files, since staging creates symlinks to the source weights. Keep that directory available throughout testing.

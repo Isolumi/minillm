@@ -95,7 +95,8 @@ class Product:
 
 
 class PackedLayer:
-    def __init__(self, encode, block, peaks, i):
+    def __init__(self, encode, block, peaks, i, *, attention=None):
+        self.attention = attention
         for name in NAMES:
             peak = max(peaks[f"{i}.{name}"]) if peaks else 0
             setattr(self, name, Product(encode, getattr(block, name), peak))
@@ -104,7 +105,8 @@ class PackedLayer:
         z = self.qkv(x, layer.before)
         q = K.qkv(z, layer.norms, rot, pos, layer.cache)
         n = len(pos)
-        y = sdpa(q, layer.cache.keys[None, :n], layer.cache.values[None, :n], causal=n > 1)
+        attend = sdpa if self.attention is None else self.attention
+        y = attend(q, layer.cache.keys[None, :n], layer.cache.values[None, :n], causal=n > 1)
         x = x + self.out(y.flatten(2).contiguous())
         return x + self.down(self.gate_up(x, layer.after), gate=True)
 

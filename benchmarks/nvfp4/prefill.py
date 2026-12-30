@@ -186,7 +186,8 @@ def restore_pack(y, scale, residual, weight):
     return x, (q, s)
 
 
-def _prompt(p, ids, *, packed=None, fuse=False):
+def _prompt(p, ids, *, packed=None, fuse=False, attention=None):
+    attend = sdpa if attention is None else attention
     if fuse and packed is not None:
         raise ValueError("Fused prompt processing requires FP8 in all layers")
     n = ids.size(1)
@@ -204,7 +205,7 @@ def _prompt(p, ids, *, packed=None, fuse=False):
             else:
                 z, scale = product(p, layer.qkv, *pending)
             q = K.qkv(z[None], layer.norms, rot, pos, layer.cache, row_scale=scale)
-            y = sdpa(
+            y = attend(
                 q,
                 layer.cache.keys[None, :n],
                 layer.cache.values[None, :n],
@@ -275,8 +276,15 @@ class PromptGraphs:
         return token.item()
 
 
-def prefill(p, prompt, *, packed=None):
+def prefill(p, prompt, *, packed=None, attention=None):
     graphs = p.prompt_graphs
-    if graphs is not None and packed is None and len(prompt) in graphs.by_length:
+    if (
+        graphs is not None
+        and packed is None
+        and attention is None
+        and len(prompt) in graphs.by_length
+    ):
         return graphs.run(prompt)
-    return _prompt(p, torch.tensor([prompt], device="cuda"), packed=packed).item()
+    return _prompt(
+        p, torch.tensor([prompt], device="cuda"), packed=packed, attention=attention
+    ).item()
