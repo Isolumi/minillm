@@ -20,6 +20,7 @@ from benchmarks.pctree.prepare import WORK as PCTREE
 from benchmarks.pctree.prepare import prepare
 from minillm.tokenizer import DEFAULT_MODEL
 
+from . import spine
 from .calibration import load_calibration
 from .engine import Engine
 from .matrix import library
@@ -74,6 +75,17 @@ POLICIES["planned4"] = policy(POLICIES["fused4"], prompt_plans=True)
 POLICIES["tuned4"] = policy(POLICIES["light4"], prompt_plans=True)
 POLICIES["first4"] = policy(POLICIES["tuned4"], reduced_first=True)
 POLICIES["quick4"] = policy(POLICIES["first4"], prompt_gate=32)
+POLICIES["spine4"] = policy(
+    POLICIES["quick4"],
+    draft=spine.MODEL,
+    revision=spine.REVISION,
+    kind="spine",
+    draft_depth=spine.DEPTH,
+    shortlist=spine.SHORTLIST,
+    buckets=spine.BUCKETS,
+    proposal_rank=spine.RANK,
+    vocabulary_source=POLICIES["quick4"]["draft"],
+)
 MODES = {name: (cfg["target_nvfp4"], cfg["draft_nvfp4"]) for name, cfg in POLICIES.items()}
 
 
@@ -106,13 +118,15 @@ def prepare_engine(args, *, engine=Engine, draft=True):
         }
         if draft and any(MODES[name][1] for name in args.policies):
             p.pack_draft(lib, path, weights)
-            if any("proposal_rank" in POLICIES[k] for k in args.policies):
+            if any("proposal_rank" in POLICIES[k] and k != "spine4" for k in args.policies):
                 p.light = load_proposal(
                     lib, p.head, p.mapping, args.work, POLICIES["light4"]["proposal_rank"]
                 )
             p.bucket_planner = planner(args.work, name="bucket.so", shortlist=SHORTLIST)
         if any(POLICIES[k].get("prompt_plans") for k in args.policies):
             p.plans = Plans(p.products, p.layers[0])
+        if draft and "spine4" in args.policies:
+            p.depth = spine.install(p, args.work)
         return p, weights
     except Exception:
         base.close()
@@ -131,7 +145,7 @@ def configure(p, name, *, draft=True):
     p.use_buckets = "output_buckets" in cfg
     p.basis = p.bases.get(cfg.get("output_rank"))
     p.draft4 = draft and MODES[name][1]
-    p.proposal = p.light if p.draft4 and "proposal_rank" in cfg else None
+    p.proposal = p.light if p.draft4 and "proposal_rank" in cfg and p.spine is None else None
     if p.deferred:
         p.target_blocks = [b.streamed(parallel=p.fused) for b in p.target_blocks]
         p.head4 = p.head4.streamed()
@@ -139,15 +153,18 @@ def configure(p, name, *, draft=True):
             features, head, digest = p.basis
             p.basis = features, head.streamed(), digest
         if p.draft4:
-            p.draft_blocks = [b.streamed() for b in p.draft_blocks]
+            p.draft_blocks = [b.streamed(parallel=p.spine is not None) for b in p.draft_blocks]
             p.feature4 = p.feature4.streamed()
             p.context4 = p.context4.streamed()
             p.draft_head4 = p.draft_head4.streamed()
 
 
 def variant(engine, weights, name, pctree):
-    p = copy.copy(engine)
+    p = copy.copy(engine.depth if name == "spine4" else engine)
     configure(p, name)
+    if p.spine is not None:
+        p.capture(search=p.spine.search, ordered=True, fast_context=True)
+        return p
     if not p.draft4:
         return capture(None, p, weights, CONTROL, None, pctree)
     cfg = SETTINGS[CONTROL]
@@ -181,8 +198,11 @@ def run(args, *, inputs=None):
             extra["basis_sha"] = next(iter(p.bases.values()))[2]
         if any(MODES[k][1] for k in args.policies):
             extra["bucket_sha"] = hashlib.sha256((args.work / "bucket.so").read_bytes()).hexdigest()
-        if any("proposal_rank" in POLICIES[k] for k in args.policies):
+        if hasattr(p, "light"):
             extra["proposal_sha"] = p.light[2]
+        if hasattr(p, "depth"):
+            extra["spine_sha"] = hashlib.sha256((args.work / "spine.so").read_bytes()).hexdigest()
+            extra["spine_basis_sha"] = p.depth.spine.signature
         if args.local:
             policies = {k: dict(v, calibrated=False) for k, v in POLICIES.items()}
         elif any(MODES[k][0] for k in args.policies):

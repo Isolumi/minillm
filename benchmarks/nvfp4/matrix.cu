@@ -455,7 +455,9 @@ int dispatch(cudaStream_t stream, const uint4 *x, const unsigned *sx, const uint
         product<16, 16, 2, 2, Stream><<<n / 16, 64, 0, stream>>>(x, sx, w, sw, y, n, k, alpha);
         return cudaGetLastError();
     }
-    if (alpha > 0 && m == 32 && n == 151936 && (k == 2560 || k == 1536)) {
+    if (alpha > 0 && m == 32 &&
+        ((n == 151936 && (k == 2560 || k == 1536)) ||
+         (n == 98304 && (k == 4096 || k == 1536)))) {
         product<32, 16, 8, 1, Stream><<<n / 16, 256, 0, stream>>>(x, sx, w, sw, y, n, k, alpha);
         return cudaGetLastError();
     }

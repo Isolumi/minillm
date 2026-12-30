@@ -32,11 +32,11 @@ BUDGETS = (32, 48, 64, 96, 128, 256)
 
 
 class Probe(ParallelSearch):
-    def instrument(self, work, shortlist=SHORTLIST):
-        self.extension = C.CDLL(str((work / "extend.so").resolve()))
+    def instrument(self, work, shortlist=SHORTLIST, *, depth=DEPTH, name="extend.so"):
+        self.extension = C.CDLL(str((work / name).resolve()))
         # extend.cu links the same setup() as the corresponding planner.
         # Check the compiled width before handing it either scratch buffer.
-        check(self.extension.setup(WIDTH, DEPTH, shortlist))
+        check(self.extension.setup(WIDTH, depth, shortlist))
         self.extension.wider.argtypes = [C.c_void_p] * 7
         self.trace = torch.empty((256, 4), device="cuda", dtype=torch.int32)
         self.edges = torch.empty((256, shortlist), device="cuda")
@@ -74,12 +74,19 @@ def analyze(engine, prompt, row, limit, *, observe=None):
     draft = engine.cache[-2 * len(engine.dlayers) :]
     saved = draft[:, start : start + n].clone()
     draft[:, start:].zero_()
-    seq = torch.tensor(output + [0] * (DEPTH + 1), device="cuda")
-    order = torch.arange(WIDTH, device="cuda")
     search = engine.search
+    depth = search.ids.shape[0]
+    seq = torch.tensor(output + [0] * (depth + 1), device="cuda")
+    order = torch.arange(WIDTH, device="cuda")
     trees = torch.empty((n, *search.trace.shape), device="cuda", dtype=torch.int32)
-    ids = torch.empty((n, DEPTH, search.edges.size(1)), device="cuda", dtype=torch.long)
+    ids = torch.empty((n, depth, search.edges.size(1)), device="cuda", dtype=torch.long)
     values = torch.empty_like(ids, dtype=torch.bfloat16)
+    # Some drafters condition the pairwise scores on the current hidden state.
+    # Store those queries alongside the live lists, before decoding the suffix.
+    query = getattr(search, "edge_query", None)
+    queries = query.new_empty((n, *query.shape)) if query is not None else None
+    if queries is not None and observe is None:
+        raise ValueError("A conditional bridge needs a rank observer")
     parents = torch.empty((n, WIDTH), device="cuda", dtype=torch.int32)
     selected = torch.empty((n, WIDTH), device="cuda", dtype=torch.long)
     for i in range(n):
@@ -94,6 +101,8 @@ def analyze(engine, prompt, row, limit, *, observe=None):
         selected[i].copy_(engine.tree[0])
         ids[i].copy_(search.ids)
         values[i].copy_(search.values)
+        if queries is not None:
+            queries[i].copy_(query)
     assert torch.equal(trees[:, :WIDTH, 0].long(), selected)
     assert torch.equal(trees[:, :WIDTH, 2], parents)
 
@@ -101,7 +110,7 @@ def analyze(engine, prompt, row, limit, *, observe=None):
     table = prompt_index(prompt)
     trace = []
     for i, nodes in enumerate(trees.tolist()):
-        suffix = output[i + 1 : min(i + DEPTH + 1, n)]
+        suffix = output[i + 1 : min(i + depth + 1, n)]
         path = []
         parent = 0
         for slot, (tok, _, p, _) in enumerate(nodes[1:], 1):
@@ -118,6 +127,10 @@ def analyze(engine, prompt, row, limit, *, observe=None):
                 copy += 1
         trace.append((path, copy))
 
+    ranks = None
+    if observe is not None:
+        ranks = observe(trace, row, seq, ids, values, search.weights, queries=queries)
+
     # Classify the edge at which ordinary 32-slot passes ended. A token at
     # the limit must be credited to the verifier even if the draft had it.
     reasons = Counter()
@@ -130,7 +143,7 @@ def analyze(engine, prompt, row, limit, *, observe=None):
             reasons["copy"] += 1
         elif i + count == n:
             reasons["stop_or_limit"] += 1
-        elif count == DEPTH + 1:
+        elif count == depth + 1:
             reasons["full_depth"] += 1
         else:
             reasons["recovered_at_256" if len(path) >= count else "absent_at_256"] += 1
@@ -140,6 +153,10 @@ def analyze(engine, prompt, row, limit, *, observe=None):
                 reasons["outside_projection"] += 1
             elif not (proposed == token).any():
                 reasons["outside_shortlist"] += 1
+            elif ranks is not None:
+                rank = ranks[i][count - 1]
+                assert rank > 0
+                reasons["conditional_first" if rank == 1 else "conditional_lower"] += 1
             else:
                 left, right = search.weights
                 prev = output[i + count - 1]
@@ -148,9 +165,6 @@ def analyze(engine, prompt, row, limit, *, observe=None):
                 reasons["conditional_first" if rank == 0 else "conditional_lower"] += 1
         i += count
     assert i == n and replay(trace, WIDTH) == len(row["block_lengths"])
-    if observe is not None:
-        # The extra analysis sees the suffix only after every tree has been built.
-        observe(trace, row, seq, ids, values, search.weights)
     return trace, reasons
 
 

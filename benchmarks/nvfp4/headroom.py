@@ -8,9 +8,10 @@ import torch
 
 from benchmarks.forktree.benchmark import MIX
 from benchmarks.forktree.data import cases, digest
-from benchmarks.forktree.native import WIDTH
+from benchmarks.forktree.native import WIDTH, check, pointers
 from benchmarks.pctree.diagnostics.headroom import Probe, analyze, replay, summarize
 
+from . import spine
 from .benchmark import POLICIES, configure, parser, prepare_engine
 from .coverage import Coverage, profile
 from .diagnostics.prices import model
@@ -19,6 +20,21 @@ from .search import SHORTLIST, BucketSearch
 
 class BucketProbe(Probe, BucketSearch):
     """Probe wraps BucketSearch.candidates to observe exactly the live shortlist."""
+
+
+class SpineProbe(spine.Tree):
+    """Observe the live causal tree, including its per-position gate query."""
+
+    def __init__(self, engine, work):
+        super().__init__(engine, work)
+        self.weights = engine.spine.send, engine.spine.gains
+        self.mapping = engine.mapping
+        Probe.instrument(self, work, spine.SHORTLIST, depth=spine.DEPTH, name="spine.so")
+
+    def plan(self, root, ids, values, bias, tree, *, query):
+        super().plan(root, ids, values, bias, tree, query=query)
+        self.ids, self.values, self.edge_query = ids, values, query
+        check(self.extension.wider(*pointers(root, ids, values, bias, self.trace, self.edges)))
 
 
 def perfect_stopping(trace):
@@ -116,16 +132,21 @@ def audit(args):
     coverage = {name: Coverage() for name in MIX}
     engine, weights = prepare_engine(args)
     try:
-        configure(engine, policy)
-        probe = BucketProbe(
-            engine.products.lib,
-            engine.bucket_planner,
-            weights,
-            engine.mapping,
-            branches=cfg["branches"],
-            temperature=cfg["temperature"],
-        )
-        probe.instrument(args.work, SHORTLIST)
+        if policy == "spine4":
+            engine = engine.depth
+            configure(engine, policy)
+            probe = SpineProbe(engine, args.work)
+        else:
+            configure(engine, policy)
+            probe = BucketProbe(
+                engine.products.lib,
+                engine.bucket_planner,
+                weights,
+                engine.mapping,
+                branches=cfg["branches"],
+                temperature=cfg["temperature"],
+            )
+            probe.instrument(args.work, SHORTLIST)
         engine.capture(search=probe, ordered=True, fast_context=True)
         for g in MIX:
             batch = trial["groups"][g]

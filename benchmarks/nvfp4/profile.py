@@ -93,7 +93,8 @@ def classify(kernels):
     head = max(
         i
         for i in range(plan)
-        if names[i].startswith("void product<16") or names[i].startswith(("nvjet_", "sm89_"))
+        if names[i].startswith(("void product<16", "void product<32"))
+        or names[i].startswith(("nvjet_", "sm89_"))
     )
     return {
         "draft_and_head": sum(t[: head + 1]),

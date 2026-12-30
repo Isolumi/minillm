@@ -63,6 +63,7 @@ class Engine(Prototype):
     tiled = False
     fused = False
     proposal = None
+    spine = None
     use_buckets = False
     reduced_first = False
     prompt_gate = 0
@@ -122,6 +123,8 @@ class Engine(Prototype):
         K.write_pair(ctx, self.knorm, rot, pos, self.cache[-2 * len(self.dlayers) :].view(BF))
 
     def _draft(self):
+        if self.spine is not None:
+            return self.spine.propose(self)
         if not self.draft4:
             return super()._draft()
         pos = self.pos[:DEPTH]

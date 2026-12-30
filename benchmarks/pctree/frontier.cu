@@ -10,7 +10,11 @@ using BF = __nv_bfloat16;
 #ifndef PCTREE_SHORTLIST
 #define PCTREE_SHORTLIST 768
 #endif
-constexpr int W = 32, D = 15, M = PCTREE_SHORTLIST, R = M / W;
+#ifndef PCTREE_DEPTH
+#define PCTREE_DEPTH 15
+#endif
+static_assert(PCTREE_DEPTH == 15 || PCTREE_DEPTH == 31);
+constexpr int W = 32, D = PCTREE_DEPTH, M = PCTREE_SHORTLIST, R = M / W;
 static_assert(M >= W && M % W == 0);
 constexpr unsigned ALL = ~0u;
 

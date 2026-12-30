@@ -14,3 +14,4 @@ compile ../pctree/frontier bucket -DPCTREE_SHORTLIST=512
 compile ../pctree/diagnostics/extend extend -DPCTREE_SHORTLIST=512
 compile diagnostics/rows rows
 compile diagnostics/tree tree -DPCTREE_SHORTLIST=512
+compile ../pctree/diagnostics/extend spine -DPCTREE_SHORTLIST=128 -DPCTREE_DEPTH=31

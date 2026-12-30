@@ -18,7 +18,7 @@ def rank(scores, ids, target):
     return torch.where(found.any(-1), above.sum(-1) + 1, 0)
 
 
-def ranks(seq, ids, values, weights):
+def ranks(seq, ids, values, weights, *, queries=None):
     """Teacher force one parent per depth after recording all live lists.
 
     The tree computes every parent-child product at once. Here a BF16
@@ -35,12 +35,18 @@ def ranks(seq, ids, values, weights):
         chunk = slice(i, i + 16)
         keys = right[ids[chunk]].flatten(0, 1)
         previous = left[window[chunk, :-1]].flatten(0, 1)
+        if queries is not None:
+            # DSpine's last bridge gates a token-dependent value with the
+            # current forecast query. Reconstruct just the true parent.
+            key, value = previous.float().chunk(2, dim=-1)
+            q = queries[chunk].flatten(0, 1)
+            previous = (torch.sigmoid(q + key) * value).to(keys.dtype)
         bias = torch.bmm(keys, previous[..., None]).view_as(values[chunk])
         corrected.append(rank(base[chunk] + bias.float(), ids[chunk], window[chunk, 1:]))
     return plain.tolist(), torch.cat(corrected).tolist()
 
 
-def count_paths(trace, ranks, *, top=None, rescue=None):
+def count_paths(trace, ranks, *, top=None, rescue=None, depth=DEPTH):
     """Replay hypothetical choices on a fixed stream. Always keep the last target decision."""
     i = passes = 0
     while i < len(trace):
@@ -48,7 +54,7 @@ def count_paths(trace, ranks, *, top=None, rescue=None):
         if copy:
             i += copy
         else:
-            room = min(DEPTH, len(trace) - i - 1)
+            room = min(depth, len(trace) - i - 1)
             if rescue is not None:
                 # Spend one extra edge exactly where the live path ended.
                 end = sum(slot < WIDTH for slot in path)
@@ -72,24 +78,29 @@ class Coverage:
         self.early = Counter()
         self.steps = 0
 
-    def observe(self, trace, row, seq, ids, values, weights):
-        plain, conditioned = ranks(seq, ids, values, weights)
-        self.add(trace, row, plain, conditioned, ids.size(-1))
+    def observe(self, trace, row, seq, ids, values, weights, *, queries=None):
+        plain, conditioned = ranks(seq, ids, values, weights, queries=queries)
+        self.add(trace, row, plain, conditioned, ids.size(-1), depth=ids.size(1))
+        return conditioned
 
-    def add(self, trace, row, plain, conditioned, width):
+    def add(self, trace, row, plain, conditioned, width, *, depth=DEPTH):
         self.steps += len(trace)
-        self.passes["unconditioned_chain"] += count_paths(trace, plain, top=1)
-        self.passes["conditioned_chain"] += count_paths(trace, conditioned, top=1)
+        self.passes["unconditioned_chain"] += count_paths(trace, plain, top=1, depth=depth)
+        self.passes["conditioned_chain"] += count_paths(trace, conditioned, top=1, depth=depth)
         for k in (2, 4, width):
-            self.passes[f"perfect_choice_top_{k}"] += count_paths(trace, conditioned, top=k)
-            self.passes[f"repair_one_top_{k}"] += count_paths(trace, conditioned, rescue=k)
-        self.passes["perfect_15"] += count_paths(trace, conditioned)
+            self.passes[f"perfect_choice_top_{k}"] += count_paths(
+                trace, conditioned, top=k, depth=depth
+            )
+            self.passes[f"repair_one_top_{k}"] += count_paths(
+                trace, conditioned, rescue=k, depth=depth
+            )
+        self.passes[f"perfect_{depth}"] += count_paths(trace, conditioned, depth=depth)
         i = 0
         for n in row["block_lengths"]:
             path, copy = trace[i]
             if n != (copy or 1 + sum(slot < WIDTH for slot in path)):
                 raise ValueError("Replay no longer follows measured tree")
-            if not copy and i + n < len(trace) and n <= DEPTH:
+            if not copy and i + n < len(trace) and n <= depth:
                 r = conditioned[i][n - 1]
                 if r <= 2:
                     bucket = ("missing", "1", "2")[r]

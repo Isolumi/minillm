@@ -65,3 +65,21 @@ probe forced forced --policies compact target4 draft4 both4 quick4 \
 [Trees](trees.py) measures complete requests at 16, 32, 48 and 64 slots. A slot includes the root, which is already known. To reserve 64 positions for verifier scratch, all variants in this diagnostic warm up with a 96-token limit. The timed prompts retain their 512-token limit. The 16-slot path caps prompt copies at 15 guesses. The 32-slot diagnostic checks the compact planner's accepted path as well as the reply. [Paths](paths.py) compares sibling branches with a single parent-conditioned chain. Its independent control computes the same candidate set, then removes the parent-dependent score before ranking tree edges. Every run checks all emitted tokens and stop IDs.
 
 [Forced replay](../forced.py) substitutes the FP16 decision just before the path walk. The draft and all target projections still run. This holds the text fixed across numerical policies to separate changes in acceptance and pass cost from changes in what Qwen says.
+
+## Keep Qwen fixed and change the draft model
+
+The [DSpine experiment](../spine.py) uses [Tencent's causal draft checkpoint](https://huggingface.co/tencent/Qwen3-8B-DSpine-b16/tree/bdf1fb7373e72ef19139f66b4b259b9cac49bee6). Fit the Qwen and DSpark projections above first. Download only weights and configuration. The loader checks the file digests, feature layers, mask token and causal attention flag.
+
+```bash
+.venv/bin/hf download tencent/Qwen3-8B-DSpine-b16 \
+    --revision bdf1fb7373e72ef19139f66b4b259b9cac49bee6 \
+    --include config.json model.safetensors --local-dir "$work/spine"
+"$py" -m benchmarks.nvfp4.spine_basis "${paths[@]}" --out "$work/spine.safetensors"
+"$py" -m pytest -q tests/test_nvfp4_spine.py tests/test_nvfp4_widths.py
+probe benchmark change-draft --suite mix --policies quick4 spine4
+probe headroom spine-room --policy spine4 "$work/change-draft.json" --widths "$work/widths.json"
+```
+
+* `quick4` uses DSpark with 15 predictions and a 512-token shortlist at each depth.
+* `spine4` uses one known token and 31 predictions. This extrapolates the b16 checkpoint beyond its training block size. The learned bridge passes the previous position's predicted features to each new position at every draft layer. At the last bridge the planner scores each possible parent separately. A rank-1,536 projection proposes 128 candidates per position. We fit it once on 60 development prompts.
+* Both versions verify 32 rows. A deeper path leaves fewer slots for alternatives. The 98,304-ID proposal vocabulary is shared. The target's full output vocabulary, weights, prompt path and verification kernels stay fixed. Compare the token sequences including stop IDs, then compare time and accepted path lengths. A change of proposer alone should preserve every target decision.

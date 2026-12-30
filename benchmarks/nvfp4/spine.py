@@ -1,0 +1,284 @@
+"""DSpine proposals for the same 32-slot Qwen verifier.
+
+The b16 checkpoint has causal draft attention. We extrapolate it to one
+anchor plus 31 future positions. Only verified tokens enter the prefix.
+"""
+
+import copy
+import ctypes as C
+import hashlib
+import json
+
+import torch
+import torch.nn.functional as F
+import triton
+import triton.language as tl
+from safetensors.torch import load_file
+
+from benchmarks.forktree import kernels as K
+from benchmarks.forktree.engine import BF, FP
+from benchmarks.forktree.native import WIDTH, Search, check, pointers
+from benchmarks.forktree.prepare import verify
+from benchmarks.pctree.parallel import COMPACT
+
+from .attention import draft
+from .engine import Block
+from .matrix import Matrix
+
+MODEL = "tencent/Qwen3-8B-DSpine-b16"
+REVISION = "bdf1fb7373e72ef19139f66b4b259b9cac49bee6"
+HASHES = {
+    "config.json": "77b77b060cdacd740e1b719c1154cf3dc5a719d070a0fd13c58469c623254286",
+    "model.safetensors": "76414e36946fc8bf4b7875c1b0152b3a360830c9c4286872348cdd912623fd0f",
+}
+DEPTH = 31
+BUCKETS = 64
+SHORTLIST = BUCKETS * 2
+RANK = 1536
+
+
+@triton.jit
+def _unit(x, y, rms):
+    r = tl.program_id(0)
+    ix = r * 4096 + tl.arange(0, 4096)
+    v = tl.load(x + ix).to(tl.float32)
+    scale = tl.sqrt(tl.maximum(tl.sum(v * v, 0) / 4096.0, 1.0e-38))
+    tl.store(y + ix, v / (scale + 1.0e-6))
+    tl.store(rms + r, scale)
+
+
+@triton.jit
+def _code(y, book, root):
+    r = tl.program_id(0)
+    i = tl.arange(0, 1024)
+    if r == 0:
+        idx = tl.load(root).to(tl.int32)
+        z = tl.load(book + idx * 1024 + i).to(tl.float32) * 32.0
+    else:
+        v = tl.load(y + r * 1024 + i).to(tl.float32)
+        z = v * 32.0 / (tl.sqrt(tl.sum(v * v, 0)) + 1.0e-6)
+    tl.store(y + r * 1024 + i, z)
+
+
+@triton.jit
+def _message(a, b, m, qry):
+    # A learned gate controls the message from the preceding position.
+    r = tl.program_id(0)
+    d = tl.arange(0, 512)
+    if r == 0:
+        tl.store(m + d, tl.full((512,), 0.0, tl.float32))
+    else:
+        q = tl.load(a + r * 1536 + d).to(tl.float32) + tl.load(b + d).to(tl.float32)
+        k = tl.load(a + r * 1536 - 1024 + d).to(tl.float32)
+        v = tl.load(a + r * 1536 - 512 + d).to(tl.float32)
+        out = tl.sigmoid(q + k) * v
+        tl.store(m + r * 512 + d, out)
+        if qry is not None:
+            tl.store(qry + (r - 1) * 512 + d, q)
+
+
+@triton.jit
+def _inject(x, rms, delta):
+    p = tl.program_id(0)
+    i = p * 512 + tl.arange(0, 512)
+    z = tl.load(x + i).to(tl.float32) + tl.load(rms + p // 8) * tl.load(delta + i).to(tl.float32)
+    tl.store(x + i, z)
+
+
+@triton.jit
+def _edges(root, ids, send, gains, qry, mout, gout, N: tl.constexpr):
+    r = tl.program_id(0)
+    d = tl.arange(0, 512)
+    sender = tl.load(root) if r < N else tl.load(ids + r - N)
+    tok = tl.load(ids + r).to(tl.int32)
+    i = sender.to(tl.int32) * 1024 + d
+    z = tl.load(send + i).to(tl.float32)
+    v = tl.load(send + i + 512).to(tl.float32)
+    q = tl.load(qry + r // N * 512 + d)
+    x = (tl.sigmoid(q + z) * v).to(tl.bfloat16)
+    tl.store(mout + r * 512 + d, x)
+    tl.store(gout + r * 512 + d, tl.load(gains + tok * 512 + d))
+
+
+@triton.jit
+def _base_score(raw, gain, head, ids, out, N: tl.constexpr):
+    r = tl.program_id(0)
+    d = tl.arange(0, 4096)
+    token = tl.load(ids + r).to(tl.int32)
+    u = tl.load(raw + r // N * 4096 + d).to(tl.float32) * tl.load(gain + d).to(tl.float32)
+    w = tl.load(head + token * 4096 + d).to(tl.float32)
+    tl.store(out + r, tl.sum(u * w, 0))
+
+
+@triton.jit
+def _proposal_ids(X, Map, Ids, Scores, G: tl.constexpr, PER: tl.constexpr, T: tl.constexpr):
+    # Select the two largest scores per vocabulary bucket.
+    group = tl.program_id(0)
+    j = tl.arange(0, T)
+    N = 98304 // G
+    beg = group * N
+    raw = tl.load(X + beg + j, j < N, 0.0)
+    bits = raw.to(tl.bfloat16).to(tl.uint16, bitcast=True).to(tl.int32)
+    bits = tl.where(bits == 32768, 0, bits)
+    mag = tl.where(bits >= 32768, bits ^ 65535, bits + 32768)
+    v = tl.where(j < N, (mag << 13) + (8191 - j), 0)
+    for i in tl.static_range(PER):
+        rank = 8191 - (tl.max(v, 0) & 8191)
+        tl.store(Ids + group * PER + i, tl.load(Map + (group % G) * N + rank))
+        tl.store(Scores + group * PER + i, tl.load(X + beg + rank))
+        v = tl.where(j == rank, 0, v)
+
+
+class Tree(Search):
+    def __init__(self, p, work):
+        super().__init__(p.products.lib, None)
+        self.plan_lib = C.CDLL(str((work / "spine.so").resolve()))
+        self.plan_lib.setup.argtypes = [C.c_int] * 3
+        self.plan_lib.plan_tree.argtypes = [C.c_void_p] * 7 + [C.c_int, C.c_float]
+        check(self.plan_lib.setup(WIDTH, DEPTH, SHORTLIST))
+
+    def plan(self, root, ids, values, bias, tree, *, query):
+        if (
+            root.numel() < 1
+            or root.dtype != torch.long
+            or tree.shape != (3, WIDTH)
+            or tree.dtype != torch.long
+            or ids.shape != (DEPTH, SHORTLIST)
+            or ids.shape != values.shape
+            or bias.shape != (DEPTH, SHORTLIST, SHORTLIST)
+            or query.shape != (DEPTH, 512)
+            or query.dtype != torch.float32
+            or ids.dtype != torch.long
+            or bias.dtype != BF
+            or values.dtype != BF
+        ):
+            raise ValueError("Unexpected conditional draft dimensions")
+        check(
+            self.plan_lib.plan_tree(
+                *pointers(root, ids, values, bias, tree, self.parents), WIDTH - 1, 1.4
+            )
+        )
+
+
+class Draft:
+    def __init__(self, p, raw, work, fit):
+        bridge = {
+            k.split(".", 1)[1]: v.cuda()
+            for k, v in raw.items()
+            if k.startswith("selected_prefix_bridge.")
+        }
+        self.reads = [*bridge["early_read_weights"], bridge["read_weight"]]
+        self.writes = bridge["feature_write_weights"]
+        self.code = bridge["codebook"]
+        self.packed = torch.cat(
+            [bridge[k + ".weight"] for k in ("gate", "predecessor_gate", "prev")]
+        )
+        self.bias = bridge["gate.bias"]
+        # Factor the sender and receiver terms so each pair of adjacent
+        # shortlists can be scored by one batched matrix multiplication.
+        self.send = F.linear(self.code * 32, self.packed[512:])
+        self.gains = torch.cat(
+            [(b.to(BF) * p.final_norm) @ self.writes[4] for b in p.head.split(8192)]
+        )
+        self.search = Tree(p, work)
+        weight = p.head.index_select(0, p.mapping)
+        self.features = None
+        if fit:
+            scale = 768
+        else:
+            path = work / "spine.safetensors"
+            self.signature = hashlib.sha256(path.read_bytes()).hexdigest()
+            basis = load_file(path, device="cuda")
+            self.features = basis["project"]
+            if (
+                self.features.shape != (4096, RANK)
+                or self.features.dtype != BF
+                or basis["dual"].shape != (4096, RANK)
+                or basis["dual"].dtype != FP
+            ):
+                raise ValueError("Unexpected DSpine basis")
+            weight = weight @ basis["dual"]
+            scale = basis["amax"].item()
+        self.head = Matrix(p.head4.lib, weight, WIDTH, scale).streamed()
+
+    def bridge(self, x, i, root):
+        a = x[0]
+        unit = torch.empty_like(a)
+        rms = torch.empty(WIDTH, device=a.device, dtype=torch.float32)
+        _unit[(WIDTH,)](a, unit, rms, num_warps=8)
+        code = F.linear(unit, self.reads[i])
+        _code[(WIDTH,)](code, self.code, root, num_warps=4)
+        values = F.linear(code, self.packed)
+        messages = torch.empty((WIDTH, 512), device=a.device, dtype=BF)
+        query = torch.empty((DEPTH, 512), device=a.device, dtype=torch.float32) if i == 4 else None
+        _message[(WIDTH,)](values, self.bias, messages, query, num_warps=2)
+        delta = F.linear(messages, self.writes[i])
+        _inject[(WIDTH * 8,)](a, rms, delta, num_warps=2)
+        return unit[1:], query
+
+    def propose(self, p):
+        rot = [r.index_select(1, p.pos) for r in p.rot[BF]]
+        x = F.embedding(p.buf, p.embedding).to(BF)
+        for i, (layer, block) in enumerate(zip(p.dlayers, p.draft_blocks, strict=True)):
+            packed, _ = block.qkv.norm(x, layer.before)
+            q = K.qkv(packed.to(BF), layer.norms, rot, p.pos, layer.cache)
+            y = draft(q, layer.cache, p.pos, causal=True)
+            x = x + block.out.project(y.view(WIDTH, -1)).to(BF)
+            up, _ = block.gate_up.norm(x, layer.after)
+            x = x + block.down.gate(up).to(BF)
+            state, query = self.bridge(x, i, p.buf)
+        hidden = K.draft_norm(x, p.final_norm)[0]
+        if self.features is None:
+            self.activations = hidden[1:]
+        projected = hidden @ self.features if self.features is not None else hidden
+        approximate = self.head.project(projected)[0, 1:]
+        ids = torch.empty((DEPTH, SHORTLIST), device=x.device, dtype=torch.long)
+        scores = torch.empty_like(ids, dtype=BF)
+        _proposal_ids[(DEPTH * BUCKETS,)](
+            approximate,
+            p.mapping,
+            ids,
+            scores,
+            BUCKETS,
+            2,
+            triton.next_power_of_2(COMPACT // BUCKETS),
+            num_warps=2,
+        )
+        left = torch.empty((DEPTH, SHORTLIST, 512), device=x.device, dtype=BF)
+        right = torch.empty_like(left)
+        grid = (DEPTH * SHORTLIST,)
+        _edges[grid](p.buf, ids, self.send, self.gains, query, left, right, SHORTLIST, num_warps=4)
+        # The last bridge is recomputed for each possible parent. The
+        # unconditioned term therefore uses the state before this bridge.
+        _base_score[grid](state, p.final_norm, p.head, ids, scores, SHORTLIST, num_warps=4)
+        bias = torch.bmm(left, right.transpose(1, 2))
+        p.search.plan(p.buf, ids, scores, bias, p.tree, query=query)
+
+
+def install(base, work, *, fit=False):
+    path = work / "spine"
+    for file, sha in HASHES.items():
+        verify(path / file, sha)
+    cfg = json.loads((path / "config.json").read_bytes())["dflash_config"]
+    if (
+        cfg["target_layer_ids"] != base.features
+        or cfg["mask_token_id"] != base.mask
+        or not cfg["draft_block_causal"]
+    ):
+        raise ValueError("Incompatible DSpine features or mask")
+    raw = load_file(path / "model.safetensors", device="cpu")
+    p = copy.copy(base)
+    p.install_backbone(raw, 16)
+    p.buf = torch.full((1, WIDTH), p.mask, device="cuda", dtype=torch.long)
+    lib = base.head4.lib
+    p.draft_blocks = []
+    for i in range(5):
+
+        def read(name, i=i):
+            return raw[f"layers.{i}.{name}"].to("cuda", FP)
+
+        p.draft_blocks.append(Block.pack(lib, read, WIDTH, (96, 96, 96, 640)))
+    p.feature4 = Matrix(lib, p.fc.half(), WIDTH, 1300)
+    p.context4 = Matrix(lib, p.kv.half(), WIDTH, 192)
+    p.spine = Draft(p, raw, work, fit)
+    return p
