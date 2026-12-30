@@ -27,6 +27,9 @@ def arguments(cli):
     cli.add_argument("--shared-head", action="store_true")
     cli.add_argument("--draft-vocab", type=int, choices=REDUCED)
     cli.add_argument(
+        "--joint-ranking", action="store_true", help="Rank by both Markov tables and ID"
+    )
+    cli.add_argument(
         "--draft-head",
         choices=("fp8", "nvfp4"),
         help="Ask vLLM to quantize only the draft copy of a shared BF16 LM head",
@@ -53,6 +56,10 @@ def arguments(cli):
     )
 
 
+def draft_suffix(size, joint):
+    return f"{size}_joint" if joint else str(size)
+
+
 def name_for(args):
     base = f"v_ds_{args.length}_{args.topk}_{args.precision}"
     if args.variant != "interactivity":
@@ -66,11 +73,15 @@ def name_for(args):
     if args.draft_head:
         base += f"_drafthead_{args.draft_head}"
     if args.draft_vocab:
-        base += f"_vocab_{args.draft_vocab}"
+        base += f"_vocab_{draft_suffix(args.draft_vocab, args.joint_ranking)}"
     return f"{base}_shared" if args.shared_head else base
 
 
 def selected(args, **options):
+    if args.joint_ranking:
+        if not args.draft_vocab:
+            raise ValueError("Joint ranking requires a reduced vocabulary")
+        options["joint_ranking"] = True
     if args.draft_vocab:
         if args.shared_head or args.precision != "fp8":
             raise ValueError("A reduced vocabulary requires its own FP8-draft checkpoint")
@@ -112,6 +123,7 @@ def load(
     shared_head=False,
     draft_head=None,
     draft_vocab=None,
+    joint_ranking=False,
     matched=False,
     capacity=1152,
     trace=False,
@@ -121,9 +133,12 @@ def load(
 
     draft = "shared_dspark" if shared_head else "flat_dspark"
     if draft_vocab:
-        draft = f"vocab_dspark_{draft_vocab}"
+        draft = f"vocab_dspark_{draft_suffix(draft_vocab, joint_ranking)}"
         selection = json.loads((path / draft / "selection.json").read_bytes())
-        if selection["draft_vocab_size"] != draft_vocab:
+        if (
+            selection["draft_vocab_size"] != draft_vocab
+            or selection.get("joint_ranking", False) != joint_ranking
+        ):
             raise ValueError("Wrong draft vocabulary")
     target = path / ("nv_kv16" if lm_head == "bf16" else f"nv_kv16_head_{lm_head}")
     if matched:

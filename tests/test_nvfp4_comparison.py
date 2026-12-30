@@ -808,3 +808,25 @@ def test_reduced_dspark_vocabulary_aligns_successor_tables_and_keeps_both_stops(
     args.shared_head = True
     with pytest.raises(ValueError, match="own FP8-draft"):
         rival.selected(args)
+
+
+def test_joint_vocabulary_includes_both_stops_and_a_large_successor(tmp_path):
+    import argparse
+
+    import torch
+
+    from benchmarks.nvfp4.comparison import prune
+
+    left = torch.ones(1024, 1)
+    right = torch.zeros_like(left)
+    right[997] = 20
+    ids = prune.joint_ids(left, right, [1000, 1001], 8)
+    assert ids.tolist() == [0, 1, 2, 3, 4, 997, 1000, 1001]
+
+    parser = argparse.ArgumentParser()
+    rival.arguments(parser)
+    args = parser.parse_args(["--path", str(tmp_path), "--out", "out", "--joint-ranking"])
+    with pytest.raises(ValueError, match="requires a reduced vocabulary"):
+        rival.selected(args)
+    args.draft_vocab = 32768
+    assert rival.name_for(args).endswith("_vocab_32768_joint")

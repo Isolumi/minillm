@@ -169,6 +169,17 @@ done
 
 The exporter shares the unchanged backbone across these six directories via symlinks. Keep them together. Compare the leading pilots on `--groups instructions math` with a full-vocabulary control that omits `--draft-vocab`. Record the separate checkpoint digests, acceptance and time per pass. A 30-prompt pilot alone cannot establish a speedup.
 
+For a second ranking, standardize the row norms of both Markov tables and the negative log of one plus the token ID. Weight these features by 1, 2 and 0.5 respectively. This favors tokens with a strong effect as successors and tokens with smaller IDs. We chose the coefficients using development coverage. Check the resulting speed directly, since high coverage alone does not imply longer accepted paths.
+
+```bash
+"$py" -m benchmarks.nvfp4.comparison.prune --path "$rival" \
+    --joint-ranking --sizes 16384 32768 49152 65536
+for rows in 16384 32768 49152 65536; do
+    "${v[@]}" --variant noasync --lm-head nv4 --draft-vocab "$rows" --joint-ranking \
+        --groups pilot_instructions pilot_math --out "$work/competitors"
+done
+```
+
 ### Swap decoder weights between runtimes
 
 [Export](comparison/matched.py) MiniLLM's 252 calibrated projections into the NVIDIA checkpoint layout. [Load](comparison/crossover.py) the original NVIDIA projections in MiniLLM as the reverse check. The converters preserve E2M1 codes and E4M3 group factors, including signed zeros. The exported global weight scales use the FP32 format of the checkpoint. QKV and gate/up matrices can share a scale in both directions.
