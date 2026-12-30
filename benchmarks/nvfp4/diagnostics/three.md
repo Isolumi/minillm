@@ -23,6 +23,20 @@ done
 
 The benchmark rotates the run order for each prompt. It always includes `prompt_tiles4`, the four-bit control. Use `--plans kl12 all` to run only a subset alongside it. Replay scores the recorded sequences as linear causal chains, including the terminal decisions, and fails on a discrepancy. That checks the tree implementation against its own verifier. Compare with the original FP16 checkpoint separately for model quality.
 
+## Could we just pack the existing weights?
+
+Run the [code histogram](entropy.py) on the CPU with the **original four-bit** calibration.
+
+```bash
+"$py" -m benchmarks.nvfp4.diagnostics.entropy --work "$work" --out "$work/entropy.json"
+```
+
+We counted 5,308,416 tiles in the MLP projections. Every tile used more than eight distinct values, even after merging positive and negative zero. Letting each group of 16 weights pick its own eight values covers 16.05% of groups, before accounting for the table itself. Only 90 of 339,738,624 groups already fit the fixed levels used by `three.cu`.
+
+The measured entropy was 3.846 bits per MLP weight after merging zeros, or 3.845 bits when coding adjacent pairs. At the latter rate the weight stream would shrink by 105 MB per pass. This estimate assumes independent pairs, free tables, free decoding and no alignment overhead. More complex dependencies could yield a different rate.
+
+Each matrix gets a separate histogram. Summaries weight each rate by the number of coefficients. The `all` summary includes attention and skips the precomputed first QKV. Neither summary counts scale bytes. The report keeps both zeros in `entropy_raw`. The `mag4` and `sy8` fields allow any four magnitudes or eight signed values per group. The `tile_` variants require one shared table per 1,024 weights. The `fits1467` field allows ±0.5, ±2, ±4 and ±6. The `fits123m4` field uses the restricted levels in this experiment. A seven-bit index into the 128 most frequent pairs misses the fraction shown in `pair_outside_128`.
+
 ## Which projections change?
 
 Every gate/up pair has twice as many weights as a down projection. Count a pair as two units and a down projection as one. The 36 layers have a total budget of 108 units. The [plan definitions](three.py) use zero-based layer indices. Each trial records the full lists and actual MLP weight and scale bytes.
