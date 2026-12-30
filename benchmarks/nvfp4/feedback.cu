@@ -6,9 +6,10 @@
 // Solve one pre-ordered group of 16 input channels for all output rows.
 // W has already received the error feedback from every previous group.
 // R is upper triangular with R.T @ R = inverse(damped activation gram).
-template <int CAND>
-__global__ void solve(float *w, const float *r, float *e, unsigned *out, uint8_t *scales, int n,
-                      int k, int start, int block, int offset, float inverse) {
+template <int CAND, bool Table>
+__device__ __forceinline__ void solve_group(float *w, const float *r, float *e, unsigned *out,
+                                            uint8_t *scales, int n, int k, int start, int block,
+                                            int offset, float inverse, uint4 table) {
     int row = (blockIdx.x * blockDim.x + threadIdx.x) / CAND;
     int id = threadIdx.x % CAND;
     if (row >= n)
@@ -21,7 +22,10 @@ __global__ void solve(float *w, const float *r, float *e, unsigned *out, uint8_t
         a[j] = x;
     }
     __nv_fp8_e4m3 s(fmaxf(peak * (inverse / 6.f), 1.f / 512));
-    s.__x = min(126, max(1, int(s.__x) + id - 5));
+    if constexpr (Table)
+        s.__x = reinterpret_cast<const unsigned char *>(&table)[id];
+    else
+        s.__x = min(126, max(1, int(s.__x) + id - 5));
     float scale = float(s) / inverse, inv = inverse / float(s), cost = 0;
     unsigned code[2] = {};
 #pragma unroll
@@ -55,6 +59,12 @@ __global__ void solve(float *w, const float *r, float *e, unsigned *out, uint8_t
     scales[tile * 64 + row % 8 * 8 + high * 4 + group % 4] = s.__x;
     out[base] = code[0];
     out[base + 4] = code[1];
+}
+
+template <int CAND>
+__global__ void solve(float *w, const float *r, float *e, unsigned *out, uint8_t *scales, int n,
+                      int k, int start, int block, int offset, float inverse) {
+    solve_group<CAND, false>(w, r, e, out, scales, n, k, start, block, offset, inverse, {});
 }
 extern "C" int feedback(cudaStream_t stream, float *w, const float *r, float *e, unsigned *out,
                         uint8_t *scales, int n, int k, int start, int block, int offset,

@@ -105,6 +105,19 @@ done
 
 [Headroom](headroom.py) records what the draft would have proposed after **every** output prefix. It checks the 32-slot trace against every measured pass. A wider tree may leave a different prefix for the following pass. [Width pricing](diagnostics/prices.py) uses measured verification times at each cache length. [Recovery](diagnostics/recovery.py) asks what happens if we correctly add one more draft token at a given fraction of misses. It follows the resulting prefixes all the way to the stop or token limit. The reported break-even cost is the extra time we could spend on **each new pass** before losing the gain. The recovery and routing estimates assume access to information unavailable at generation time. Keep them separate from live throughput.
 
+### Measure the cost of storing scale factors
+
+The [MLP scale trial](diagnostics/scales.py) uses a separate copy of each eligible projection. It selects 16 E4M3 scale values per matrix using the histogram of the original fitted scales. A dynamic program minimizes error in the integer codes with extra weight on the upper end of the range. A matrix stays unchanged if its mean squared code error exceeds 0.8. The experiment reruns the original weight calibration over those 16 values on the same 60 development prompts.
+
+```bash
+levels=("$py" -m benchmarks.nvfp4.diagnostics.scales "${paths[@]}")
+"${levels[@]}" --dev "$work/dev.json"
+"${levels[@]}" --out "$work/dictionary-mix.json"
+"${levels[@]}" --projections down --offset 1 --out "$work/dictionaryd-mix.json"
+```
+
+Compare `spine4` and `refit` to see how changing the available scales affects replies and acceptance. Both use one byte per scale. Compare `refit` and `compressed` to isolate the cost of moving that data. The latter reads two four-bit indices per byte and [expands them in registers](diagnostics/levels.cu). The test requires identical tokens, stops and pass boundaries for those two runs. The MLP byte count covers packed weight tensors and their scale arrays, excluding the 16-byte tables passed as kernel arguments. It measures the logical storage of one model, even though all three configurations share GPU memory in this experiment.
+
 ## Compare against vLLM
 
 The rival uses a separate Python 3.12 environment. The measured installation had vLLM 0.36.0, PyTorch 2.14.0, Triton 3.8.0, Transformers 5.27.1 and FlashInfer 0.7.6.post1. Copy only the requested NVIDIA files, since staging creates symlinks to the source weights. Keep that directory available throughout testing.

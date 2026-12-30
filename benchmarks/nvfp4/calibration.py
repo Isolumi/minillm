@@ -128,7 +128,7 @@ def calibrate(model, work, seq, *, head_only=False, projection=fit_output, obser
 
         def project(name, w, x, result=result, index=i):
             if observe is not None:
-                observe(index, name, x, pos)
+                observe(index, name, x, pos, w)
             if head_only:
                 return F.linear(x, w)
             for suffix, tensor in zip(("bits", "scales", "global"), fit(lib, x, w), strict=True):

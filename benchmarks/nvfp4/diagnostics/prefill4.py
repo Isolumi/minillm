@@ -33,7 +33,7 @@ def ranges(args, inputs):
     seq = [v["prompt"] for g, count in SPLIT.items() for v in inputs[g][:count]]
     result = {}
 
-    def observe(i, name, x, pos):
+    def observe(i, name, x, pos, _weight):
         row = x.abs().amax(dim=1)
         result[f"{i}.{name}"] = [float(row[pos == 0].max()), float(row[pos > 0].max())]
 

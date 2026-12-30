@@ -7,6 +7,7 @@
 #include <cuda_fp8.h>
 #include <cuda_runtime.h>
 #include <math_constants.h>
+#include <type_traits>
 
 template <class T> struct alignas(16) Block {
     T values[16];
@@ -272,10 +273,10 @@ template <bool Stream> __device__ __forceinline__ uint2 read_scales(const uint2 
 }
 // One CTA computes M rows by N columns, splitting K across Warps.
 // A 16-column weight tile provides two 8-column B fragments.
-template <int M, int N, int Warps, int Unroll, bool Stream, bool Pair>
+template <int M, int N, int Warps, int Unroll, bool Stream, bool Pair, class Scales>
 __device__ __forceinline__ void
 accumulate(const uint4 *__restrict__ x, const unsigned *__restrict__ sx,
-           const uint4 *__restrict__ w, const unsigned *__restrict__ sw, int k,
+           const uint4 *__restrict__ w, Scales sw, int k,
            float4 (&acc)[M / 16][N / 16][2]) {
     constexpr int A = M / 16, B = N / 16;
     int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
@@ -293,7 +294,12 @@ accumulate(const uint4 *__restrict__ x, const unsigned *__restrict__ sx,
             int col = Pair ? blockIdx.x + j * (12288 / 16) : blockIdx.x * B + j;
             int pos = col * tiles + z;
             bv[j] = once<Stream>(w + pos * 32 + lane);
-            bs[j] = read_scales<Stream>(reinterpret_cast<const uint2 *>(sw + pos * 16 + 2 * group));
+            if constexpr (std::is_pointer_v<Scales>) {
+                auto p = reinterpret_cast<const uint2 *>(sw + pos * 16 + 2 * group);
+                bs[j] = read_scales<Stream>(p);
+            } else {
+                bs[j] = sw.read(pos, group);
+            }
         }
 #pragma unroll
         for (int i = 0; i < A; i++) {
@@ -366,10 +372,10 @@ __global__ void product(const uint4 *__restrict__ x, const unsigned *__restrict_
 // These three target shapes use eight warps per tile. Let the warps
 // share the epilogue instead of serializing all the additions in warp 0.
 // Each result is still reduced from warp 0 to 7, in that order.
-template <int N, int K, int Unroll, int M = 32>
-__global__ void distributed(const uint4 *__restrict__ x, const unsigned *__restrict__ sx,
-                            const uint4 *__restrict__ w, const unsigned *__restrict__ sw, half *y,
-                            int n, float alpha) {
+template <int N, int K, int Unroll, int M, class Scales>
+__device__ __forceinline__ void
+distributed_impl(const uint4 *__restrict__ x, const unsigned *__restrict__ sx,
+                 const uint4 *__restrict__ w, Scales sw, half *y, int n, float alpha) {
     constexpr int Warps = 8, B = N / 16;
     int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
     constexpr int A = M / 16, fragments = 2 * A * B;
@@ -400,13 +406,21 @@ __global__ void distributed(const uint4 *__restrict__ x, const unsigned *__restr
     *reinterpret_cast<half2 *>(dst + 8 * n) = __floats2half2_rn(a.z * alpha, a.w * alpha);
 }
 
+template <int N, int K, int Unroll, int M = 32>
+__global__ void distributed(const uint4 *__restrict__ x, const unsigned *__restrict__ sx,
+                            const uint4 *__restrict__ w, const unsigned *__restrict__ sw, half *y,
+                            int n, float alpha) {
+    distributed_impl<N, K, Unroll, M>(x, sx, w, sw, y, n, alpha);
+}
+
 // Replace the M x 24576 intermediate with M x 16 gate/up pairs per
 // CTA. Each pair rounds to FP16 at the original GEMM boundary. Preserve
 // the SiLU and multiplication rounding points before NVFP4 encoding.
-template <int M>
-__global__ void fused_mlp(const uint4 *__restrict__ x, const unsigned *__restrict__ sx,
-                          const uint4 *__restrict__ w, const unsigned *__restrict__ sw,
-                          unsigned *bits, uint8_t *scales, float inv, float alpha) {
+template <int M, class Scales>
+__device__ __forceinline__ void
+fused_mlp_impl(const uint4 *__restrict__ x, const unsigned *__restrict__ sx,
+               const uint4 *__restrict__ w, Scales sw, unsigned *bits, uint8_t *scales, float inv,
+               float alpha) {
     int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
     int group = lane / 4, sub = lane % 4;
     static_assert(M >= 16 && M <= 64 && M % 16 == 0);
@@ -445,6 +459,13 @@ __global__ void fused_mlp(const uint4 *__restrict__ x, const unsigned *__restric
         auto a = *reinterpret_cast<Block<half> *>(buf[threadIdx.x]);
         encode<false, true>(a, bits, scales, threadIdx.x, blockIdx.x, 12288, inv);
     }
+}
+
+template <int M>
+__global__ void fused_mlp(const uint4 *__restrict__ x, const unsigned *__restrict__ sx,
+                          const uint4 *__restrict__ w, const unsigned *__restrict__ sw,
+                          unsigned *bits, uint8_t *scales, float inv, float alpha) {
+    fused_mlp_impl<M>(x, sx, w, sw, bits, scales, inv, alpha);
 }
 
 extern "C" int gate_up(cudaStream_t s, const uint4 *x, const unsigned *sx, const uint4 *w,
