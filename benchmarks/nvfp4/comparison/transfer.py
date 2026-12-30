@@ -114,6 +114,22 @@ def report(args, samples, excluded):
 
 
 @torch.inference_mode()
+def measure(args, inputs, suite):
+    if args.policy == "reference":
+        p = Runner.from_pretrained(args.model, capacity=CONTEXT, rmsnorm="triton")
+        return evaluate(
+            {"reference": lambda x, n: (p.generate(x, n), {})},
+            suite,
+            inputs,
+            0,
+            args.out,
+            groups=tuple(inputs),
+        )
+    args.policies, args.suite, args.offset = [args.policy], suite, 0
+    return run(args, inputs=inputs)
+
+
+@torch.inference_mode()
 def main(args):
     if args.out.exists() or args.out.with_suffix(".partial").exists():
         raise FileExistsError(args.out)
@@ -122,18 +138,7 @@ def main(args):
     print(len(rows), excluded, Counter(r["category"] for r in rows))
     inputs = {GROUP: [{"index": r["index"], "prompt": r["prompt"]} for r in rows]}
     if args.mode == "run":
-        if args.policy == "reference":
-            p = Runner.from_pretrained(args.model, capacity=CONTEXT, rmsnorm="triton")
-            return evaluate(
-                {"reference": lambda x, n: (p.generate(x, n), {})},
-                GROUP,
-                inputs,
-                0,
-                args.out,
-                groups=(GROUP,),
-            )
-        args.policies, args.suite, args.offset = [args.policy], GROUP, 0
-        return run(args, inputs=inputs)
+        return measure(args, inputs, GROUP)
     payload = inputs if args.mode == "export" else report(args, rows, excluded)
     with args.out.open("x") as file:
         json.dump(payload, file, indent=2 if args.mode == "report" else None, allow_nan=False)
