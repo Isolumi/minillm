@@ -52,3 +52,28 @@ def test_splitting_does_not_leak_siblings_or_depend_on_where_a_pass_starts():
                     seen = value
                 else:
                     assert torch.equal(value, seen), (end, length, fork)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@torch.inference_mode()
+def test_split_draft_uses_only_the_prefix_through_each_query():
+    from benchmarks.nvfp4.attention import draft
+
+    rng = torch.Generator(device="cuda").manual_seed(5090)
+    opts = {"device": "cuda", "dtype": torch.bfloat16, "generator": rng}
+    q = torch.randn((1, 32, 32, 128), **opts)
+    scratch = Scratch()
+    for n in [0, 1, 31, 32, 981, 1023, 4096, 8191]:
+        pos = torch.arange(n, n + 32, device="cuda")
+        kv = torch.randn((2, n + 128, 8, 128), **opts)
+        kv[:, n + 32 :] = float("nan")
+        cache = SimpleNamespace(keys=kv[0], values=kv[1])
+        ref = draft(q, cache, pos, causal=True)
+        y = scratch.draft(q, cache, pos, causal=True)
+        assert y.shape == q.shape and y.dtype == q.dtype
+        assert float((ref.float() - y.float()).norm() / ref.float().norm()) < 0.006
+        # The second half of this draft cannot change the first half.
+        kv[:, n + 16 : n + 32].neg_()
+        again = scratch.draft(q, cache, pos, causal=True)
+        assert torch.equal(y[:, :16], again[:, :16])
+        assert not torch.equal(y[:, 16:], again[:, 16:])

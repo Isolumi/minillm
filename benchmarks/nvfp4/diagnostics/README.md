@@ -201,11 +201,16 @@ probe diagnostics.prefill4 paired-prefill --mode adjusted --suite mix
 probe diagnostics.prefill4 short-raw --mode raw --longest 1024
 probe diagnostics.prefill4 long-adjusted --mode adjusted --longest 8192
 probe diagnostics.prefill4 long-split --mode adjusted --longest 8192 --split
+probe diagnostics.prefill4 both-split --mode adjusted --longest 8192 --split --split-draft
 ```
 
 The `raw` control uses the decode activation ranges. Check the down projection of layer 7 (array index 6). Position zero in the prompt can produce much larger activations than later tokens. On the development prompts its FP16 peak was 10,728, while the decoder range extended to 28.16. Saturating that input damaged long-prompt retrieval.
 
 The `adjusted` mode observes FP16 projection inputs on the original 60 development prompts with no continuations. It raises each activation ceiling to at least 1.5 times the observed maximum. The `seventh` and `mixed` modes keep layer 7 or the initial seven layers in FP8. These are different numerical targets. The short test alternates each with ordinary FP8 prefill. The long test checks the generated tokens against contiguous verification under the same numerical settings. Report position-level and whole-answer correctness separately.
+
+The `--split-draft` flag applies the same idea to DSpine's five layers. All four query heads at each of 32 positions share KV tiles. Each block covers one of 32 partitions of the causal prefix. A second kernel merges the partial outputs using their softmax normalizers. The draft and verifier graphs run in sequence and reuse the same buffers.
+
+Compare `both-split` to `long-split` to isolate the proposal change. Check all returned IDs and stops. The tree shape and number of passes are free to change, and the target computation is fixed.
 
 ### Check how sensitive the long-prompt result is to the examples
 

@@ -117,13 +117,89 @@ def _suffix(
     tl.store(Y + rid * 128 + d, total / den)
 
 
+@triton.jit
+def _draft_parts(Q, K, V, Starts, Partial, Lse, S: tl.constexpr, M: tl.constexpr, T: tl.constexpr):
+    # At each position, four query heads share a KV head.
+    i = tl.arange(0, M)
+    s = tl.program_id(0)
+    h = tl.program_id(1)
+    d = tl.arange(0, 128)
+    idx = i // 4 * 32 + h * 4 + i % 4
+    last = tl.load(Starts).to(tl.int32)
+    q = tl.load(Q + idx[:, None] * 128 + d[None, :])
+    acc = tl.full((M, 128), 0.0, tl.float32)
+    mx = tl.full((M,), -1e30, tl.float32)
+    den = tl.full((M,), 0.0, tl.float32)
+    n = last + 32
+    hi = tl.cdiv(n, T)
+    # The last block can extend past the current graph's populated KV.
+    # Clamp before the load. A masked-out NaN in V could poison the dot.
+    for b in tl.range(s, hi, S):
+        key = b * T + tl.arange(0, T)
+        off = tl.minimum(key, n - 1)[:, None] * 1024 + h * 128 + d[None, :]
+        k = tl.load(K + off)
+        v = tl.load(V + off)
+        scores = tl.dot(q, tl.trans(k)) * 0.12751743082459868
+        scores = tl.where(key[None, :] <= last + i[:, None] // 4, scores, -float("inf"))
+        m = tl.maximum(mx, tl.max(scores, axis=1))
+        w = tl.exp2(scores - m[:, None])
+        r = tl.exp2(mx - m)
+        den = den * r + tl.sum(w, 1)
+        acc = tl.dot(w.to(tl.bfloat16), v, acc * r[:, None])
+        mx = m
+    at = s * 1024 + idx
+    tl.store(Partial + at[:, None] * 128 + d[None, :], acc / tl.maximum(den[:, None], 1.0))
+    tl.store(Lse + at, tl.where(den > 0, mx + tl.log2(den), -1e30))
+
+
+@triton.jit
+def _draft_merge(Partial, Lse, Y, S: tl.constexpr):
+    row = tl.program_id(0)
+    d = tl.arange(0, 128)
+    sp = tl.arange(0, S)
+    off = sp * 1024 + row
+    l = tl.load(Lse + off)
+    out = tl.load(Partial + off[:, None] * 128 + d[None, :])
+    w = tl.exp2(l - tl.max(l, 0))
+    tl.store(Y + row * 128 + d, tl.sum(out * w[:, None], axis=0) / tl.sum(w, axis=0))
+
+
 class Scratch:
-    """All 36 layers reuse this storage on the same stream."""
+    """All layers reuse this storage on the same stream."""
 
     def __init__(self):
         self.parts = torch.empty((SPLITS, 1024, 128), device="cuda", dtype=FP)
         self.stats = torch.empty((2, SPLITS, 1024), device="cuda", dtype=torch.float32)
         self.output = torch.empty((32, 4096), device="cuda", dtype=FP)
+
+    def draft(self, q, cache, pos, *, causal):
+        """Split DSpine's causal search across the prefix, retaining all 32 query rows."""
+        if not causal:
+            raise ValueError("The split draft expects causal DSpine attention")
+        _require(q, (1, 32, 32, 128), (torch.bfloat16,))
+        _require(pos, (32,), (torch.long,))
+        n = cache.keys.size(0)
+        if not 32 <= n <= 32768:
+            raise ValueError("Invalid KV capacity")
+        for t in (cache.keys, cache.values):
+            _require(t, (n, 8, 128), (torch.bfloat16,))
+        out = torch.empty_like(q)
+        lse = self.stats[0]
+        _draft_parts[(SPLITS, 8)](
+            q,
+            cache.keys,
+            cache.values,
+            pos,
+            self.parts,
+            lse,
+            SPLITS,
+            128,
+            TILE,
+            num_warps=4,
+            num_stages=2,
+        )
+        _draft_merge[(1024,)](self.parts, lse, out, SPLITS, num_warps=4, num_stages=1)
+        return out
 
     def apply(self, q, cache, pos, tree, paths):
         _require(q, (1, 32, 32, 128), (FP,))

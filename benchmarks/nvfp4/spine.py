@@ -163,6 +163,8 @@ class Tree(Search):
 
 
 class Draft:
+    attention = staticmethod(draft)
+
     def __init__(self, p, raw, work, fit):
         bridge = {
             k.split(".", 1)[1]: v.cuda()
@@ -225,7 +227,7 @@ class Draft:
         for i, (layer, block) in enumerate(zip(p.dlayers, p.draft_blocks, strict=True)):
             packed, _ = block.qkv.norm(x, layer.before)
             q = K.qkv(packed.to(BF), layer.norms, rot, pos, layer.cache)
-            y = draft(q, layer.cache, pos, causal=True)
+            y = self.attention(q, layer.cache, pos, causal=True)
             x = x + block.out.project(y.view(WIDTH, -1)).to(BF)
             up, _ = block.gate_up.norm(x, layer.after)
             x = x + block.down.gate(up).to(BF)

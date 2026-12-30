@@ -116,6 +116,11 @@ def long_trial(args, engine, control, packed, config, capacity):
         shared = Scratch()
         for block in engine.target_blocks:
             block.out = SplitProjection(block.out, shared)
+    if config["split_draft"]:
+        # The two graphs run serially. All 41 layers can share one set of buffers.
+        if not args.split:
+            shared = Scratch()
+        engine.depth.spine.attention = shared.draft
     p = variant(engine, control, "spine4", args.pctree)
     p.prefill = partial(prefill, p, packed=packed)
     data = span.dataset(args)
@@ -148,7 +153,8 @@ def run(args):
         raise ValueError("Use calibrated weights and a new output path")
     if getattr(args, "extra_queries", 0) and not args.longest:
         raise ValueError("Specify a prompt budget with --longest")
-    if args.split and not args.longest:
+    split_draft = getattr(args, "split_draft", False)
+    if (args.split or split_draft) and not args.longest:
         raise ValueError("Split attention is a separate long-prompt diagnostic")
     inputs = cases(args.fork, args.model)
     peaks = {} if args.mode == "raw" else ranges(args, inputs)
@@ -168,6 +174,7 @@ def run(args):
             fp8_layers=list(FP8_LAYERS[args.mode]),
             prompt_peaks=peaks,
             split=args.split,
+            split_draft=split_draft,
         )
         if args.longest:
             long_trial(args, base, w, packed, cfg, capacity)
@@ -194,6 +201,7 @@ if __name__ == "__main__":
     group.add_argument("--suite", choices=("dev", "mix"), default="mix")
     group.add_argument("--longest", type=int, choices=span.BUDGETS)
     cli.add_argument("--split", action="store_true")
+    cli.add_argument("--split-draft", action="store_true")
     cli.add_argument("--extra-queries", type=int, default=0)
     with torch.cuda.stream(torch.cuda.Stream()):
         run(cli.parse_args())
