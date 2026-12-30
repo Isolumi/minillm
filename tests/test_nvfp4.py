@@ -1008,3 +1008,28 @@ def test_comparison_shares_only_the_same_immutable_weight_layout(lib):
     assert left.w[0] is right.w[0] and left.w[1] is right.w[1]
     assert left.w[0] is not original.w[0]
     assert original.scale_bits == 8 and not original.striped
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@torch.inference_mode()
+def test_first_qkv_table_matches_independent_tree_with_repeats(lib, dtype):
+    from benchmarks.nvfp4 import first
+
+    torch.manual_seed(5090)
+    embeddings = torch.randn(96, 4096, device="cuda", dtype=torch.float16)
+    norm = torch.randn(4096, device="cuda", dtype=dtype)
+    mat = Matrix(lib, torch.randn(6144, 4096, device="cuda", dtype=torch.half) * 0.02, 32, 16.0)
+    table = first.build(embeddings, mat, norm)
+    assert mat.scale_bits == 8
+    projection = mat.streamed(parallel=True)
+    if dtype == torch.float16:
+        projection.compact_scales()
+    ids = torch.tensor([[95, 0, 32, 31] * 8], device="cuda")
+    hidden, packed = first.lookup(ids, embeddings, table)
+    expected, residual = projection.norm(embeddings[ids].to(dtype), norm)
+    assert torch.equal(hidden, residual)
+    assert torch.equal(packed, expected.to(dtype))
+    with pytest.raises(ValueError, match="whole native blocks"):
+        first.build(embeddings[:-1], mat, norm)
+    with pytest.raises(ValueError, match="shape"):
+        first.lookup(ids[:, :31], embeddings, table)

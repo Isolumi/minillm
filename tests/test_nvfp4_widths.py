@@ -333,8 +333,16 @@ def test_precision_costs_include_scale_bytes_and_charge_prompt_time():
         precision_costs(trials, 1600, 1000)
     saved = 97_124_352
     packed = data["bytes"]["NVFP4"] - saved
-    result = precision_costs(trials, 1600, 1000, compact_bytes=packed)
-    assert all(result["policies"][k] == result["policies"]["lean4"] for k in COMPACT)
+    skipped = 6144 * 4096 // 64 * 35
+    with pytest.raises(ValueError, match="skipped"):
+        precision_costs(trials, 1600, 1000, compact_bytes=packed)
+    result = precision_costs(trials, 1600, 1000, compact_bytes=packed, precomputed_bytes=skipped)
+    for k in COMPACT:
+        if k != "token_table4":
+            assert result["policies"][k] == result["policies"]["lean4"]
+    assert result["policies"]["token_table4"]["projection_read_ms"] == pytest.approx(
+        (packed - skipped) / 1.6e9
+    )
     assert result["policies"]["lean4"]["projection_read_ms"] == pytest.approx(
         p["projection_read_ms"] - saved / 1.6e9
     )

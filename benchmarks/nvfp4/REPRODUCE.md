@@ -319,6 +319,22 @@ Use the **same fit** in both runs. Compare pass counts and time per pass separat
 
 Check all stored KV values against the FP8 control, then compare first-token times, full replies, stop IDs and pass lengths across the two policies. Capture uses a shared memory pool and finishes before timing starts. Each request fills an empty logical cache. Graph outputs must be read before replaying another graph in the pool. Count setup time separately for workloads that restart the engine frequently.
 
+### Cache first-layer QKV for each token
+
+Before layer 1 attends to the prefix, its RMSNorm and QKV matrix product depend only on the token ID. [Build one table](first.py) each for the verifier and draft using the same calibrated 32-row kernels as decode. Keep the target rows in FP16 and the draft rows in BF16, including its usual rounding. An indexed read retrieves the residual and its unrotated QKV. Position, attention and every later layer still run on the current sequence.
+
+This costs `2 × 151,936 × 6,144 × 2` bytes, or 3.48 GiB, plus a one-time build before warmup. No request data enters either table. The tables are rebuilt from the loaded weights on each launch. Use `prompt_graph4` to recover the memory. Both policies use the same FP8 prefill.
+
+```bash
+"${run[@]}" --suite mix --policies prompt_graph4 token_table4 --out "$work/table.json"
+"${run[@]}" --suite reserve --offset 1 --policies prompt_graph4 token_table4 \
+    --out "$work/table-reserve.json"
+"$py" -m benchmarks.nvfp4.profile "${paths[@]}" "$work/table.json" \
+    --policies token_table4 prompt_graph4 --out "$work/table-profile.json"
+```
+
+Match the token IDs, stops, accepted path lengths and lookup rounds per request. Charge the gather to the layer overhead when profiling. With tables, only 35 target QKV matrices and four draft QKV matrices stream per pass.
+
 ### Try a prompt
 
 Once the weights and bridge are ready, [measure a single request](measure.py) with the same chat template and timer. This command runs locally on one GPU.

@@ -83,7 +83,9 @@ def sample(lib, name, precision, *, striped=False):
     m = Matrix(lib, torch.randn(n, k, device="cuda", dtype=torch.half), 32, 6.0)
     m = m.streamed(parallel=name != "gate_up")
     m.project(torch.randn(32, k, device="cuda", dtype=torch.half))
-    if len(precision) != LAYERS or set(precision) - {6, 8}:
+    count = len(precision)
+    valid_counts = {LAYERS - 1, LAYERS} if name == "qkv" else {LAYERS}
+    if count not in valid_counts or set(precision) - {6, 8}:
         raise ValueError("Expected one six or eight bit scale layout per layer")
     if striped and (name != "down" or 6 not in precision):
         raise ValueError("Only a compact down projection can use stripes")
@@ -113,9 +115,9 @@ def sample(lib, name, precision, *, striped=False):
     else:
         ps = scales.view(torch.uint8).reshape(-1).repeat(math.ceil(step / scales.nbytes))[:step]
     if name == "gate_up":
-        outputs = [_storage(32, 12288) for _ in range(LAYERS)]
+        outputs = [_storage(32, 12288) for _ in range(count)]
     else:
-        outputs = [(torch.empty((32, n), device="cuda", dtype=torch.half),) for _ in range(LAYERS)]
+        outputs = [(torch.empty((32, n), device="cuda", dtype=torch.half),) for _ in range(count)]
 
     def run(w, scale):
         stream = torch.cuda.current_stream().cuda_stream
@@ -141,7 +143,7 @@ def sample(lib, name, precision, *, striped=False):
         def addresses(pattern, size):
             return [stack.enter_context(region(pattern, size, flag)) for flag in (False, True)]
 
-        regular, small = addresses(pb, LAYERS * bits.nbytes)
+        regular, small = addresses(pb, count * bits.nbytes)
         fulls, smalls = addresses(ps, scale_bytes)
         ops = {
             "full": partial(run, regular, fulls),
@@ -166,7 +168,7 @@ def sample(lib, name, precision, *, striped=False):
         print(name, {k: round(v["median_ms"], 5) for k, v in measured.items()}, flush=True)
         return {
             "timings": measured,
-            "weight_bytes": bits.nbytes * LAYERS,
+            "weight_bytes": bits.nbytes * count,
             "scale_bytes": scale_bytes,
             "striped": striped,
             "scale_bits_per_layer": precision,

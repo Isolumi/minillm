@@ -1,6 +1,6 @@
 """Measure the cost of changing the verifier's weights with fixed CUDA graphs.
 
-Reusing one weight allocation per layout across 36 projections is a cache diagnostic
+Reusing one weight allocation per layout across projections is a cache diagnostic
 only. Its outputs are never accepted or fed to a later projection.
 """
 
@@ -130,7 +130,10 @@ def measure(args):
         print("read", report["read"])
         # Gate writes down's input. Measure down before that destructive test.
         for name in ("qkv", "out", "down", "gate_up"):
-            item = projections(m.target_blocks, name)
+            skip = int(m.cached_inputs and name == "qkv")
+            item = projections(m.target_blocks[skip:], name)
+            if skip:
+                item["precomputed_bytes"] = sum(t.nbytes for t in m.target_blocks[0].qkv.w)
             report["projection"][name] = item
             print(name, round(item["effective_weight_gb_s"]), round(item["time_drop_fraction"], 3))
         args.out.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")

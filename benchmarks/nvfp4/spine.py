@@ -22,6 +22,7 @@ from benchmarks.forktree.native import WIDTH, Search, check, pointers
 from benchmarks.forktree.prepare import verify
 from benchmarks.pctree.parallel import COMPACT
 
+from . import first
 from .attention import draft
 from .engine import Block
 from .matrix import Matrix
@@ -383,9 +384,16 @@ class Draft:
     def propose(self, p, *, positions=None):
         pos = p.pos if positions is None else positions
         rot = [r.index_select(1, pos) for r in p.rot[BF]]
-        x = F.embedding(p.buf, p.embedding).to(BF)
+        if p.cached_inputs:
+            x, initial = first.lookup(p.buf, p.embedding, p.first_draft)
+        else:
+            x = F.embedding(p.buf, p.embedding).to(BF)
+            initial = None
         for i, (layer, block) in enumerate(zip(p.dlayers, p.draft_blocks, strict=True)):
-            packed, _ = block.qkv.norm(x, layer.before)
+            if i == 0 and initial is not None:
+                packed = initial
+            else:
+                packed, _ = block.qkv.norm(x, layer.before)
             q = K.qkv(packed.to(BF), layer.norms, rot, pos, layer.cache)
             y = self.attention(q, layer.cache, pos, causal=True)
             att = block.out.project(y.view(WIDTH, -1))

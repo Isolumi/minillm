@@ -59,7 +59,10 @@ def draft_cost(names, times, head, planner):
         for i, n in enumerate(names[:head])
         if n.removeprefix("void ").startswith(("product<", "distributed", "fused_mlp"))
     ]
-    if len(projections) != 20 or "_norm" not in names[projections[-1] : head]:
+    if (
+        len(projections) != 20 - int("_token_qkv" in names[:head])
+        or "_norm" not in names[projections[-1] : head]
+    ):
         return {}
     final = names.index("_norm", projections[-1], head)
     start = planner - int(names[planner - 1] == "prepare_edges")
@@ -120,8 +123,10 @@ def classify(kernels):
     stride = 11 - int(deferred) - int(bool(tiles)) - int(fused)
     if len(attn) != 36 or any(a + stride != b for a, b in pairwise(attn)):
         raise ValueError("Expected the 36-layer verification graph")
-    first, after = attn[0] - 3, attn[-1] + 8 - int(bool(tiles)) - int(fused)
-    four = names[first].startswith("void normalize")
+    table = names[attn[0] - 2] == "_token_qkv"
+    first = attn[0] - 3 + int(table)
+    after = attn[-1] + 8 - int(bool(tiles)) - int(fused)
+    four = names[attn[1] - 3].startswith("void normalize")
     if not (plan < first < after < dot < end and names[end + 1 : end + 3] == ["accept", "compact"]):
         raise ValueError("Unexpected phase order")
     features = dot + (2 if deferred else 6)
@@ -136,7 +141,8 @@ def classify(kernels):
         ):
             raise ValueError(f"Check the projection kernel boundaries {names[i - 3 : i + 7]}")
     components = [sum(t[i - 3 + j] for i in attn) for j in range(stride)]
-    qkv = components[1]
+    # A first-layer gather counts as layer overhead, outside the matmuls.
+    qkv = components[1] - (t[first] if table else 0)
     out = components[4 + extra_pack]
     gate = components[6 + extra_pack]
     down = components[8 + extra_pack - int(fused)] if four else sum(components[8:10])

@@ -20,7 +20,7 @@ from benchmarks.pctree.prepare import WORK as PCTREE
 from benchmarks.pctree.prepare import prepare
 from minillm.tokenizer import DEFAULT_MODEL
 
-from . import spine
+from . import first, spine
 from .calibration import load_calibration
 from .engine import Engine
 from .matrix import Layouts, library
@@ -113,6 +113,7 @@ POLICIES["recycle4"] = policy(POLICIES["qkv4"], pair_bonus=3.0)
 POLICIES["parallel4"] = policy(POLICIES["recycle4"], parallel_prices=True)
 POLICIES["fp8_bridge4"] = policy(POLICIES["parallel4"], fp8_bridge=True)
 POLICIES["prompt_graph4"] = policy(POLICIES["fp8_bridge4"], prompt_graphs=[16, LAST])
+POLICIES["token_table4"] = policy(POLICIES["prompt_graph4"], first_qkv=True)
 
 
 def uses_spine(name):
@@ -147,6 +148,9 @@ def prepare_engine(args, *, engine=Engine, draft=True):
             p.pack_target(lib)
             if not args.local:
                 load_calibration(args.work, p.target_blocks)
+        tables = any(POLICIES[k].get("first_qkv") for k in args.policies)
+        if tables:
+            p.first_target = first.build(p.embedding, p.target_blocks[0].qkv, p.layers[0].before)
         ranks = {POLICIES[k].get("output_rank") for k in args.policies} - {None}
         if args.local and ranks:
             raise ValueError("A reduced output projection requires calibration")
@@ -165,6 +169,10 @@ def prepare_engine(args, *, engine=Engine, draft=True):
             p.plans = Plans(p.products, p.layers[0], last=last)
         if draft and any(uses_spine(k) for k in args.policies):
             p.depth = spine.install(p, args.work)
+            if tables:
+                p.depth.first_draft = first.build(
+                    p.depth.embedding, p.depth.draft_blocks[0].qkv, p.depth.dlayers[0].before
+                )
             if any(POLICIES[k].get("fit_bridge") for k in args.policies):
                 p.depth.corrected = p.depth.spine.corrected(
                     p.depth, args.work / "bridge.safetensors"
@@ -191,6 +199,7 @@ def prepare_engine(args, *, engine=Engine, draft=True):
 def configure(p, name, *, draft=True):
     p.target4 = MODES[name][0]
     cfg = POLICIES[name]
+    p.cached_inputs = cfg.get("first_qkv", False)
     p.native_rotary = cfg.get("native_rotary", False)
     p.reduced_first = cfg.get("reduced_first", False)
     p.prompt_gate = cfg.get("prompt_gate", 0)

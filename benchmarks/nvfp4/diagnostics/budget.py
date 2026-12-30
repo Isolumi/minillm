@@ -22,6 +22,7 @@ COMPACT = (
     "parallel4",
     "fp8_bridge4",
     "prompt_graph4",
+    "token_table4",
 )
 PROJECTIONS = ("qkv", "out", "gate_up", "down")
 
@@ -102,7 +103,7 @@ def model(trial, profile, read, reuse):
     }
 
 
-def precision_costs(trials, gb_s, goal, *, compact_bytes=None):
+def precision_costs(trials, gb_s, goal, *, compact_bytes=None, precomputed_bytes=None):
     """Price a single sweep of only the decoder matrices at three precisions."""
     if not (math.isfinite(gb_s) and gb_s > 0 and math.isfinite(goal) and goal > 0):
         raise ValueError("Invalid measured read rate or goal")
@@ -113,6 +114,10 @@ def precision_costs(trials, gb_s, goal, *, compact_bytes=None):
         if compact_bytes is None or not weights // 64 * 35 <= compact_bytes <= sizes["NVFP4"]:
             raise ValueError("Expected measured compact projection bytes")
         sizes["NVFP4_compact"] = compact_bytes
+        if "token_table4" in trials:
+            if precomputed_bytes not in {6144 * 4096 // 64 * b for b in (35, 36)}:
+                raise ValueError("Expected the skipped first QKV weight size")
+            sizes["NVFP4_table"] = compact_bytes - precomputed_bytes
     result = {
         "scope": (
             "Optimistic thought experiment. Stream the four decoder matrices per layer once at "
@@ -134,7 +139,7 @@ def precision_costs(trials, gb_s, goal, *, compact_bytes=None):
         ("spine4", "NVFP4"),
         ("fixed4", "NVFP4"),
         ("adaptive4", "NVFP4"),
-        *((k, "NVFP4_compact") for k in COMPACT),
+        *((k, "NVFP4_table" if k == "token_table4" else "NVFP4_compact") for k in COMPACT),
     ):
         if name not in trials:
             continue
@@ -177,11 +182,14 @@ if __name__ == "__main__":
         raise ValueError("Bandwidth must use the selected verifier")
     trial = study["timing"]["primary"][key]
     result = model(trial, profile["policies"][key]["mean_ms"], read, reuse)
+    skipped = read["projection"]["qkv"].get("precomputed_bytes", 0)
+    full = result["projection_timings"]["all"]["bytes"] + skipped
     result["precision"] = precision_costs(
         study["timing"]["primary"],
         read["read"]["gb_s"],
         2 * max(study["selection"]["primary"]["competitors"].values()),
-        compact_bytes=result["projection_timings"]["all"]["bytes"] if key in COMPACT else None,
+        compact_bytes=full if key in COMPACT else None,
+        precomputed_bytes=skipped,
     )
     precision = result["precision"]["policies"][key]["precision"]
     if result["precision"]["bytes"][precision] != result["projection_timings"]["all"]["bytes"]:
