@@ -105,6 +105,30 @@ def test_time_ratios_and_throughput_differ_with_output_lengths():
     assert paired.exact(a[:1], [result([1], stop=151643)])["identical_replies_and_stops"] == 0
 
 
+def test_reference_decision_prefixes_count_early_stops_and_prior_mismatches():
+    # Exactly seven visible tokens and one hidden stop count as eight decisions.
+    seven = list(range(7))
+    ref = [result(seven), result(seven), result(seven), result([1]), result([])]
+    rows = [
+        result(seven, stop=151643),
+        result(seven[:6]),
+        result([42, *seven[1:]]),
+        result([1]),
+        result([]),
+    ]
+    score = paired.exact(rows, ref)
+    assert score["identical_replies_and_stops"] == 2
+    assert score["differ_only_in_stop"] == 1
+    assert score["decision_prefixes"] == {
+        "1": {"reference_reaches": 5, "identical": 4},
+        "8": {"reference_reaches": 3, "identical": 0},
+        "32": {"reference_reaches": 0, "identical": 0},
+        "128": {"reference_reaches": 0, "identical": 0},
+    }
+    with pytest.raises(ValueError):
+        paired.exact(rows[:-1], ref)
+
+
 def test_diagnostics_keep_all_requests_in_primary_estimate():
     rows = [result([0] * 12), result([3], stop=None), result([2])]
     report = paired.relative([rows], [rows])

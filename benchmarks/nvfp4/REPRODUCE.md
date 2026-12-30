@@ -1148,6 +1148,8 @@ A separate ranking uses correct replies per second, including the time spent on 
 
 Pass `--samples "$work/samples.json"` alongside `--panel` to save aligned request lengths, measured times and grades. Each prompt assigns a local number to every distinct reply and stop, starting with zero for the FP16 reference. This preserves exact matches between any two engines without publishing prompt or reply text. The additional math set has no timing column.
 
+The exact comparisons also show where replies diverge. At 1, 8, 32 and 128 decisions, `decision_prefixes` counts how many FP16 replies reach that length and how many candidates match **every** decision through that point. A stop counts as a decision. If the candidate stops earlier, it still counts in the denominator. A later matching token cannot undo a mismatch. These are greedy continuations. The [precision replay](diagnostics/precision.py) asks a separate question by feeding both models the same FP16 history at every position.
+
 Use Python's standard library to recompute the rates or estimate a different mix. For example, the second command gives instructions 80% of requests. It weights mean tokens and mean wall time separately and then selects the leading runtime for that mix. This is an estimate from the same two sets of requests.
 
 ```bash

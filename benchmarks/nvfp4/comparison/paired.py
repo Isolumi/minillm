@@ -299,13 +299,28 @@ def grade(scores, reference):
 
 
 def exact(rows, reference):
+    """Compare greedy paths, counting a stop as a decision but never as visible text."""
     from .protocol import sequence
 
+    # Eligibility depends only on the reference. An early stop by a candidate
+    # cannot remove a difficult request from its denominator.
+    prefixes = {n: {"reference_reaches": 0, "identical": 0} for n in (1, 8, 32, 128)}
+    identical = stop_only = 0
+    for row, ref in zip(rows, reference, strict=True):
+        candidate, expected = sequence(row), sequence(ref)
+        if candidate == expected:
+            identical += 1
+        elif row["output_ids"] == ref["output_ids"]:
+            stop_only += 1
+        for n, counts in prefixes.items():
+            if len(expected) >= n:
+                counts["reference_reaches"] += 1
+                counts["identical"] += candidate[:n] == expected[:n]
     return {
         "requests": len(rows),
-        "identical_replies_and_stops": sum(
-            sequence(a) == sequence(b) for a, b in zip(rows, reference, strict=True)
-        ),
+        "identical_replies_and_stops": identical,
+        "differ_only_in_stop": stop_only,
+        "decision_prefixes": {str(n): counts for n, counts in prefixes.items()},
     }
 
 
