@@ -130,6 +130,15 @@ done
     --out "$work/competitors" --groups instructions math
 ```
 
+SGLang also supports Domino via its DFlash loader. The startup log should explicitly report the Domino rollout. This alternative uses the original BF16 draft weights.
+
+```bash
+hf download Huang2020/Qwen3-8B-Domino-b16 --revision 9a2c3213cbe7b0718805aa92ab1e1404ee028a90 \
+    --include config.json model.safetensors --local-dir "$rival/flat_domino"
+echo "433c6cf7662d96d1dc16fe822925ca34abe37c50499615eedc7917975e87e11d  $rival/flat_domino/model.safetensors" | sha256sum -c
+"$work/sg/bin/python" "${server[@]}" sglang --path "$rival" --domino --out "$work/competitors"
+```
+
 The [TensorRT Edge-LLM control](comparison/edge.py) uses version 0.12.2 with TensorRT 11.5.0.63 on CUDA 13. Build against the original NVIDIA target metadata and the complete NVFP4 DSpark export from [quantize_draft.py](comparison/quantize_draft.py). The conversion environment had ModelOpt 0.45.0 and Transformers 5.17.0. The engine builder requires a chat template even though the benchmark supplies preformatted IDs.
 
 ```bash
@@ -170,3 +179,5 @@ export PYTHONPATH="$PWD/$work:$PYTHONPATH"
 ```
 
 The [paired report](comparison/report.py) accepts a policy name followed by one or more raw trials, or a directory of rival results. It checks prompts, limits, terminal IDs and prefix reuse. Repeated trials must have identical replies before their per-request times can be averaged. Resampling draws whole requests from each workload separately, with the same indices on both sides.
+
+Use `--race` with a candidate followed by the complete list of primary comparison engines to repeat the selection in every resample. This accounts for uncertainty over which configuration won the initial trials. On a separate held-out workload keep the chosen configuration fixed. The ratio of correct replies per second charges the wall time of all requests including failures. It counts a reply once if it passes the task checker, regardless of length.

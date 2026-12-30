@@ -100,6 +100,24 @@ def report(args):
         )
 
     result = {"against": args.against, "sources": files, "timing": {}, "quality": {}}
+    if args.race:
+        local, *controls = args.race
+        if (
+            not controls
+            or len(set(args.race)) != len(args.race)
+            or args.against not in controls
+            or not set(args.race).issubset(outputs)
+        ):
+            raise ValueError("Specify distinct policies including the selected baseline")
+        # Evaluate only the common selection set. Freeze its winning
+        # configuration before running any held-out comparison.
+        result["selection"] = {"candidate": local}
+        for label in ("primary", *TIMED["primary"]):
+            keys = TIMED["primary"] if label == "primary" else (label,)
+            result["selection"][label] = paired.fastest(
+                [outputs[local][k] for k in keys],
+                {name: [outputs[name][k] for k in keys] for name in controls},
+            )
     for label, groups in TIMED.items():
         if not all(g in baseline for g in groups):
             continue
@@ -152,6 +170,7 @@ if __name__ == "__main__":
         "--grader", type=Path, required=True, help="Python with Google's instruction_following_eval"
     )
     cli.add_argument("--against", required=True)
+    cli.add_argument("--race", nargs="+", help="Candidate followed by all primary competitors")
     cli.add_argument(
         "--data", action="append", nargs="+", required=True, help="Policy followed by raw paths"
     )

@@ -98,6 +98,39 @@ def interval(values):
     return np.percentile(values, [2.5, 97.5]).tolist()
 
 
+def fastest(local, controls):
+    """Rerun the race in each paired draw. Keep each engine's own tokens and time."""
+    if not controls:
+        raise ValueError("Expected at least one complete benchmark control")
+    indexes = [[r["index"] for r in group] for group in local]
+
+    def rates(groups):
+        if [[r["index"] for r in group] for group in groups] != indexes:
+            raise ValueError("Mismatched requests in benchmark controls")
+        strata = [[(len(r["output_ids"]), r["total_ms"]) for r in group] for group in groups]
+        tokens, ms = np.array([pair for group in strata for pair in group]).sum(axis=0)
+        # resample resets the RNG for every engine, so the same request
+        # indices are used across all contenders in each of the 10,000 draws.
+        tokens_drawn, ms_drawn = resample(strata).T
+        return float(1000 * tokens / ms), 1000 * tokens_drawn / ms_drawn
+
+    own, samples = rates(local)
+    speeds, draws = zip(*(rates(g) for g in controls.values()), strict=True)
+    names = list(controls)
+    winners = Counter(np.argmax(draws, axis=0))
+    best = np.max(draws, axis=0)
+    if np.any(best <= 0):
+        raise ValueError("No visible output in a bootstrap draw")
+    return {
+        "competitors": dict(zip(names, speeds, strict=True)),
+        "fastest": names[int(np.argmax(speeds))],
+        "draws_won": {names[i]: n for i, n in winners.items()},
+        "candidate_tokens_s": own,
+        "speedup": own / max(speeds),
+        "speedup_95_reselecting_fastest": interval(samples / best),
+    }
+
+
 def relative(a, b, *, marks=None):
     n = sum(len(g) for g in a)
     matches = [(x, y) for g, h in zip(a, b, strict=True) for x, y in zip(g, h, strict=True)]
@@ -125,24 +158,49 @@ def relative(a, b, *, marks=None):
         pairs = [(x, y) for x, y in matches if fn(x) and fn(y)]
         if pairs:
             result[key] = ratio(pairs)
+    grades = None
     if marks is not None:
+        grades = list(marks)
         # A sensitivity check on the same prompts. This is a selected
         # subset, so do not substitute it for the all-request estimate.
-        correct = [p for p, (x, y) in zip(matches, marks, strict=True) if x and y]
+        correct = [p for p, (x, y) in zip(matches, grades, strict=True) if x and y]
         if correct:
             result["both_correct"] = ratio(correct)
+    # A long low-quality reply may have high token throughput. Grade all
+    # requests, including cap hits, and charge the time spent on failures.
+    pairs = iter(grades) if grades is not None else None
     draws = resample(
         [
             [
-                [len(x["output_ids"]), x["total_ms"], len(y["output_ids"]), y["total_ms"]]
+                [
+                    len(x["output_ids"]),
+                    x["total_ms"],
+                    len(y["output_ids"]),
+                    y["total_ms"],
+                    *(next(pairs) if pairs is not None else ()),
+                ]
                 for x, y in zip(g, h, strict=True)
             ]
             for g, h in zip(a, b, strict=True)
         ]
     )
-    ta, sa, tb, sb = draws.T
+    ta, sa, tb, sb = draws.T[:4]
     result["speedup_95"] = interval((ta / sa) / (tb / sb))
     result["wall_time_ratio_95"] = interval(sb / sa)
+    if grades is not None:
+        counts = [sum(column) for column in zip(*grades, strict=True)]
+        left, right = [
+            1000 * count / sum(row["total_ms"] for row in rows)
+            for count, rows in zip(counts, zip(*matches, strict=True), strict=True)
+        ]
+        stats = result["correct_per_second"] = {
+            "candidate": left,
+            "baseline": right,
+            "ratio": left / right if right else None,
+        }
+        ua, ub = draws.T[4:]
+        if np.all(ub > 0):
+            stats["ratio_95"] = interval((ua / sa) / (ub / sb))
     return result
 
 

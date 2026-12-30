@@ -7,8 +7,10 @@ from pathlib import Path
 
 from benchmarks.nvfp4.comparison import rival
 
+DOMINO_REV = "9a2c3213cbe7b0718805aa92ab1e1404ee028a90"
 
-def sglang(path, length):
+
+def sglang(path, length, *, domino=False):
     import sglang as sg
 
     settings = {
@@ -28,6 +30,14 @@ def sglang(path, length):
         "speculative_dspark_block_size": length,
         "speculative_num_draft_tokens": length + 1,
     }
+    if domino:
+        # SGLang detects the Domino rollout from this DFlash-format checkpoint.
+        settings.pop("speculative_dspark_block_size")
+        settings.update(
+            speculative_algorithm="DFLASH",
+            speculative_draft_model_path=str(path / "flat_domino"),
+            speculative_draft_model_quantization="unquant",
+        )
     model = sg.Engine(**settings)
 
     def generate(prompt, limit):
@@ -51,6 +61,8 @@ def sglang(path, length):
         )
         return reply["output_ids"], {k: meta[k] for k in keys if k in meta}
 
+    if domino:
+        return "s_nv_kv16_domino", settings, generate, model
     suffix = "" if length == 15 else f"_k{length + 1}"
     return f"s_nv_kv16_dspark_quantdraft{suffix}", settings, generate, model
 
@@ -111,13 +123,18 @@ def tensorrt(path, length):
 
 
 def run(args):
-    start = sglang if args.runtime == "sglang" else tensorrt
-    name, settings, generate, model = start(args.path.resolve(), args.length)
+    if args.domino and (args.runtime != "sglang" or args.length != 15):
+        raise ValueError("Use a 15-position draft and SGLang for Domino")
+    path = args.path.resolve()
+    if args.runtime == "sglang":
+        name, settings, generate, model = sglang(path, args.length, domino=args.domino)
+    else:
+        name, settings, generate, model = tensorrt(path, args.length)
     try:
         settings.update(
             source="nvidia/Qwen3-8B-NVFP4",
             checkpoint_revision=rival.NVREV,
-            draft_revision=rival.DSREV,
+            draft_revision=DOMINO_REV if args.domino else rival.DSREV,
             input_tokenizer_revision=rival.REQUEST["revision"],
         )
         environment = {
@@ -136,4 +153,5 @@ if __name__ == "__main__":
     cli.add_argument("--out", type=Path, required=True)
     cli.add_argument("--groups", nargs="+", default=["instructions", "math"])
     cli.add_argument("--length", type=int, choices=(7, 11, 15), default=15)
+    cli.add_argument("--domino", action="store_true")
     run(cli.parse_args())

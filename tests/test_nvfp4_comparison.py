@@ -65,6 +65,9 @@ def test_time_ratios_and_throughput_differ_with_output_lengths():
     a, b = [result([1]), result([2, 3])], [result([1], 2), result([3], 2)]
     metrics = paired.relative([a[:1], a[1:]], [b[:1], b[1:]], marks=[(1, 1), (0, 1)])
     assert metrics["speedup"] == 3
+    assert metrics["correct_per_second"]["candidate"] == 500
+    assert metrics["correct_per_second"]["baseline"] == 500
+    assert metrics["correct_per_second"]["ratio_95"] == [1, 1]
     assert metrics["both_correct"]["requests"] == 1
     assert metrics["both_correct"]["speedup"] == 2
     assert metrics["wall_time_ratio"] == 2
@@ -297,3 +300,22 @@ def test_kernel_variants_propagate_to_counter_and_timing_jobs(tmp_path, monkeypa
         "backend": "b12x",
         "counters": True,
     }
+
+
+def test_benchmark_race_reselects_fastest_in_paired_request_draws():
+    # Both controls tie on the original two prompts, but win on different requests.
+    own = [[result([2], 1), result([2], 1)]]
+    a = [[result([2], 1), result([2], 3)]]
+    b = [[result([2], 3), result([2], 1)]]
+    race = paired.fastest(own, {"a": a, "b": b})
+    assert race["speedup"] == 2
+    assert race["speedup_95_reselecting_fastest"] == [1, 2]
+    assert 2000 < race["draws_won"]["b"] < 3000
+    with pytest.raises(ValueError, match="Mismatched"):
+        paired.fastest(own, {"a": a, "b": [b[0][:1]]})
+
+
+def test_failed_answers_still_take_time_in_answer_rate():
+    a = [[result([2], 1), result([2], 7)]]
+    rates = paired.relative(a, a, marks=[(1, 0), (0, 0)])["correct_per_second"]
+    assert rates == {"candidate": 125, "baseline": 0, "ratio": None}
