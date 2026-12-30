@@ -104,6 +104,7 @@ POLICIES["rotary4"] = policy(POLICIES["ahead4"], native_rotary=True)
 POLICIES["prefix4"] = policy(POLICIES["rotary4"], prefix_tiles=True)
 POLICIES["nonterminal4"] = policy(POLICIES["prefix4"], exclude_draft_stops=True)
 POLICIES["draft_mlp4"] = policy(POLICIES["nonterminal4"], compact_draft_mlp=True)
+POLICIES["bridge4"] = policy(POLICIES["draft_mlp4"], fit_bridge=True)
 
 
 def uses_spine(name):
@@ -151,6 +152,10 @@ def prepare_engine(args, *, engine=Engine, draft=True):
             p.plans = Plans(p.products, p.layers[0])
         if draft and any(uses_spine(k) for k in args.policies):
             p.depth = spine.install(p, args.work)
+            if any(POLICIES[k].get("fit_bridge") for k in args.policies):
+                p.depth.corrected = p.depth.spine.corrected(
+                    p.depth, args.work / "bridge.safetensors"
+                )
             p.depth.priced = {
                 k: spine.Tree(p.depth, args.work, costs=POLICIES[k]["tree_prices"])
                 for k in args.policies
@@ -177,6 +182,8 @@ def configure(p, name, *, draft=True):
     p.use_buckets = "output_buckets" in cfg
     p.basis = p.bases.get(cfg.get("output_rank"))
     p.draft4 = draft and MODES[name][1]
+    if p.draft4 and cfg.get("fit_bridge"):
+        p.spine = copy.copy(p.corrected)
     p.proposal = p.light if p.draft4 and "proposal_rank" in cfg and p.spine is None else None
     if p.deferred:
         p.target_blocks = [b.streamed(parallel=p.fused) for b in p.target_blocks]
@@ -258,6 +265,8 @@ def run(args, *, inputs=None):
         if hasattr(p, "depth"):
             extra["spine_sha"] = hashlib.sha256((args.work / "spine.so").read_bytes()).hexdigest()
             extra["spine_basis_sha"] = p.depth.spine.signature
+            if hasattr(p.depth, "corrected"):
+                extra["bridge_sha"] = p.depth.corrected.bridge_sha
         if args.local:
             policies = {k: dict(v, calibrated=False) for k, v in POLICIES.items()}
         elif any(MODES[k][0] for k in args.policies):

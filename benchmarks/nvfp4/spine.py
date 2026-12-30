@@ -240,9 +240,7 @@ class Draft:
         # Factor the sender and receiver terms so each pair of adjacent
         # shortlists can be scored by one batched matrix multiplication.
         self.send = F.linear(self.code * 32, self.packed[512:])
-        self.gains = torch.cat(
-            [(b.to(BF) * p.final_norm) @ self.writes[4] for b in p.head.split(8192)]
-        )
+        self.gains = self.receiver_weights(p)
         self.search = Tree(p, work)
         weight = p.head.index_select(0, p.mapping)
         self.features = None
@@ -263,6 +261,26 @@ class Draft:
             weight = weight @ basis["dual"]
             scale = basis["amax"].item()
         self.head = Matrix(p.feature4.lib, weight, WIDTH, scale).streamed()
+
+    def receiver_weights(self, p):
+        return torch.cat([(b.to(BF) * p.final_norm) @ self.writes[4] for b in p.head.split(8192)])
+
+    def corrected(self, p, path):
+        """Bind only the fitted draft weights. Keep the original draft intact for ablations."""
+        values = load_file(path, device=str(self.bias.device))
+        if set(values) != {"writes", "bias"}:
+            raise ValueError("Expected only the DSpine write matrices and gate bias")
+        draft = copy.copy(self)
+        for name, value in values.items():
+            source = getattr(self, name)
+            if value.shape != source.shape or value.dtype != BF or not torch.isfinite(value).all():
+                raise ValueError(f"Invalid bridge tensor {name}")
+            setattr(draft, name, value)
+        # The edge scorer factors the last write matrix into the receiver table.
+        # The sender depends only on the unchanged codebook and gate weights.
+        draft.gains = draft.receiver_weights(p)
+        draft.bridge_sha = hashlib.sha256(path.read_bytes()).hexdigest()
+        return draft
 
     def bridge(self, x, i, root, residual=None):
         a = x[0]
