@@ -63,6 +63,7 @@ class Engine(Prototype):
     tiled = False
     fused = False
     fuse_draft = False
+    native_rotary = False
     proposal = None
     spine = None
     use_buckets = False
@@ -166,8 +167,11 @@ class Engine(Prototype):
             z, x = block.qkv.norm(x, layer.before, residual)
             if i - 1 in self.features:
                 hidden.append(x)
-            q = K.qkv(z, layer.norms, rot, self.pos, layer.cache)
             cache = layer.cache
+            if self.native_rotary:
+                q = block.qkv.rotate(z, layer.norms, rot, self.pos, cache)
+            else:
+                q = K.qkv(z, layer.norms, rot, self.pos, cache)
             if self.tiled:
                 att = block.out.attend(q, cache, self.pos, self.tree, paths, paired=self.fused)
             else:

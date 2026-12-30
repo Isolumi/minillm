@@ -125,7 +125,8 @@ def classify(kernels):
     extra_pack = int(four and not tiles)
     for i in attn:
         gate = names[i + 4 + extra_pack - int(fused)].removeprefix("void ")
-        if names[i - 1] != "_epilogue" or not gate.startswith(
+        rotary = names[i - 1].removeprefix("void ")
+        if rotary not in ("_epilogue", "verifier::rotary") or not gate.startswith(
             "fused_mlp" if fused else "silu_mul" if four else "_gate_fp8"
         ):
             raise ValueError(f"Check the projection kernel boundaries {names[i - 3 : i + 7]}")

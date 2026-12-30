@@ -142,6 +142,7 @@ class Matrix:
 
     scale_bits = 8
     share_ancestors = False
+    prefix_tiles = False
     prefetch_gate = False
     striped = False
 
@@ -281,6 +282,28 @@ class Matrix:
         )
         return down._project(), out
 
+    def rotate(self, x, weights, rot, pos, cache):
+        """Normalize and rotate Q/K, then cache K/V at the physical tree slots."""
+        if (self.rows, self.n, self.k) != (32, 6144, 4096):
+            raise ValueError("Expected a 32-slot target QKV projection")
+        _require(x, (1, 32, 6144), (FP,))
+        qs, ks = weights["q_norm.weight"], weights["k_norm.weight"]
+        for w in (qs, ks):
+            _require(w, (128,), (FP,))
+        c, s = rot
+        for a in (c, s):
+            _require(a, (1, 32, 1, 128), (FP,))
+        _require(pos, (32,), (torch.long,))
+        capacity = cache.keys.size(0)
+        if not SPAN <= capacity <= 32768:
+            raise ValueError("Unexpected KV capacity")
+        for t in (cache.keys, cache.values):
+            _require(t, (capacity, 8, 128), (FP,))
+        q = torch.empty((1, 32, 32, 128), device=x.device, dtype=x.dtype)
+        self.lib.rotate_qk.argtypes = [C.c_void_p] * 10
+        check(self.lib.rotate_qk(*pointers(x, qs, ks, c, s, pos, q, cache.keys, cache.values)))
+        return q
+
     def attend(self, q, cache, pos, tree, paths, *, paired=False):
         """One or two nodes per block and KV head. A null path selects contiguous causal replay."""
         if self.rows != self.verifier_rows or self.k != 4096 or self.n != 4096:
@@ -295,13 +318,15 @@ class Matrix:
         _require(tree, (3, self.rows), (torch.long,))
         if paths is not None:
             _require(paths, (self.rows, 32), (torch.int32,))
+        if self.prefix_tiles and not self.share_ancestors:
+            raise ValueError("Full prefix tiles require ancestor sharing")
         if self.share_ancestors and (not paired or self.rows != 32):
             raise ValueError("Ancestor sharing requires the paired 32-slot verifier")
         check(
             self.lib.tree_pack(
                 *pointers(q, cache.keys, cache.values, pos, tree, paths, *self.x),
                 1 / self.activation_scale,
-                2 if self.share_ancestors else int(paired),
+                2 + int(self.prefix_tiles) if self.share_ancestors else int(paired),
             )
         )
         return self._project()

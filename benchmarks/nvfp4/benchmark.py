@@ -100,6 +100,8 @@ POLICIES["packed4"] = policy(POLICIES["fused_draft4"], compact_scales=True)
 POLICIES["lean4"] = policy(POLICIES["packed4"], share_ancestors=True)
 POLICIES["stripe4"] = policy(POLICIES["lean4"], stripe_down=True)
 POLICIES["ahead4"] = policy(POLICIES["stripe4"], prefetch_gate=True)
+POLICIES["rotary4"] = policy(POLICIES["ahead4"], native_rotary=True)
+POLICIES["prefix4"] = policy(POLICIES["rotary4"], prefix_tiles=True)
 
 
 def uses_spine(name):
@@ -161,6 +163,7 @@ def prepare_engine(args, *, engine=Engine, draft=True):
 def configure(p, name, *, draft=True):
     p.target4 = MODES[name][0]
     cfg = POLICIES[name]
+    p.native_rotary = cfg.get("native_rotary", False)
     p.reduced_first = cfg.get("reduced_first", False)
     p.prompt_gate = cfg.get("prompt_gate", 0)
     p.deferred = cfg.get("defer_residual", False)
@@ -177,6 +180,8 @@ def configure(p, name, *, draft=True):
         for block in p.target_blocks:
             if cfg.get("share_ancestors"):
                 block.out.share_ancestors = True
+            if cfg.get("prefix_tiles"):
+                block.out.prefix_tiles = True
             if cfg.get("compact_scales"):
                 for mat in (block.qkv, block.out, block.gate_up, block.down):
                     mat.compact_scales()

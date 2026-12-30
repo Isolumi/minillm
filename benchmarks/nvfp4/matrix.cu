@@ -684,3 +684,4 @@ extern "C" int six_gate_up(cudaStream_t s, const uint4 *x, const unsigned *sx, c
 }
 
 #include "verify.cuh"
+#include "rotary.cuh"

@@ -56,7 +56,7 @@ __device__ __forceinline__ int physical(int logical, int n, int end, const int *
 // KV head. Use the remaining four columns for the next node when paired.
 // This halves the reads of the common prefix. At the branch point each
 // query still reads its own ancestors in its original reduction order.
-template <int Nodes, int M = 32, bool Ancestors = false>
+template <int Nodes, int M = 32, bool Ancestors = false, bool Prefix = false>
 __global__ void attend(const half *__restrict__ q, const half *__restrict__ key,
                        const half *__restrict__ value, const ID *pos, const ID *tree,
                        const int *path, unsigned *bits, uint8_t *scales, float inv) {
@@ -92,31 +92,43 @@ __global__ void attend(const half *__restrict__ q, const half *__restrict__ key,
     // proceed during the first MMA. Rotate each row in shared memory so
     // ldmatrix sees distinct banks. A masked value must be finite, even
     // with a zero probability. Use row zero outside the visible sequence.
-    auto load = [&](int base, int buf, const uint4 *src, int branch) {
-        if (base < extent) {
+    auto load = [&](int base, int buf, const uint4 *src, int branch, bool full) {
+        if (full || base < extent) {
             int end = branch || share ? second : first;
             const int *map = path ? path + 32 * (row + (branch | int(share))) : nullptr;
+            // On a branch tile each half warp needs the same physical row.
+            // Look up all 16 rows together, then broadcast two at a time.
+            int slot = 0;
+            if constexpr (Prefix)
+                if (!full && base + 16 > n)
+                    slot = physical(base + lane, n, end, map);
 #pragma unroll
             for (int i = 0; i < 8; i++) {
                 int j = i * 2 + lane / 16, c = lane % 16;
-                int idx = base + 16 <= n ? base + j : physical(base + j, n, end, map);
+                int idx = base + j;
+                if (!full && base + 16 > n) {
+                    if constexpr (Prefix)
+                        idx = __shfl_sync(FULL, slot, j);
+                    else
+                        idx = physical(idx, n, end, map);
+                }
                 int at = (j * 16) + (c ^ (j & 7));
                 copy16(&tiles[warp][buf][at], src + 128 * idx + c);
             }
         }
         asm volatile("cp.async.commit_group;");
     };
-    load(16 * warp, 1, ks, 0);
+    load(16 * warp, 1, ks, 0, false);
 
-    for (int base = 16 * warp, branch = 0; base < extent;) {
+    auto update = [&](int base, int branch, bool full) {
         // With separate paths, visit the branch tile for each node
         // and update only its four MMA columns in that iteration.
-        bool split = Nodes == 2 && !share && base + 16 > n;
+        bool split = !full && Nodes == 2 && !share && base + 16 > n;
         int next_branch = split ? 1 - branch : 0;
         int next = next_branch ? base : base + W * 16;
         bool active = !split || branch == u / 2;
         int end = active ? (u < 2 ? first : second) : 0;
-        load(base, 0, vs, branch);
+        load(base, 0, vs, branch, full);
         float4 score = {};
         asm volatile("cp.async.wait_group 1;" ::: "memory");
         __syncwarp();
@@ -127,14 +139,14 @@ __global__ void attend(const half *__restrict__ q, const half *__restrict__ key,
             dot(score, k, qb[d]);
         }
         __syncwarp();
-        load(next, 1, ks, next_branch);
+        load(next, 1, ks, next_branch, full);
         // Keep each warp's running maximum, denominator and numerator.
         // The scale folds log2(e) into the attention scale 1/sqrt(128).
         constexpr float t = .12751743082459868f;
-        float x = base + g < end ? score.x * t : -1.e30f,
-              y = base + g < end ? score.y * t : -1.e30f;
-        float z = base + g + 8 < end ? score.z * t : -1.e30f,
-              w = base + g + 8 < end ? score.w * t : -1.e30f;
+        float x = full || base + g < end ? score.x * t : -1.e30f,
+              y = full || base + g < end ? score.y * t : -1.e30f;
+        float z = full || base + g + 8 < end ? score.z * t : -1.e30f,
+              w = full || base + g + 8 < end ? score.w * t : -1.e30f;
         float ax = fmaxf(x, z), ay = fmaxf(y, w);
 #pragma unroll
         for (int shift = 16; shift >= 4; shift /= 2) {
@@ -144,10 +156,10 @@ __global__ void attend(const half *__restrict__ q, const half *__restrict__ key,
         ax = fmaxf(mx, ax);
         ay = fmaxf(my, ay);
         float rx = exp2f(mx - ax), ry = exp2f(my - ay);
-        x = Nodes == 1 || base < end ? exp2f(x - ax) : 0.f;
-        y = Nodes == 1 || base < end ? exp2f(y - ay) : 0.f;
-        z = Nodes == 1 || base < end ? exp2f(z - ax) : 0.f;
-        w = Nodes == 1 || base < end ? exp2f(w - ay) : 0.f;
+        x = full || Nodes == 1 || base < end ? exp2f(x - ax) : 0.f;
+        y = full || Nodes == 1 || base < end ? exp2f(y - ay) : 0.f;
+        z = full || Nodes == 1 || base < end ? exp2f(z - ax) : 0.f;
+        w = full || Nodes == 1 || base < end ? exp2f(w - ay) : 0.f;
         sx = sx * rx + x + z;
         sy = sy * ry + y + w;
         mx = ax;
@@ -167,8 +179,20 @@ __global__ void attend(const half *__restrict__ q, const half *__restrict__ key,
             dot(v, a, pv);
         }
         __syncwarp();
-        base = next;
-        branch = next_branch;
+        return make_int2(next, next_branch);
+    };
+
+    int base = 16 * warp, branch = 0;
+    if constexpr (Prefix) {
+        // The next key tile is already in flight by the end of this
+        // iteration. Both tiles must lie entirely in the shared prefix.
+        for (; base + (W + 1) * 16 <= n; base += W * 16)
+            update(base, 0, true);
+    }
+    while (base < extent) {
+        int2 step = update(base, branch, false);
+        base = step.x;
+        branch = step.y;
     }
     asm volatile("cp.async.wait_group 0;" ::: "memory");
 #pragma unroll
@@ -234,7 +258,10 @@ extern "C" int tree_pack(cudaStream_t stream, const half *q, const half *k, cons
                          uint8_t *scales, float inv, int paired) {
     if (!(inv > 0))
         return -1;
-    if (paired == 2)
+    if (paired == 3)
+        verifier::attend<2, 32, true, true>
+            <<<128, 32 * verifier::W, 0, stream>>>(q, k, v, pos, tree, path, bits, scales, inv);
+    else if (paired == 2)
         verifier::attend<2, 32, true>
             <<<128, 32 * verifier::W, 0, stream>>>(q, k, v, pos, tree, path, bits, scales, inv);
     else if (paired == 1)

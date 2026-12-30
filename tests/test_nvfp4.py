@@ -403,7 +403,38 @@ def test_scaled_qkv_matches_original_cache_and_queries(lib):
 
 
 @torch.inference_mode()
-def test_tiled_attention_reads_only_visible_positions_and_preserves_branch_order(lib):
+def test_native_qk_rotation_uses_tree_depth_and_physical_cache_slots(lib):
+    from benchmarks.forktree.engine import SPAN, Cache
+    from benchmarks.forktree.kernels import qkv
+    from minillm.attention import angles
+
+    torch.manual_seed(5090)
+
+    def sample(*shape):
+        return torch.randn(shape, device="cuda", dtype=torch.float16)
+
+    m = Matrix(lib, sample(6144, 4096), 32, 8.0)
+    weights = {k + "_norm.weight": sample(128) for k in ("q", "k")}
+    for start in [0, 95, SPAN - 32]:
+        # Repeated logical positions on siblings, distinct physical slots.
+        slots = start + torch.randperm(32, device="cuda")
+        rot = angles(start + torch.arange(32, device="cuda") // 3, torch.float16)
+        for magnitude in (0.001, 1, 50):
+            x = sample(1, 32, 6144) * magnitude
+            original = sample(2, SPAN, 8, 128)
+            expected, got = Cache(*original), Cache(*original.clone())
+            a = qkv(x, weights, rot, slots, expected)
+            b = m.rotate(x, weights, rot, slots, got)
+            for src, dst in [(a, b), (expected.keys, got.keys), (expected.values, got.values)]:
+                assert torch.equal(src.view(torch.int16), dst.view(torch.int16))
+
+    with pytest.raises(ValueError, match="shape"):
+        m.rotate(x[:, :16], weights, rot, slots, got)
+
+
+@pytest.mark.parametrize("prefix_tiles", [False, True])
+@torch.inference_mode()
+def test_tiled_attention_reads_only_visible_positions_and_preserves_branch_order(lib, prefix_tiles):
     from benchmarks.forktree.engine import CONTEXT, SPAN
     from benchmarks.forktree.kernels import paths
 
@@ -430,8 +461,9 @@ def test_tiled_attention_reads_only_visible_positions_and_preserves_branch_order
     )
     shared = m.streamed(parallel=True)
     shared.share_ancestors = True
+    shared.prefix_tiles = prefix_tiles
     chain = paths(full)
-    for start in (0, 1, 15, 16, 63, 64, 189, CONTEXT):
+    for start in (0, 1, 15, 16, 63, 64, 79, 80, 81, 143, 144, 189, CONTEXT):
         pos = idx + start
         key, value = sample(2, SPAN, 8, 128)
         for a in (key, value):
