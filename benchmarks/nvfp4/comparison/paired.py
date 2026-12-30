@@ -5,8 +5,6 @@ from statistics import median
 
 import numpy as np
 
-from .protocol import sequence
-
 
 def repetitive(row):
     # Sensitivity check only. A correct reply may repeat a phrase.
@@ -205,6 +203,8 @@ def fastest(local, controls, *, measure="tokens"):
 
 
 def relative(a, b, *, marks=None):
+    from .protocol import sequence
+
     n = sum(len(g) for g in a)
     matches = [(x, y) for g, h in zip(a, b, strict=True) for x, y in zip(g, h, strict=True)]
 
@@ -299,6 +299,8 @@ def grade(scores, reference):
 
 
 def exact(rows, reference):
+    from .protocol import sequence
+
     return {
         "requests": len(rows),
         "identical_replies_and_stops": sum(

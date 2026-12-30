@@ -206,10 +206,12 @@ Check the returned IDs, terminal IDs and total pass counts. Pass boundaries can 
 
 `bridge4` changes just DSpine's five write matrices and its shared gate bias. The [trainer](bridge/fit.py) fits corrections to the pinned draft and folds them into the BF16 weights before graph capture. The [scorer](spine.py) rebuilds the affected receiver table once. The verifier, shortlist size, number of guesses and inference kernels stay fixed. Measure both decisions per pass and milliseconds per pass.
 
-Download the two **training** splits below. The [collector](bridge/data.py) reads only questions and instructions. It checks the file hashes, removes duplicate prompts and excludes all formatted IFEval and GSM8K evaluation inputs, including the held-out ones. Seed 82452 fixes a mix of two instruction prompts and three math problems per five requests. Use 600 prompts for the first experiment.
+Download the two **training** splits below. The [collector](bridge/data.py) reads only questions and instructions. It checks the file hashes, removes duplicate prompts and excludes all formatted IFEval and GSM8K evaluation inputs, including the held-out ones. Seed 82452 fixes a mix of two instruction prompts and three math problems per five requests. The first experiment used 600 prompts for two epochs. To reproduce the larger fit, use the settings below. Choose one fit per work directory. The benchmark records the selected checkpoint's SHA-256 digest.
 
 ```bash
 train=$work/train
+count=2000
+epochs=3
 .venv/bin/hf download allenai/tulu-3-sft-personas-instruction-following \
     --repo-type dataset --revision fe0c7d350c9b4542b8d829a6f1daa1c259f0ba0e \
     data/train-00000-of-00001.parquet --local-dir "$train/instructions"
@@ -217,15 +219,17 @@ train=$work/train
     --repo-type dataset --revision 740312add88f781978c0658806c59bc2815b9866 \
     main/train-00000-of-00001.parquet --local-dir "$train/math"
 "$py" -m benchmarks.nvfp4.bridge.data "${paths[@]}" --data "$train" \
-    --count 600 --out "$work/traces-600"
-"$py" -m benchmarks.nvfp4.bridge.fit --work "$work" --data "$work/traces-600" \
-    --epochs 2 --rate 0.000025 --decay 0.06 --out "$work/bridge.safetensors"
+    --count "$count" --out "$work/traces-$count"
+"$py" -m benchmarks.nvfp4.bridge.fit --work "$work" --data "$work/traces-$count" \
+    --epochs "$epochs" --rate 0.000025 --decay 0.06 --out "$work/bridge.safetensors"
 "${run[@]}" --suite mix --policies compact draft_mlp4 bridge4 --out "$work/fit.json"
 "$py" -m benchmarks.nvfp4.report --fork "$fork" --steps draft_mlp4 bridge4 \
     --out "$work/fit-report.json" "$work/fit.json"
 ```
 
 `lean4` generates up to 320 tokens per training prompt. The collector stores its committed KV entries, the chosen tokens and each pass boundary. At each boundary, [construct a batch](bridge/prefixes.py) with the current token, up to 15 prediction slots and only the prefix already committed at that point. For the final parent-conditioned prediction, training supplies the observed predecessor. Live search scores competing predecessors.
+
+On this 5090 the 2,000 training requests produced 58,364 pass boundaries. The third epoch won on development loss. The resulting `bridge.safetensors` SHA-256 was `465dd6ddc9deec24eb5a12915aaeec619fec452ce3fea20db93053d0789ac9c8`. Compare the learned tensors if checkpoint serialization differs.
 
 The [training model](bridge/model.py) uses the four-bit products in the forward pass and a straight-through gradient through the frozen products. The loss gives more weight to positions reached before the pass ended and an extra 36% to its last decision. Later labels get 12% weight. All weights decay with prediction distance. Select the epoch with the lowest mean cross entropy on reached decisions from 80 development prompts, capped at 512 tokens. Those prompts do not contribute gradients. The adjacent `bridge.json` records the input and checkpoint digests, schedule and development losses. Check full token and stop agreement with `draft_mlp4` separately from pass boundaries, which should change.
 
@@ -658,7 +662,7 @@ python3 benchmarks/nvfp4/comparison/samples.py "$work/samples.json"
 python3 benchmarks/nvfp4/comparison/samples.py "$work/samples.json" --instructions 0.8
 ```
 
-The [audit](comparison/audit.py) uses the project environment on CPU. It repeats the 10,000 paired draws, selects the fastest runtime again in every draw and recomputes the interval for the time available per pass at 2×. A negative value means MiniLLM needs to save time or make more progress. Changing the request mix only affects timing. Grades and exact matches always include every held-out request for each task.
+The [audit](comparison/audit.py) needs only Python and NumPy. It repeats the 10,000 paired draws, selects the fastest runtime again in every draw and recomputes the interval for the time available per pass at 2×. A negative value means MiniLLM needs to save time or make more progress. Changing the request mix only affects timing. Grades and exact matches always include every held-out request for each task.
 
 ```bash
 .venv/bin/python -m benchmarks.nvfp4.comparison.audit "$work/samples.json"
