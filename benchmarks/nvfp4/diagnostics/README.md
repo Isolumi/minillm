@@ -250,3 +250,20 @@ probe diagnostics.anticipate anticipate
 If overlap saves `s` milliseconds and a failed guess costs a fresh `d`-millisecond draft, the required hit rate is `1 − s/d`, ignoring predictor cost. The released draft reads target layer indices 1, 9, 17, 25 and 33. Launching earlier than the end of layer 34 also requires predicting some context features.
 
 [Anticipate](anticipate.py) applies Qwen's final normalization and the same output projection to intermediate states. It walks the current tree using the tentative verifier choices. A hit requires both the correct last slot and the token that starts the next pass. Only consecutive model-drafted passes count. The prediction never affects generation. This measures an untrained predictor on development prompts. It cannot tell us how well a trained multi-branch predictor would work.
+
+## Separate faster passes from longer steps
+
+After [grading the trials](../REPRODUCE.md#grade-separately), use the exact MiniLLM trial in that report to generate the phase and profile replays. Pair it with [vLLM's matching counters and fixed replies](../REPRODUCE.md#compare-draft-progress-on-identical-text). Repeat the same vLLM arguments for measurement and both replays, including any output projection change.
+
+```bash
+probe profile selected-profile "$work/change-draft.json" --policies spine4
+probe phases selected-phases "$work/change-draft.json" --policies spine4
+probe forced same --policies compact target4 draft4 both4 quick4 spine4 \
+    --reference "$work/fp16-full.json" --check "$work/pair-full.json"
+"$py" -m benchmarks.nvfp4.diagnostics.drivers --study "$work/study.json" \
+    --profile "$work/selected-profile.json" --phases "$work/selected-phases.json" \
+    --out "$work/drivers.json" "$work/rival_counts.json" \
+    --forced "$work/same.json" "$work/v-forced.json"
+```
+
+[The decomposition](drivers.py) multiplies decisions per pass relative to the competitor by the ratio of wall times per pass. A small correction accounts for the first token and terminal decisions. Both wall times include amortized prefill. The separate `same_replies` calculation fixes every generated ID, including stops. It compares only progress on the identical FP16 text. The replay times include diagnostic overhead.

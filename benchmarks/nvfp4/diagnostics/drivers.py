@@ -50,6 +50,43 @@ def split(local, other, counts):
     }
 
 
+def same_replies(candidate, ours, rival):
+    """Compare pass counts while replaying identical FP16 decisions, including stops."""
+    if not ours["reference_sha"] or ours["reference_sha"] != rival["reference_sha"]:
+        raise ValueError("Expected the same FP16 replay source")
+    if set(rival["groups"]) != {"instructions", "math"}:
+        raise ValueError("Incomplete reference stream")
+
+    def rates(n, a, b):
+        if not (0 < a <= n and 0 < b <= n):
+            raise ValueError("Invalid number of passes for this stream")
+        return {
+            "decisions_after_prefill": n,
+            "candidate_passes": a,
+            "rival_passes": b,
+            "candidate_decisions_per_pass": n / a,
+            "rival_decisions_per_pass": n / b,
+            "progress_ratio": b / a,
+        }
+
+    total = local_passes = other_passes = 0
+    groups = {}
+    for group, b in rival["groups"].items():
+        a = ours["groups"][group][candidate]
+        if any(a[k] != b[k] for k in ("requests", "decisions_after_prefill")):
+            raise ValueError("Reference replay lengths differ")
+        n = b["decisions_after_prefill"]
+        groups[group] = rates(n, a["passes"], b["passes"])
+        total += n
+        local_passes += a["passes"]
+        other_passes += b["passes"]
+    return {
+        "reference_sha": ours["reference_sha"],
+        "primary": rates(total, local_passes, other_passes),
+        **groups,
+    }
+
+
 def sensitivity(local, phases, profile):
     """Change one time component at a time at fixed outputs and acceptance."""
     budget = local["decode"]
@@ -123,13 +160,36 @@ if __name__ == "__main__":
     for key in ("study", "phases", "profile", "out"):
         cli.add_argument(f"--{key}", type=Path, required=True)
     cli.add_argument("counts", nargs="+", type=Path)
+    cli.add_argument(
+        "--forced", type=Path, nargs="+", help="MiniLLM replay followed by vLLM replays"
+    )
     args = cli.parse_args()
+    counters = [json.loads(path.read_bytes()) for path in args.counts]
     data = report(
         json.loads(args.study.read_bytes()),
         json.loads(args.phases.read_bytes()),
         json.loads(args.profile.read_bytes()),
-        [json.loads(path.read_bytes()) for path in args.counts],
+        counters,
     )
+    if args.forced:
+        ours, *others = [json.loads(path.read_bytes()) for path in args.forced]
+        if not others:
+            cli.error("--forced needs at least one rival replay")
+        for other in others:
+            name = other["policy"]
+            counter = next(
+                (r for r in counters if r["policy"] == name),
+                None,
+            )
+            if counter is None or any(
+                v["trial_sha"] != counter["groups"][g]["trial_sha"]
+                for g, v in other["groups"].items()
+            ):
+                raise ValueError("Forced replay must match the counter trial")
+            entry = data["comparisons"][name]
+            if "same_replies" in entry:
+                raise ValueError("Duplicate forced replay")
+            entry["same_replies"] = same_replies(data["candidate"], ours, other)
     with args.out.open("x") as dest:
         json.dump(data, dest, indent=2, allow_nan=False)
         dest.write("\n")

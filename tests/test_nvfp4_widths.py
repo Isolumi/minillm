@@ -315,3 +315,24 @@ def test_precision_costs_include_scale_bytes_and_charge_prompt_time():
     assert data["policies"]["halfspine"]["decisions_per_pass_if_only_reading"] > 10
     other = precision_costs(trials, 1600, 6000)
     assert other["policies"]["spine4"]["decisions_per_pass_if_only_reading"] is None
+
+
+def test_forced_walks_compare_the_same_stops_and_visible_tokens_by_workload():
+    def group(n, passes):
+        return {"decisions_after_prefill": n, "passes": passes, "requests": 1}
+
+    by_task = {"math": group(32, 4), "instructions": group(12, 3)}
+    ref = {"reference_sha": "abc", "groups": by_task}
+    our = {
+        "reference_sha": "abc",
+        "groups": {"math": {"p": group(32, 3)}, "instructions": {"p": group(12, 1)}},
+    }
+    vals = drivers.same_replies("p", our, ref)
+    assert vals["primary"]["progress_ratio"] == 7 / 4
+    assert vals["primary"]["candidate_decisions_per_pass"] == 11
+    assert vals["instructions"]["progress_ratio"] == 3
+    with pytest.raises(ValueError, match="same FP16"):
+        drivers.same_replies("p", our, {**ref, "reference_sha": "def"})
+    by_task["math"] = group(31, 4)
+    with pytest.raises(ValueError, match="lengths differ"):
+        drivers.same_replies("p", our, ref)

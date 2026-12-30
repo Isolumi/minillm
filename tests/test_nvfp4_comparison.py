@@ -696,9 +696,7 @@ def test_time_variation_is_separate_from_resampling_prompts():
     }
 
     def record(**groups):
-        return {
-            "timings": {g: {"visible_tokens": 1, "wall_ms": ms} for g, ms in groups.items()}
-        }
+        return {"timings": {g: {"visible_tokens": 1, "wall_ms": ms} for g, ms in groups.items()}}
 
     files = {
         "a": [record(x=1, y=1), record(x=2, y=2)],
@@ -711,3 +709,71 @@ def test_time_variation_is_separate_from_resampling_prompts():
     files["b"].pop()
     with pytest.raises(ValueError, match="timing per group"):
         launch_rates(files, plan, ["x", "y"])
+
+
+def test_forced_rival_keeps_fp16_stops_and_cap_separate_from_actual_reply():
+    from benchmarks.nvfp4.comparison.rival_forced import sequences
+
+    live = result([9])
+    saved = result([5] * 512, stop=None)
+    inputs = [{"index": 42, "prompt": [1, 2, 3]}]
+    batch = {"group": "instructions", "limit": 512, "input_sha": digest(inputs), "rows": [live]}
+    trial = {
+        "environment": {"model_revision": rival.REQUEST["revision"]},
+        "policies": {"reference": None},
+        "groups": {"instructions": {**batch, "rows": {"reference": [saved]}}},
+    }
+    expected = ([1, 2, 3], [9, 151645], [5] * 512)
+    assert list(sequences(batch, inputs, "instructions", trial)) == [expected]
+    saved["output_ids"].pop()
+    with pytest.raises(ValueError, match="cap"):
+        list(sequences(batch, inputs, "instructions", trial))
+    saved["terminal_id"] = 151645
+    assert next(sequences(batch, inputs, "instructions", trial))[-1][-1] == 151645
+    batch["input_sha"] = "different"
+    with pytest.raises(ValueError, match="differ"):
+        list(sequences(batch, inputs, "instructions", trial))
+
+
+def test_server_controls_select_the_actual_exported_output_precision(tmp_path):
+    from benchmarks.nvfp4.comparison.servers import checkpoint
+
+    assert checkpoint(tmp_path, "bf16") == tmp_path / "nv_kv16"
+    target = tmp_path / "nv_kv16_head_fp8"
+    target.mkdir()
+    (target / "head.json").write_text('{"format": "fp8"}')
+    assert checkpoint(tmp_path, "fp8") == target
+    (target / "head.json").write_text('{"format": "nv4"}')
+    with pytest.raises(ValueError, match="Wrong output"):
+        checkpoint(tmp_path, "fp8")
+
+
+def test_sglang_mixed_aliases_only_compatible_projections(tmp_path):
+    from benchmarks.nvfp4.comparison.servers import sglang_mixed
+
+    src = tmp_path / "mixed"
+    src.mkdir()
+    fp4 = {"quant_algo": "NVFP4", "group_size": 16}
+    fp8 = {"quant_algo": "FP8"}
+    tensors = src / "model.safetensors"
+    tensors.write_bytes(b"original")
+    layers = {"lm_head": fp8}
+    for i in range(36):
+        for name in ("self_attn.q", "self_attn.k", "self_attn.v", "mlp.gate", "mlp.up"):
+            layers[f"model.layers.{i}.{name}_proj"] = fp4
+    cfg = {"quant_algo": "MIXED_PRECISION", "quantized_layers": layers}
+    config = src / "config.json"
+    config.write_text(json.dumps({"quantization_config": cfg}))
+    dest = sglang_mixed(src)
+    assert sglang_mixed(src) == dest and (dest / tensors.name).samefile(tensors)
+    exported = json.loads((dest / config.name).read_bytes())["quantization_config"]
+    for name in ("model.layers.35.self_attn.qkv_proj", "model.layers.0.mlp.gate_up_proj"):
+        assert exported["quantized_layers"][name] == fp4
+        assert (
+            name not in json.loads(config.read_bytes())["quantization_config"]["quantized_layers"]
+        )
+    assert exported["quantized_layers"]["lm_head"] == fp8
+    layers["model.layers.0.mlp.up_proj"] = fp8
+    config.write_text(json.dumps({"quantization_config": cfg}))
+    with pytest.raises(ValueError, match="Incompatible"):
+        sglang_mixed(src)

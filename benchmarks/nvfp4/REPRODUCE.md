@@ -121,6 +121,17 @@ for module in rival_counts rival_trace; do
 done
 ```
 
+### Compare draft progress on identical text
+
+Use the same FP16 reference file for [MiniLLM's forced pass walk](forced.py) and [vLLM's replay](comparison/rival_forced.py). Both consume the original prompts, one at a time. Count the returned decisions after prefill, including a stop if one was sampled. Divide by the actual number of draft passes for each engine.
+
+```bash
+"$vp" -m benchmarks.nvfp4.comparison.rival_forced --path "$rival" --variant noasync \
+    --timed "$work/competitors" --reference "$work/fp16-full.json" --out "$work/v-forced.json"
+```
+
+[vLLM's trace sampler](https://github.com/vllm-project/vllm/blob/v0.36.0/vllm/v1/worker/gpu/sample/trace_replay.py) compares each draft with the saved IDs and commits the matching prefix plus one decision. It stops at the trace length. For each task, the control first checks the tokens and number of passes on three of vLLM's own replies with and without the override. The FP16 replay then checks every returned ID and cross-checks request counts against global metrics. Keep both forced runs out of the speed ranking. The override changes sampling and adds work.
+
 ### Change the output head
 
 The default checkpoint leaves the output projection in BF16. [Export](comparison/quantize_head.py) two extra targets with identical NVIDIA body tensors. The FP8 version uses tensor scaling. The NVFP4 version uses the same 60 development prompts as our verifier. The exporter checks that the source output weights equal Qwen's original matrix. It also creates an optional draft with its duplicate output tensor omitted, but only if the two originals match exactly. This asks the runtime to share the target's projection. These are additional checkpoints run by stock vLLM. Keep the unmodified checkpoint as a separate control.
@@ -192,6 +203,21 @@ for length in 7 11 15; do
 done
 "$work/trt/bin/python" "${server[@]}" tensorrt_llm --path "$rival" --length 15 \
     --out "$work/competitors" --groups instructions math
+```
+
+To check whether cheaper output projections help DSpark on either runtime, use the same [head exports](#change-the-output-head) as vLLM. The SGLang head pilots used the 1.0.0 environment described below. For FP8 the SGLang runner writes a sibling configuration directory with aliases for its fused QKV and gate/up modules. It checks each source projection and links the exact same tensors. Keep the original BF16 runs and check the logs for unsupported projection formats. Only compare a variant after the pilot and both main groups finish.
+
+```bash
+for head in fp8 nv4; do
+    for runtime in sglang tensorrt_llm; do
+        runner="$work/trt/bin/python"
+        if [[ "$runtime" == sglang ]]; then runner="$work/sg-spine/bin/python"; fi
+        cmd=("$runner" "${server[@]}" "$runtime" --path "$rival" \
+             --lm-head "$head" --out "$work/competitors")
+        "${cmd[@]}" --groups pilot_instructions pilot_math &&
+            "${cmd[@]}" --groups instructions math
+    done
+done
 ```
 
 SGLang also supports Domino via its DFlash loader. The startup log should explicitly report the Domino rollout. This alternative uses the original BF16 draft weights.

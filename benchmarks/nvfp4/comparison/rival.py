@@ -104,6 +104,7 @@ def load(
     draft_head=None,
     matched=False,
     capacity=1152,
+    trace=False,
 ):
     os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"
     from vllm import LLM, SamplingParams
@@ -152,16 +153,26 @@ def load(
         settings["kernel_config"] = {"linear_backend_per_quant": {"nvfp4_w4a4": backend}}
     if counters:
         settings["per_request_spec_decode_metrics"] = "summary"
+    if trace:
+        settings["enable_trace_replay"] = True
     model = LLM(**settings)
     sampling = {
         n: SamplingParams(temperature=0.0, max_tokens=n, stop_token_ids=STOP, detokenize=False)
         for n in limits
     }
 
-    def generate(prompt, limit):
-        response = model.generate([{"prompt_token_ids": prompt}], sampling[limit], use_tqdm=False)[
-            0
-        ]
+    def generate(prompt, limit, *, decisions=None):
+        params = sampling[limit]
+        if decisions is not None:
+            if not trace or not 1 <= len(decisions) <= limit:
+                raise ValueError("Invalid diagnostic trace")
+            params = SamplingParams(
+                temperature=0.0,
+                max_tokens=limit,
+                trace_decode_token_ids=decisions,
+                detokenize=False,
+            )
+        response = model.generate([{"prompt_token_ids": prompt}], params, use_tqdm=False)[0]
         if response.num_cached_tokens or list(response.prompt_token_ids) != prompt:
             raise ValueError("Cache reuse or prompt mismatch")
         reply = response.outputs[0]

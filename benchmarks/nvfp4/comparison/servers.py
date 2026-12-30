@@ -1,6 +1,7 @@
 """Run the SGLang and TensorRT-LLM speculative controls in their own Python environments."""
 
 import argparse
+import json
 import os
 from importlib.metadata import version
 from pathlib import Path
@@ -12,11 +13,59 @@ DSPINE_REV = "bdf1fb7373e72ef19139f66b4b259b9cac49bee6"
 DSPINE_PLUGIN = "da98bf5396d4305a3b2c456ae23630db2edabd47"
 
 
-def sglang(path, length, *, domino=False, spine=None):
+def checkpoint(path, head):
+    if head == "bf16":
+        return path / "nv_kv16"
+    if head not in ("fp8", "nv4"):
+        raise ValueError("Unsupported output precision")
+    target = path / ("nv_kv16_head_" + head)
+    if json.loads((target / "head.json").read_bytes())["format"] != head:
+        raise ValueError("Wrong output head export")
+    return target
+
+
+def sglang_mixed(source):
+    """Alias the two fused linears in SGLang's Qwen3 loader without touching the weights."""
+    dest = source.with_name(source.name + "_sglang")
+    dest.mkdir(exist_ok=True)
+    for file in source.iterdir():
+        other = dest / file.name
+        if file.name not in ("config.json", "hf_quant_config.json"):
+            if not other.exists():
+                other.symlink_to(file.resolve())
+            if not file.samefile(other):
+                raise ValueError("Different weights in SGLang export")
+            continue
+        data = json.loads(file.read_bytes())
+        key = "quantization" if file.name == "hf_quant_config.json" else "quantization_config"
+        cfg = data[key]
+        layers = cfg["quantized_layers"]
+        if cfg["quant_algo"] != "MIXED_PRECISION" or layers["lm_head"]["quant_algo"] != "FP8":
+            raise ValueError("Expected the mixed FP8 head export")
+        for i in range(36):
+            for stem, name, parts in (
+                ("self_attn", "qkv", ("q", "k", "v")),
+                ("mlp", "gate_up", ("gate", "up")),
+            ):
+                prefix = f"model.layers.{i}.{stem}."
+                entries = [layers[prefix + part + "_proj"] for part in parts]
+                if entries.count(entries[0]) != len(parts) or entries[0]["quant_algo"] != "NVFP4":
+                    raise ValueError("Incompatible quantization in fused projection")
+                layers[prefix + name + "_proj"] = entries[0]
+        if not other.exists():
+            with other.open("x") as out:
+                json.dump(data, out, indent=2)
+                out.write("\n")
+        elif json.loads(other.read_bytes()) != data:
+            raise ValueError("SGLang export is out of date")
+    return dest
+
+
+def sglang(path, length, *, domino=False, spine=None, head="bf16"):
     import sglang as sg
 
     settings = {
-        "model_path": str(path / "nv_kv16"),
+        "model_path": str(checkpoint(path, head)),
         "dtype": "bfloat16",
         "skip_tokenizer_init": True,
         "context_length": 1152,
@@ -32,6 +81,9 @@ def sglang(path, length, *, domino=False, spine=None):
         "speculative_dspark_block_size": length,
         "speculative_num_draft_tokens": length + 1,
     }
+    if head == "fp8":
+        settings["model_path"] = str(sglang_mixed(checkpoint(path, head)))
+        settings["quantization"] = "modelopt_mixed"
     if domino:
         # SGLang detects the Domino rollout from this DFlash-format checkpoint.
         settings.pop("speculative_dspark_block_size")
@@ -80,12 +132,12 @@ def sglang(path, length, *, domino=False, spine=None):
     return f"s_nv_kv16_dspark_quantdraft{suffix}", settings, generate, model
 
 
-def tensorrt(path, length):
+def tensorrt(path, length, *, head="bf16"):
     os.environ["TLLM_WORKER_USE_SINGLE_PROCESS"] = "1"
     from tensorrt_llm import LLM, SamplingParams
 
     settings = {
-        "model": str(path / "nv_kv16"),
+        "model": str(checkpoint(path, head)),
         "dtype": "bfloat16",
         "skip_tokenizer_init": True,
         "tensor_parallel_size": 1,
@@ -136,6 +188,8 @@ def tensorrt(path, length):
 
 
 def run(args):
+    if (args.domino or args.spine) and args.lm_head != "bf16":
+        raise ValueError("These controls require the dense BF16 output projection")
     if (args.domino or args.spine) and args.runtime != "sglang":
         raise ValueError("Domino and DSpine require SGLang")
     if args.domino and args.length != 15:
@@ -143,11 +197,15 @@ def run(args):
     path = args.path.resolve()
     if args.runtime == "sglang":
         name, settings, generate, model = sglang(
-            path, args.length, domino=args.domino, spine=args.spine
+            path, args.length, domino=args.domino, spine=args.spine, head=args.lm_head
         )
     else:
-        name, settings, generate, model = tensorrt(path, args.length)
+        name, settings, generate, model = tensorrt(path, args.length, head=args.lm_head)
     try:
+        if args.lm_head != "bf16":
+            name += "_head_" + args.lm_head
+            target = checkpoint(path, args.lm_head)
+            settings["head_export"] = json.loads((target / "head.json").read_bytes())
         settings.update(
             source="nvidia/Qwen3-8B-NVFP4",
             checkpoint_revision=rival.NVREV,
@@ -172,6 +230,7 @@ if __name__ == "__main__":
     cli.add_argument("--path", type=Path, required=True)
     cli.add_argument("--out", type=Path, required=True)
     cli.add_argument("--groups", nargs="+", default=["instructions", "math"])
+    cli.add_argument("--lm-head", choices=("bf16", "fp8", "nv4"), default="bf16")
     cli.add_argument("--length", type=int, choices=(7, 11, 15), default=15)
     algorithm = cli.add_mutually_exclusive_group()
     algorithm.add_argument("--domino", action="store_true")
