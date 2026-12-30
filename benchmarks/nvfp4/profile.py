@@ -50,6 +50,53 @@ def windows(trial, inputs, policy):
             yield group, inputs[group][i], rows[i], j, lo, hi
 
 
+def draft_cost(names, times, head, planner):
+    """Partition the five-layer proposals. Keep older non-projected controls intact."""
+    if not any(n in ("_shortlist", "_proposal_ids") for n in names[head + 1 : planner]):
+        return {}
+    projections = [
+        i
+        for i, n in enumerate(names[:head])
+        if n.removeprefix("void ").startswith(("product<", "distributed<"))
+    ]
+    if len(projections) != 20 or "_norm" not in names[projections[-1] : head]:
+        return {}
+    final = names.index("_norm", projections[-1], head)
+    status = ["other"] * planner
+    for index in projections:
+        status[index] = "products"
+    for i, name in enumerate(names[:final]):
+        if name == "_decode":
+            status[i] = "attention"
+        if name == "_unit":
+            j = names.index("_inject", i, final)
+            status[i : j + 1] = ["bridges"] * (j + 1 - i)
+    status[final : head + 1] = ["output"] * (head + 1 - final)
+    for i in range(head + 1, planner):
+        if names[i] in ("_shortlist", "_proposal_ids"):
+            status[i] = "shortlist"
+        elif names[i] in ("_dot_candidates", "_base_score"):
+            status[i] = "rescore"
+        else:
+            status[i] = "edge_and_setup"
+    return {
+        **{
+            f"proposal_{key}": sum(times[i] for i, v in enumerate(status) if v == key)
+            for key in (
+                "products",
+                "attention",
+                "bridges",
+                "other",
+                "output",
+                "shortlist",
+                "rescore",
+                "edge_and_setup",
+            )
+        },
+        "proposal_tree": times[planner],
+    }
+
+
 def classify(kernels):
     """Attribute GPU execution only. Check the layout before using offsets."""
     names = [k.split("(")[0] for k, _ in kernels]
@@ -97,6 +144,7 @@ def classify(kernels):
         or names[i].startswith(("nvjet_", "sm89_"))
     )
     return {
+        **draft_cost(names, t, head, plan),
         "draft_and_head": sum(t[: head + 1]),
         "search": sum(t[head + 1 : plan + 1]),
         "setup": sum(t[plan + 1 : first]),

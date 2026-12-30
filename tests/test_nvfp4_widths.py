@@ -213,3 +213,82 @@ def test_draft_replay_keeps_the_observed_width_32_wall_time():
     assert results["oracle_decisions_per_pass"]["oracle_draft"] == 1.5
     with pytest.raises(ValueError, match="identical"):
         study([([trace, trace], [row, {**row, "terminal_id": 151643}], 1)], {32: [3.0] * 4})
+
+
+def test_proposal_breakdown_counts_each_event_once():
+    from benchmarks.nvfp4.profile import draft_cost
+
+    block = [
+        "void distributed<16>",
+        "_decode",
+        "void distributed<16>",
+        "void product<32>",
+        "void distributed<16>",
+        "_unit",
+        "gemm",
+        "_code",
+        "gemm",
+        "_message",
+        "gemm",
+        "_inject",
+    ]
+    events = [
+        "embedding",
+        *(block * 5),
+        "_norm",
+        "gemm",
+        "void product<32>",
+        "_proposal_ids",
+        "_edges",
+        "_base_score",
+        "bmm",
+        "build_tree",
+        "cache",
+    ]
+    result = draft_cost(events, [1.0] * len(events), len(events) - 7, len(events) - 2)
+    assert sum(result.values()) == len(events) - 1
+    assert result["proposal_products"] == 20
+    assert result["proposal_attention"] == 5
+    assert result["proposal_bridges"] == 35
+    assert result["proposal_tree"] == 1
+    assert result["proposal_rescore"] == 1
+
+
+def test_measured_weight_budget_changes_one_cost_at_a_time():
+    from benchmarks.nvfp4.diagnostics.budget import PROJECTIONS, model
+
+    trial = {
+        "decode": {
+            "decisions": 50,
+            "decisions_per_pass": 5,
+            "passes": 10,
+            "pass_ms": 4,
+            "ttft_seconds": 0.01,
+        },
+        "seconds": 0.05,
+        "visible_tokens": 51,
+    }
+    profile = {k: 0.8 for k in PROJECTIONS}
+    read = {
+        "read": {"gb_s": 1000},
+        "projection": {k: {"payload_bytes": 500_000_000} for k in PROJECTIONS},
+    }
+    reuse = {
+        k: {
+            "weight_bytes": 450_000_000,
+            "scale_bytes": 50_000_000,
+            "identical_bytes": 16,
+            "timings": {"full": {"median_ms": 0.7}},
+        }
+        for k in PROJECTIONS
+    }
+    report = model(trial, profile, read, reuse)
+    case = report["scenarios"]
+    assert case["observed"]["tokens_s"] == 1020.0
+    assert case["mlp_at_read_rate"]["seconds"] == pytest.approx(0.044)
+    assert case["all_at_read_rate"]["seconds"] == pytest.approx(0.038)
+    assert case["plus_one_decision"]["seconds"] == pytest.approx(0.01 + 0.04 * 5 / 6)
+    assert report["extra_decisions_to_pay_for_100us"] == 0.125
+    reuse["down"]["scale_bytes"] += 1
+    with pytest.raises(ValueError, match="payload"):
+        model(trial, profile, read, reuse)

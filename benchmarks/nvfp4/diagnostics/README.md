@@ -43,14 +43,26 @@ probe diagnostics.products products
 probe diagnostics.context context
 ```
 
-* [Phases](../phases.py) puts CUDA events around every draft and verification pass. [Profile](../profile.py) samples eight windows of eight passes to split the GPU work by operation. Neither instrumented run sets the speed result.
+* [Phases](../phases.py) puts CUDA events around every draft and verification pass. [Profile](../profile.py) samples eight windows of eight passes to split the GPU work by operation. The proposal subtotals cover the five draft layers, the vocabulary projection, candidate scoring and planning. They partition the draft and search totals. Count each interval only once. Neither instrumented run sets the speed result.
 * [Host](../host.py) compares normal readback with a replay that knows in advance when prompt copies occur and how many passes remain. Grouping up to 16 replays lets us estimate what eliminating host round trips might save. The replay does not know which tokens to select. It checks its output against the timed trial.
 * [Frontend](frontend.py) exercises the existing Python request handler with the recorded replies. It verifies that chat formatting produces exactly the timed prompt IDs. The median of seven iterations includes request parsing, tokenization, decoding and response serialization. It excludes network transport, queueing, response storage and GPU generation.
 * [Monitor](../comparison/monitor.py) checks clock, power and temperature readings in a separate run. On GPUs with a [cumulative NVML energy counter](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceQueries.html), it divides the interval's energy by all visible reply tokens. This is device energy including idle draw during the measured interval. It excludes the host computer. [Bandwidth](../bandwidth.py) measures a large read and compares distinct weights with reusing one address. Effective weight bandwidth divides packed payload by elapsed time. It does not count traffic at the DRAM pins.
 * [Reuse](reuse.py) tests memory pressure with [CUDA virtual memory mappings](https://docs.nvidia.com/cuda/cuda-driver-api/group__CUDA__VA.html) and `cuda-bindings` 13.3.1. Each experiment reads the same synthetic weight bytes from the same layout. The control maps separate 2 MiB allocations. The other configurations map many virtual pages to one physical allocation for the four-bit values, their scales, or both. Each projection must produce identical bytes in all four cases. Real Qwen weights differ from layer to layer, so these are diagnostic timings only.
 * [Products](products.py) runs both implementations on the same packed weights and synthetic activations. It converts the layout once and checks relative error before collecting CUDA event times. The comparison includes the products only. Full requests also need activation packing, nonlinearities, attention and output selection.
 
-[Context](context.py) times all 36 attention calls on a synthetic chain with FP16 KV. It varies the prefix from 128 to 32,768 tokens and includes packing for the following projection. The paired and separate kernels must produce identical packed buffers. The FlashAttention control uses a lower-right causal mask, so it only works for this chain. Above 1,152 tokens these are kernel measurements outside the engine's supported range.
+[Context](context.py) times all 36 attention calls on a synthetic chain with FP16 KV. It varies the prefix from 128 to 32,768 tokens and includes packing for the following projection. The paired and separate kernels must produce identical packed buffers. The FlashAttention control uses a lower-right causal mask, so it only works for this chain. Above 1,152 tokens these are kernel measurements outside the primary comparison's configured capacity.
+
+### How much is one more accepted token worth?
+
+Use the selected policy and the exact trial recorded in the comparison report. The [budget calculation](budget.py) first reconstructs the observed wall time. It then changes one mean at a time, holding prompt cost, stop behavior and reply lengths constant.
+
+```bash
+"$py" -m benchmarks.nvfp4.diagnostics.budget --study "$work/study.json" \
+    --profile "$work/kernels.json" --bandwidth "$work/bandwidth.json" \
+    --reuse "$work/reuse.json" --out "$work/budget.json"
+```
+
+The read-rate scenarios ask what would happen if each packed projection took exactly as long as reading its weights and scales once at the measured sequential read rate. The calculation ignores extra traffic and overlap. A real kernel still needs to compute, and a real request must take an integer number of passes.
 
 ## Vary the proposals
 

@@ -1,0 +1,97 @@
+"""Translate projection times and progress into whole-request sensitivity estimates."""
+
+import argparse
+import json
+import math
+from pathlib import Path
+
+PROJECTIONS = ("qkv", "out", "gate_up", "down")
+
+
+def stream_times(profile, read, reuse):
+    """Compare packed bytes with measured read throughput and the same-kernel controls."""
+    gb_s = read["read"]["gb_s"]
+    if not math.isfinite(gb_s) or gb_s <= 0:
+        raise ValueError("Expected positive read throughput")
+    items = {}
+    for k in PROJECTIONS:
+        blob = reuse[k]
+        size = blob["weight_bytes"] + blob["scale_bytes"]
+        if size != read["projection"][k]["payload_bytes"] or not blob["identical_bytes"]:
+            raise ValueError("Projection payload or output check differs")
+        items[k] = {
+            "bytes": size,
+            "observed_ms": profile[k],
+            "one_read_ms": size / 1e6 / gb_s,
+            **{f"{name}_ms": row["median_ms"] for name, row in blob["timings"].items()},
+        }
+    for label, fields in (("mlp", ("gate_up", "down")), ("all", PROJECTIONS)):
+        items[label] = {k: sum(items[g][k] for g in fields) for k in items[fields[0]]}
+    for item in items.values():
+        item["effective_gb_s"] = item["bytes"] / 1e6 / item["observed_ms"]
+    return items
+
+
+def estimate(d, *, saved_ms=0, extra_decisions=0):
+    """Hold TTFT, visible reply lengths and stops fixed. Allow fractional pass counts."""
+    decisions = d["decisions"]
+    current = decisions / d["passes"]
+    step = d["pass_ms"] - saved_ms
+    progress = current + extra_decisions
+    if not (step > 0 and 1 <= progress <= 32):
+        raise ValueError("Invalid pass time or mean progress")
+    passes = decisions / progress
+    seconds = d["ttft_seconds"] + passes * step / 1000
+    return {"ms_per_pass": step, "decisions_per_pass": progress, "seconds": seconds}
+
+
+def model(trial, profile, read, reuse):
+    d = trial["decode"]
+    projections = stream_times(profile, read, reuse)
+    cases = {
+        "observed": estimate(d),
+        "save_100us": estimate(d, saved_ms=0.1),
+        "save_10pct_per_pass": estimate(d, saved_ms=0.1 * d["pass_ms"]),
+        "plus_half_a_decision": estimate(d, extra_decisions=0.5),
+        "plus_one_decision": estimate(d, extra_decisions=1),
+    }
+    for key in ("mlp", "all"):
+        data = projections[key]
+        saved = data["observed_ms"] - data["one_read_ms"]
+        cases[f"{key}_at_read_rate"] = estimate(d, saved_ms=saved)
+    if not math.isclose(cases["observed"]["seconds"], trial["seconds"]):
+        raise ValueError("Pass accounting must reproduce wall time")
+    for row in cases.values():
+        row["tokens_s"] = trial["visible_tokens"] / row["seconds"]
+        row["speedup"] = trial["seconds"] / row["seconds"]
+    return {
+        "scope": (
+            "The observed row reconstructs measured wall time. Other rows hold prompt time, "
+            "reply lengths and stops fixed and change one mean. They allow fractional passes. "
+            "Read-rate scenarios substitute one sequential weight stream at measured read "
+            "bandwidth for the sampled projection durations. We assume no overlap or extra "
+            "traffic. Physical page reuse only diagnoses memory sensitivity."
+        ),
+        "projection_timings": projections,
+        "scenarios": cases,
+        "extra_decisions_to_pay_for_100us": d["decisions_per_pass"] * 0.1 / d["pass_ms"],
+        "affordable_ms_for_one_extra_decision": d["pass_ms"] / d["decisions_per_pass"],
+    }
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description=__doc__)
+    for key in ("study", "profile", "bandwidth", "reuse", "out"):
+        cli.add_argument(f"--{key}", type=Path, required=True)
+    args = cli.parse_args()
+    study, profile, read, reuse = [
+        json.loads(p.read_bytes()) for p in (args.study, args.profile, args.bandwidth, args.reuse)
+    ]
+    key = study["selection"]["candidate"]
+    if profile["trial_sha"] not in {s["sha256"] for s in study["sources"][key]}:
+        raise ValueError("Profile must use the timed candidate")
+    trial = study["timing"]["primary"][key]
+    result = model(trial, profile["policies"][key]["mean_ms"], read, reuse)
+    with args.out.open("x") as dest:
+        json.dump(result, dest, indent=2, allow_nan=False)
+        dest.write("\n")
