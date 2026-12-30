@@ -10,7 +10,7 @@ from benchmarks.forktree.data import cases, digest
 from benchmarks.forktree.engine import lookup, prompt_index
 
 from ..bandwidth import times
-from ..benchmark import parser, prepare_engine, variant
+from ..benchmark import prepare_engine, spine_parser, variant
 
 # Number of target layers already finished when the speculative stream starts.
 DEPTHS = (0, 9, 18, 24, 26, 27, 30, 33, 34, 35)
@@ -72,17 +72,27 @@ def experiment(p, q, decisions, following, pos, accepted):
             q._verify()
             if key == "serial":
                 draft()
+        elif fork == 0:
+            # With a first-layer lookup, layer zero never calls qkv.norm.
+            side.wait_stream(main)
+            with torch.cuda.stream(side):
+                draft()
+            q._verify()
+            main.wait_stream(side)
         else:
             # The Python callback runs at capture time only. The resulting
             # graph forks before the chosen layer and joins after verification.
             block = q.target_blocks[fork]
             before = block.qkv
             hooked = copy.copy(before)
+            launched = False
 
             def launch(*args):
+                nonlocal launched
                 side.wait_stream(main)
                 with torch.cuda.stream(side):
                     draft()
+                launched = True
                 return before.norm(*args)
 
             hooked.norm = launch
@@ -90,6 +100,8 @@ def experiment(p, q, decisions, following, pos, accepted):
             try:
                 q._verify()
                 main.wait_stream(side)
+                if not launched:
+                    raise ValueError(f"Did not launch draft at layer {fork}")
             finally:
                 block.qkv = before
         checked[key] = q.choices, p.tree.clone()
@@ -115,12 +127,12 @@ def experiment(p, q, decisions, following, pos, accepted):
 def run(args):
     if args.out.exists() or args.local:
         raise ValueError("Use calibrated weights and a new output path")
-    args.policies = ["spine4"]
+    args.policies = [args.policy]
     inputs = cases(args.fork, args.model)
     base, w = prepare_engine(args)
     rows = []
     try:
-        p = variant(base, w, "spine4", args.pctree)
+        p = variant(base, w, args.policy, args.pctree)
         for group, wanted in (
             ("instructions", 64),
             ("math", 128),
@@ -148,6 +160,7 @@ def run(args):
     finally:
         base.close()
     out = {
+        "policy": args.policy,
         "scope": (
             "Snapshot of consecutive passes. The next draft gets the correct root and KV for free. "
             "Target verification includes the next KV projections but omits commit and readback. "
@@ -162,6 +175,6 @@ def run(args):
 
 
 if __name__ == "__main__":
-    cli = parser(__doc__)
+    cli = spine_parser(__doc__)
     with torch.cuda.stream(torch.cuda.Stream()):
         run(cli.parse_args())

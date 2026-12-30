@@ -14,7 +14,7 @@ from benchmarks.forktree.data import cases, digest
 from benchmarks.forktree.engine import lookup, prompt_index
 from benchmarks.forktree.native import WIDTH
 
-from ..benchmark import Engine, configure, parser, prepare_engine
+from ..benchmark import Engine, capture_spine, configure, prepare_engine, spine_parser
 
 LAYERS = (9, 18, 26, 30, 33, 34, 35)
 
@@ -26,6 +26,9 @@ class Tap:
     def norm(self, *args):
         z, self.state = self.matrix.norm(*args)
         return z, self.state
+
+    def rotate(self, *args):
+        return self.matrix.rotate(*args)
 
 
 class Probe(Engine):
@@ -98,16 +101,16 @@ def evaluate(p, rows):
 def run(args):
     if args.out.exists() or args.local:
         raise ValueError("Use a fresh path and calibrated weights")
-    args.policies = ["spine4"]
+    args.policies = [args.policy]
     data = cases(args.fork, args.model)
     base, _ = prepare_engine(args, engine=Probe)
     try:
         p = copy.copy(base.depth)
-        configure(p, "spine4")
+        configure(p, args.policy)
         for index in LAYERS:
             block = p.target_blocks[index]
             block.qkv = Tap(block.qkv)
-        p.capture(search=p.spine.search, ordered=True, fast_context=True)
+        capture_spine(p, args.policy)
         groups = {}
         for key in ("dev_instructions", "dev_math"):
             group = groups[key] = evaluate(p, data[key])
@@ -117,6 +120,7 @@ def run(args):
                 flush=True,
             )
         result = {
+            "policy": args.policy,
             "groups": groups,
             "layers_required_by_draft": list(p.features),
             "scope": (
@@ -134,6 +138,6 @@ def run(args):
 
 
 if __name__ == "__main__":
-    cli = parser(__doc__)
+    cli = spine_parser(__doc__)
     with torch.cuda.stream(torch.cuda.Stream()):
         run(cli.parse_args())

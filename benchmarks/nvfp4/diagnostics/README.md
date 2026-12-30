@@ -347,13 +347,17 @@ A column of the down projection is shared by all 32 rows. To skip a whole 64-cha
 ## Can the next draft run during verification?
 
 ```bash
-probe diagnostics.overlap overlap
-probe diagnostics.anticipate anticipate
+for policy in spine4 pool4 retimed4; do
+    probe diagnostics.overlap "overlap-$policy" --policy "$policy"
+    probe diagnostics.anticipate "anticipate-$policy" --policy "$policy"
+done
 ```
 
-[HeadStart](https://arxiv.org/abs/2612.06227) predicts several possible verification outcomes before the target finishes. These two local tests look at a simpler case with **one** continuation.
+[HeadStart](https://arxiv.org/abs/2612.06227) predicts several possible verification outcomes before the target finishes. [DStream](https://arxiv.org/abs/2612.46599) refines its predictions as deeper features arrive. These two local tests use **one** continuation and no refinement. For `retimed4`, first [prepare the trained draft and its mask embeddings](../REPRODUCE.md).
 
 [Overlap](overlap.py) saves a pair of consecutive passes. The draft receives the exact next root and committed prefix in advance. The verifier still pays for the projections that prepare draft KV. It writes them to separate storage. One CUDA graph runs the work sequentially. The others start drafting in a second stream after a specified number of verifier layers. Both the candidate tree and the verification choices must match the sequential run.
+
+Choose the same policy in both probes. With `pool4` and `retimed4`, the first layer reads precomputed QKV rows. The zero-layer measurement forks before this lookup. Later measurements start the draft when the next layer begins normalizing its input.
 
 If overlap saves `s` milliseconds and a failed guess costs a fresh `d`-millisecond draft, the required hit rate is `1 − s/d`, ignoring predictor cost. The released draft reads target layer indices 1, 9, 17, 25 and 33. Launching earlier than the end of layer 34 also requires predicting some context features.
 

@@ -1,8 +1,22 @@
 from collections import Counter
+from types import SimpleNamespace
 
 import pytest
 
-from benchmarks.nvfp4.diagnostics.anticipate import LAYERS, endpoint, observe
+from benchmarks.nvfp4.diagnostics.anticipate import LAYERS, Tap, endpoint, observe
+
+
+def test_probe_preserves_the_native_query_rotation_and_records_the_residual():
+    projected, residual, cache, query = object(), object(), object(), object()
+
+    def rotate(z, kv):
+        assert z is projected and kv is cache
+        return query
+
+    tap = Tap(SimpleNamespace(norm=lambda: (projected, residual), rotate=rotate))
+    z, state = tap.norm()
+    assert state is tap.state is residual
+    assert tap.rotate(z, cache) is query
 
 
 def test_endpoint_stops_at_missing_or_terminal_edges():
