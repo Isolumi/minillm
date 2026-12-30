@@ -5,7 +5,46 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from benchmarks.nvfp4.diagnostics import paths, prices, trees, widths
+from benchmarks.nvfp4.diagnostics import drivers, paths, prices, trees, widths
+
+
+def test_speed_decomposition_charges_prefill_and_output_limit():
+    local = {
+        "requests": 2,
+        "visible_tokens": 12,
+        "seconds": 0.5,
+        "tokens_s": 24,
+        "at_limit": 1,
+        "decode": {"passes": 3, "decisions": 11},
+    }
+    other = {"requests": 2, "visible_tokens": 10, "seconds": 1.0, "tokens_s": 10, "at_limit": 0}
+    row = {"matched_requests": 2, "returned_decisions_after_prefill": 10, "raw": {"drafts": 5}}
+    stats = drivers.split(local, other, [row])
+    assert stats["progress_ratio"] == pytest.approx(11 / 6)
+    assert stats["wall_cost_ratio"] == pytest.approx(1.2)
+    assert stats["visible_token_correction"] == pytest.approx(12 / 11)
+    assert stats["tokens_s_ratio"] == pytest.approx(2.4)
+    with pytest.raises(ValueError):
+        drivers.split(local, other, [{**row, "matched_requests": 1}])
+    with pytest.raises(ValueError):
+        drivers.split(local, {**other, "at_limit": 1}, [row])
+
+
+def test_time_sensitivity_includes_prefill_and_nested_costs():
+    local = {"decode": {"passes": 2, "decisions_per_pass": 3.0, "ttft_fraction": 0.25}}
+    phases = {
+        "passes": 2,
+        "decisions_per_pass": 3.0,
+        "gpu_ms": 4,
+        "milliseconds": {"propose": 1, "verify": 3},
+    }
+    profile = {"mlp_projections": 2, "attention": 1, "target_head_and_rerank": 0.5, "verifier": 4}
+    stats = drivers.sensitivity(local, phases, profile)
+    assert stats["verify"]["wall_share"] == pytest.approx(0.75 * 0.75)
+    assert stats["mlp_projections"]["wall_share"] == pytest.approx(0.75 * 0.75 / 2)
+    assert stats["prefill"]["speedup_if_time_halved"] == pytest.approx(1 / 0.875)
+    with pytest.raises(ValueError):
+        drivers.sensitivity(local, {**phases, "passes": 3}, profile)
 
 
 def test_layout():

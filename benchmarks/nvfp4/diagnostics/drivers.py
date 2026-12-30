@@ -1,0 +1,135 @@
+"""Separate progress per pass from cost per pass in a completed comparison."""
+
+import argparse
+import json
+import math
+from pathlib import Path
+
+
+def split(local, other, counts):
+    """Decompose the measured ratio exactly, without using any profiling times.
+
+    The two engines can produce different lengths and stop at different points.
+    Per-pass wall time here includes each engine's own amortized prefill. The
+    separate decode-only measurements do not enter this identity.
+    """
+    budget = local["decode"]
+    n = budget["passes"]
+    m = sum(r["raw"].get("drafts", r["raw"].get("passes", 0)) for r in counts)
+    decisions = sum(r["returned_decisions_after_prefill"] for r in counts)
+    matched = sum(r["matched_requests"] for r in counts)
+    if matched != other["requests"] or matched != local["requests"]:
+        raise ValueError("The counter replay must cover the timed requests")
+    # One prompt decision is already in prefill. A limit hit has no sampled stop ID.
+    if (
+        decisions != other["visible_tokens"] - other["at_limit"]
+        or budget["decisions"] != local["visible_tokens"] - local["at_limit"]
+        or not 0 < m <= decisions
+        or not 0 < n <= budget["decisions"]
+    ):
+        raise ValueError("Counters do not match returned tokens and stops")
+    progress = (budget["decisions"] / n) / (decisions / m)
+    cost = (other["seconds"] / m) / (local["seconds"] / n)
+    visible = (local["visible_tokens"] / budget["decisions"]) / (
+        other["visible_tokens"] / decisions
+    )
+    ratio = local["tokens_s"] / other["tokens_s"]
+    if not math.isclose(progress * cost * visible, ratio):
+        raise ValueError("Decomposition does not reproduce measured speed")
+    return {
+        "candidate_passes": n,
+        "rival_passes": m,
+        "candidate_decisions_per_pass": budget["decisions"] / n,
+        "rival_decisions_per_pass": decisions / m,
+        "candidate_wall_ms_per_pass": 1000 * local["seconds"] / n,
+        "rival_wall_ms_per_pass": 1000 * other["seconds"] / m,
+        "progress_ratio": progress,
+        "wall_cost_ratio": cost,
+        "visible_token_correction": visible,
+        "tokens_s_ratio": ratio,
+    }
+
+
+def sensitivity(local, phases, profile):
+    """Change one time component at a time at fixed outputs and acceptance."""
+    budget = local["decode"]
+    if phases["passes"] != budget["passes"] or not math.isclose(
+        phases["decisions_per_pass"], budget["decisions_per_pass"]
+    ):
+        raise ValueError("Phase replay changed the accepted path")
+    first = budget["ttft_fraction"]
+    # Attribute decode time using shares from an instrumented replay. The
+    # MLP subset uses the sampled profile's split *within* verification.
+    shares = {"prefill": first}
+    for key, ms in phases["milliseconds"].items():
+        shares[key] = (1 - first) * ms / phases["gpu_ms"]
+    if not math.isclose(sum(shares.values()), 1.0):
+        raise ValueError("Incomplete phase split")
+    for key in ("mlp_projections", "attention", "target_head_and_rerank"):
+        shares[key] = shares["verify"] * profile[key] / profile["verifier"]
+    return {
+        key: {
+            "wall_share": share,
+            "speedup_if_time_reduced_by_10pct": 1 / (1 - 0.1 * share),
+            "speedup_if_time_halved": 1 / (1 - 0.5 * share),
+        }
+        for key, share in shares.items()
+    }
+
+
+def report(study, phases, profile, counters):
+    candidate = study["selection"]["candidate"]
+    table = study["timing"]["primary"]
+    local = table[candidate]
+    signatures = {r["sha256"] for r in study["sources"][candidate]}
+    if phases["trial_sha"] != profile["trial_sha"] or profile["trial_sha"] not in signatures:
+        raise ValueError("Profile the same candidate trial included in the comparison")
+    result = {
+        "candidate": candidate,
+        "profile_trial_sha": profile["trial_sha"],
+        "scope": "Primary workload, amortized wall time including prefill. Ratios multiply.",
+        "sensitivity_note": (
+            "Estimates at fixed replies and pass counts. The last three rows are subsets of "
+            "verify. The fractions use phase and kernel replays, not direct wall measurements."
+        ),
+        "sensitivity": sensitivity(
+            local, phases["policies"][candidate]["all"], profile["policies"][candidate]["mean_ms"]
+        ),
+        "comparisons": {},
+    }
+    for check in counters:
+        name = check["policy"]
+        if name in result["comparisons"]:
+            raise ValueError("Duplicate counter replay")
+        groups = check["groups"]
+        other = table[name]
+        sources = {r["sha256"] for r in study["sources"][name]}
+        if set(groups) != set(local["groups"]) or any(
+            r["trial_sha"] not in sources for r in groups.values()
+        ):
+            raise ValueError("Wrong workload or source trial for the counters")
+        result["comparisons"][name] = {
+            "primary": split(local, other, groups.values()),
+            **{
+                key: split(local["groups"][key], other["groups"][key], [value])
+                for key, value in groups.items()
+            },
+        }
+    return result
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description=__doc__)
+    for key in ("study", "phases", "profile", "out"):
+        cli.add_argument(f"--{key}", type=Path, required=True)
+    cli.add_argument("counts", nargs="+", type=Path)
+    args = cli.parse_args()
+    data = report(
+        json.loads(args.study.read_bytes()),
+        json.loads(args.phases.read_bytes()),
+        json.loads(args.profile.read_bytes()),
+        [json.loads(path.read_bytes()) for path in args.counts],
+    )
+    with args.out.open("x") as dest:
+        json.dump(data, dest, indent=2, allow_nan=False)
+        dest.write("\n")
