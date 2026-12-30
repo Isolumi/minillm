@@ -33,6 +33,8 @@ The [prompt check](../check_prefill.py) compares first-token choices and KV cont
 probe profile kernels "$work/full.json" --policies quick4
 probe phases phases "$work/full.json" --policies quick4
 probe host host --policy quick4 "$work/full.json"
+CUDA_VISIBLE_DEVICES='' "$py" -m benchmarks.nvfp4.diagnostics.frontend --fork "$fork" \
+    --trial "$work/full.json" --policy quick4 --out "$work/frontend.json"
 "$py" -m benchmarks.nvfp4.comparison.monitor run "${paths[@]}" --policy quick4 \
     --trial "$work/full.json" --out "$work/sensors.json"
 probe bandwidth bandwidth
@@ -42,7 +44,8 @@ probe diagnostics.context context
 
 * [Phases](../phases.py) puts CUDA events around every draft and verification pass. [Profile](../profile.py) samples eight windows of eight passes to split the GPU work by operation. Neither instrumented run sets the speed result.
 * [Host](../host.py) compares normal readback with a replay that knows in advance when prompt copies occur and how many passes remain. Grouping up to 16 replays lets us estimate what eliminating host round trips might save. The replay does not know which tokens to select. It checks its output against the timed trial.
-* [Monitor](../comparison/monitor.py) checks clock, power and temperature readings in a separate run. [Bandwidth](../bandwidth.py) measures a large read and compares distinct weights with reusing one address. Effective weight bandwidth divides packed payload by elapsed time. It does not count traffic at the DRAM pins.
+* [Frontend](frontend.py) exercises the existing Python request handler with the recorded replies. It verifies that chat formatting produces exactly the timed prompt IDs. The median of seven iterations includes request parsing, tokenization, decoding and response serialization. It excludes network transport, queueing, response storage and GPU generation.
+* [Monitor](../comparison/monitor.py) checks clock, power and temperature readings in a separate run. On GPUs with a [cumulative NVML energy counter](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceQueries.html), it divides the interval's energy by all visible reply tokens. This is device energy including idle draw during the measured interval. It excludes the host computer. [Bandwidth](../bandwidth.py) measures a large read and compares distinct weights with reusing one address. Effective weight bandwidth divides packed payload by elapsed time. It does not count traffic at the DRAM pins.
 * [Products](products.py) runs both implementations on the same packed weights and synthetic activations. It converts the layout once and checks relative error before collecting CUDA event times. The comparison includes the products only. Full requests also need activation packing, nonlinearities, attention and output selection.
 
 [Context](context.py) times all 36 attention calls on a synthetic chain with FP16 KV. It varies the prefix from 128 to 32,768 tokens and includes packing for the following projection. The paired and separate kernels must produce identical packed buffers. The FlashAttention control uses a lower-right causal mask, so it only works for this chain. Above 1,152 tokens these are kernel measurements outside the engine's supported range.
