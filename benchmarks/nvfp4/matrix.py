@@ -145,6 +145,7 @@ class Matrix:
     prefix_tiles = False
     prefetch_gate = False
     striped = False
+    output_bits = None
 
     def streamed(self, *, parallel=False):
         """Change cache priority at capture time. The packed data and math stay identical."""
@@ -298,8 +299,14 @@ class Matrix:
         for t in (cache.keys, cache.values):
             _require(t, (capacity, 8, 128), (FP,))
         q = torch.empty((1, 32, 32, 128), device=x.device, dtype=x.dtype)
-        self.lib.rotate_qk.argtypes = [C.c_void_p] * 10
-        check(self.lib.rotate_qk(*pointers(x, qs, ks, c, s, pos, q, cache.keys, cache.values)))
+        src = (x, qs, ks, c, s, pos, q, cache.keys, cache.values)
+        if self.output_bits is None:
+            self.lib.rotate_qk.argtypes = [C.c_void_p] * 10
+            check(self.lib.rotate_qk(*pointers(*src)))
+        else:
+            _require(self.output_bits, (256, 64, 512), (torch.uint8,))
+            self.lib.preview_output.argtypes = [C.c_void_p] * 11
+            check(self.lib.preview_output(*pointers(*src, self.output_bits)))
         return q
 
     def attend(self, q, cache, pos, tree, paths, *, paired=False):

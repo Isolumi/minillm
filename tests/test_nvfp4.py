@@ -415,6 +415,8 @@ def test_native_qk_rotation_uses_tree_depth_and_physical_cache_slots(lib):
 
     m = Matrix(lib, sample(6144, 4096), 32, 8.0)
     weights = {k + "_norm.weight": sample(128) for k in ("q", "k")}
+    bits = torch.randint(256, (256, 64, 512), dtype=torch.uint8, device="cuda")
+    original_bits = bits.clone()
     for start in [0, 95, SPAN - 32]:
         # Repeated logical positions on siblings, distinct physical slots.
         slots = start + torch.randperm(32, device="cuda")
@@ -422,11 +424,18 @@ def test_native_qk_rotation_uses_tree_depth_and_physical_cache_slots(lib):
         for magnitude in (0.001, 1, 50):
             x = sample(1, 32, 6144) * magnitude
             original = sample(2, SPAN, 8, 128)
-            expected, got = Cache(*original), Cache(*original.clone())
+            expected = Cache(*original)
             a = qkv(x, weights, rot, slots, expected)
-            b = m.rotate(x, weights, rot, slots, got)
-            for src, dst in [(a, b), (expected.keys, got.keys), (expected.values, got.values)]:
-                assert torch.equal(src.view(torch.int16), dst.view(torch.int16))
+            for preview in (None, bits):
+                m.output_bits = preview
+                got = Cache(*original.clone())
+                b = m.rotate(x, weights, rot, slots, got)
+                for src, dst in [(a, b), (expected.keys, got.keys), (expected.values, got.values)]:
+                    assert torch.equal(src.view(torch.int16), dst.view(torch.int16))
+    assert torch.equal(bits, original_bits)
+    m.output_bits = bits[:1]
+    with pytest.raises(ValueError, match="shape"):
+        m.rotate(x, weights, rot, slots, got)
 
     with pytest.raises(ValueError, match="shape"):
         m.rotate(x[:, :16], weights, rot, slots, got)

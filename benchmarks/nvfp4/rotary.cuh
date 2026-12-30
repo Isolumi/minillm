@@ -19,8 +19,23 @@ __device__ __forceinline__ half2 rotate(half2 x, half2 cosine, half2 sine, int l
     return __hadd2_rn(__hmul2_rn(x, cosine), __hmul2_rn(peer, sine));
 }
 
+template <bool Preview>
 __global__ void rotary(const Four *input, const Four *qs, const Four *ks, const Four *cosine,
-                       const Four *sine, const int64_t *pos, Four *q, Four *k, Four *v) {
+                       const Four *sine, const int64_t *pos, Four *q, Four *k, Four *v,
+                       const char *out) {
+    if constexpr (Preview) {
+        // Each of 64 CTAs requests two 8 KiB pieces from the start of
+        // the next output projection. Let single-use lines go first.
+        if (blockIdx.x < 64 && threadIdx.x < 2) {
+            const char *p = out + (blockIdx.x * 2 + threadIdx.x) * 8192;
+            unsigned long long policy;
+            asm volatile("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;" : "=l"(policy));
+            asm volatile("cp.async.bulk.prefetch.L2.global.L2::cache_hint [%0], %1, %2;"
+                         :
+                         : "l"(p), "r"(8192), "l"(policy));
+        }
+    }
+
     int warp = blockIdx.x * 16 + threadIdx.x / 32, lane = threadIdx.x % 32;
     int head = warp % 48, row = warp / 48;
     Four x = input[warp * 32 + lane];
@@ -51,6 +66,14 @@ extern "C" int rotate_qk(cudaStream_t s, const verifier::Four *x, const verifier
                          const verifier::Four *ks, const verifier::Four *cosine,
                          const verifier::Four *sine, const int64_t *pos, verifier::Four *q,
                          verifier::Four *k, verifier::Four *v) {
-    verifier::rotary<<<96, 512, 0, s>>>(x, qs, ks, cosine, sine, pos, q, k, v);
+    verifier::rotary<false><<<96, 512, 0, s>>>(x, qs, ks, cosine, sine, pos, q, k, v, nullptr);
+    return cudaGetLastError();
+}
+
+extern "C" int preview_output(cudaStream_t s, const verifier::Four *x, const verifier::Four *qs,
+                              const verifier::Four *ks, const verifier::Four *cosine,
+                              const verifier::Four *sine, const int64_t *pos, verifier::Four *q,
+                              verifier::Four *k, verifier::Four *v, const char *out) {
+    verifier::rotary<true><<<96, 512, 0, s>>>(x, qs, ks, cosine, sine, pos, q, k, v, out);
     return cudaGetLastError();
 }

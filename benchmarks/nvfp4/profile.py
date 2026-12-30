@@ -125,7 +125,7 @@ def classify(kernels):
     extra_pack = int(four and not tiles)
     for i in attn:
         gate = names[i + 4 + extra_pack - int(fused)].removeprefix("void ")
-        rotary = names[i - 1].removeprefix("void ")
+        rotary = names[i - 1].removeprefix("void ").partition("<")[0]
         if rotary not in ("_epilogue", "verifier::rotary") or not gate.startswith(
             "fused_mlp" if fused else "silu_mul" if four else "_gate_fp8"
         ):

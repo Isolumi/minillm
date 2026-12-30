@@ -227,6 +227,18 @@ train=$work/train
 
 The [training model](bridge/model.py) uses the four-bit products in the forward pass and a straight-through gradient through the frozen products. The loss gives more weight to positions reached before the pass ended and an extra 36% to its last decision. Later labels get 12% weight. All weights decay with prediction distance. Select the epoch with the lowest mean cross entropy on reached decisions from 80 development prompts, capped at 512 tokens. Those prompts do not contribute gradients. The adjacent `bridge.json` records the input and checkpoint digests, schedule and development losses. Check full token and stop agreement with `draft_mlp4` separately from pass boundaries, which should change.
 
+### Prefetch the attention output weights
+
+While [rotating the queries and keys](rotary.cuh), `preview4` asks L2 for the first MiB of each layer's output projection. The next operation computes attention. That gives the GPU time to start the reads before the projection consumes the weights. Single-use lines get low retention priority. The projection still loads the same weights if the GPU ignores the hint.
+
+```bash
+"${run[@]}" --suite mix --policies bridge4 preview4 --offset 1 --out "$work/preview.json"
+"$py" -m benchmarks.nvfp4.profile "${paths[@]}" --policies preview4 \
+    --out "$work/preview-profile.json" -- "$work/preview.json"
+```
+
+Compare the time for the entire pass. Measuring rotary alone charges the cost of issuing the hint and misses any benefit to the next projection.
+
 ### Measure the cost of storing scale factors
 
 The [MLP scale trial](diagnostics/scales.py) uses a separate copy of each eligible projection. It selects 16 E4M3 scale values per matrix using the histogram of the original fitted scales. A dynamic program minimizes error in the integer codes with extra weight on the upper end of the range. A matrix stays unchanged if its mean squared code error exceeds 0.8. The experiment reruns the original weight calibration over those 16 values on the same 60 development prompts.
