@@ -84,7 +84,30 @@ def external(data, name):
         raise ValueError("Rival settings or input tokenizer changed")
 
 
-def collect(name, files, inputs):
+def portable(x):
+    if isinstance(x, dict):
+        return {k: portable(v) for k, v in x.items()}
+    if isinstance(x, list):
+        return [portable(v) for v in x]
+    if isinstance(x, str) and x.startswith("/"):
+        return Path(x).name
+    return x
+
+
+def frozen_settings(plan, name):
+    if name == plan["candidate"]:
+        return plan["settings"], plan["fingerprints"]
+    for key, engine in plan["families"].items():
+        if engine == name:
+            item = plan["family_settings"][key]
+            return item["configuration"], item["runtime"]
+    return None
+
+
+def collect(name, files, inputs, *, plan=None):
+    frozen = frozen_settings(plan, name) if plan else None
+    held_out = plan["protocol"]["held_out_timing"] if frozen else ()
+
     paths = []
     for source in map(Path, files):
         if source.is_dir():
@@ -121,6 +144,12 @@ def collect(name, files, inputs):
                 for row in rows:
                     row.setdefault("lookup_rounds", [False] * len(row["block_lengths"]))
             records = {data["group"]: rows}
+        if frozen and any(g in plan["protocol"]["inputs"] for g in batches):
+            expected, env = frozen
+            if portable(settings) != expected or any(
+                data["environment"].get(k) != v for k, v in env.items()
+            ):
+                raise ValueError(f"Changed frozen engine settings for {name}")
         if config is not None and config != settings:
             raise ValueError(f"Changed configuration for {name}")
         config = settings
@@ -133,4 +162,8 @@ def collect(name, files, inputs):
         proof.append({"file": path.name, "sha256": hashlib.sha256(raw).hexdigest()})
     if not runs:
         raise ValueError(f"No scored runs for {name}")
+    if frozen:
+        expected_count = plan["protocol"]["independent_launches_per_engine"]
+        if any(len(runs[g]) != expected_count for g in held_out):
+            raise ValueError(f"Missing or extra frozen launch for {name}")
     return {g: average(v) for g, v in runs.items()}, proof

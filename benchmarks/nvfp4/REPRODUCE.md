@@ -245,3 +245,11 @@ export PYTHONPATH="$PWD/$work:$PYTHONPATH"
 The [paired report](comparison/report.py) accepts a policy name followed by one or more raw trials, or a directory of rival results. It checks prompts, limits, terminal IDs and prefix reuse. Repeated trials must have identical replies before their per-request times can be averaged. Resampling draws whole requests from each workload separately, with the same indices on both sides.
 
 Use `--race` with a candidate followed by the complete list of primary comparison engines to repeat the selection in every resample. This accounts for uncertainty over which configuration won the initial trials. On a separate held-out workload keep the chosen configuration fixed. The ratio of correct replies per second charges the wall time of all requests including failures. It counts a reply once if it passes the task checker, regardless of length.
+
+### Compare the fastest settings on new prompts
+
+First choose one configuration per runtime using the combined 128 + 192 timing set. Use total visible tokens divided by total wall time. Save the prompt digests, model and runtime versions, build fingerprints, generation settings and planned repeats before generating any of the fresh answers.
+
+Run each chosen configuration twice in separate processes on `fresh_instructions fresh_math extra_math`. Supply both result directories or both raw MiniLLM files with each `--data` argument. Include the unquantized reference once for grading. Use `--panel` with the frozen JSON plan and `--against` with the named vLLM control. The report checks the candidate fingerprints, runtime versions, configurations, prompts and number of launches. It requires matching replies and stops for averaging. If a runtime changes its answer, investigate the difference and report launches separately.
+
+The panel compares against each frozen configuration. It also takes the fastest of them on the 225 instructions, the 338 math questions and the full set of 563 requests. Repeating that choice in each bootstrap sample allows a different engine to win each time. The additional 581 math answers enter the quality check only.

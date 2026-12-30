@@ -334,7 +334,10 @@ def test_mixed_head_export_preserves_body_and_source_shard(tmp_path):
     source = tmp_path / "nv_kv16"
     source.mkdir()
     h.write(source / "config.json", {"quantization_config": {"ignore": ["lm_head"]}})
-    h.write(source / "hf_quant_config.json", {"quantization": {"exclude_modules": ["lm_head"]}})
+    h.write(
+        source / "hf_quant_config.json",
+        {"quantization": {"exclude_modules": ["lm_head"]}},
+    )
     weights = torch.arange(48, dtype=torch.bfloat16).view(6, 8)
     body = torch.ones(4)
     orig = {h.HEAD: weights, "model.norm.weight": body}
@@ -351,7 +354,14 @@ def test_mixed_head_export_preserves_body_and_source_shard(tmp_path):
     save_file(orig, ds / "model.safetensors")
     with pytest.raises(ValueError, match="different draft head"):
         h.share(tmp_path, weights + 1)
-    h.convert(torch.ones(2, 8), weights, tmp_path, path=tmp_path, modes=["fp8"], share_draft=True)
+    h.convert(
+        torch.ones(2, 8),
+        weights,
+        tmp_path,
+        path=tmp_path,
+        modes=["fp8"],
+        share_draft=True,
+    )
     shared = tmp_path / "shared_dspark"
     assert json.loads((shared / "config.json").read_bytes()) == {"block_size": 15}
     draft = load_file(shared / "model.safetensors")
@@ -513,3 +523,72 @@ def test_llama_probe_distinguishes_linear_fork_and_tree_settings():
     for bad in ((0, 16), (33, 16), (4, 1), (4, 257)):
         with pytest.raises(ValueError, match="branching"):
             llama.mode(False, bad)
+
+
+def test_frozen_families_keep_the_selected_control_when_another_engine_wins():
+    from benchmarks.nvfp4.comparison.report import TIMED, fresh_panel
+
+    a, b = TIMED["fresh"]
+    prompts = {k: [{"index": 42, "prompt": [i]}] for i, k in enumerate((a, b))}
+    plan = {
+        "candidate": "local",
+        "competitor": "initial",
+        "families": {"one": "initial", "two": "winner"},
+        "protocol": {"inputs": {k: {"count": 1, "sha256": digest(v)} for k, v in prompts.items()}},
+    }
+    rows = {
+        "local": {k: [result([12, 13])] for k in prompts},
+        "initial": {k: [result([12], elapsed=2)] for k in prompts},
+        "winner": {k: [result([12])] for k in prompts},
+    }
+    marks = {name: {k: [True] for k in prompts} for name in rows}
+    report = fresh_panel(plan, "local", "initial", rows, marks, prompts)
+    assert report["preselected"] == "initial"
+    assert report["fresh"]["fastest"] == "winner"
+    assert report["fresh"]["speedup"] == 2
+    assert report["fresh"]["paired"]["initial"]["speedup"] == 4
+    assert report[b]["paired"]["winner"]["correct_per_second"]["ratio"] == 1
+    with pytest.raises(ValueError, match="frozen entrants"):
+        fresh_panel(plan, "local", "winner", rows, marks, prompts)
+    with pytest.raises(ValueError, match="Incomplete"):
+        fresh_panel(plan, "local", "initial", {**rows, "winner": {}}, marks, prompts)
+    prompts[b][0]["prompt"].append(4)
+    with pytest.raises(ValueError, match="prompts"):
+        fresh_panel(plan, "local", "initial", rows, marks, prompts)
+
+
+def test_panel_rejects_missing_launch_and_changed_runtime(tmp_path):
+    revision = rival.REQUEST["revision"]
+    prompts = [{"index": 42, "prompt": [1, 2]}]
+    rows = rival.measure(prompts, 512, lambda p, n: ([3, 151645], {"cached_tokens": 0}))
+    batch = {"input_sha": digest(prompts), "limit": 512, "rows": {"a": rows}}
+    raw = {
+        "environment": {"model_revision": revision, "weight_sha": "abc"},
+        "policies": {"a": {"topk": 8}},
+        "groups": {"fresh_math": batch},
+    }
+    plan = {
+        "candidate": "a",
+        "settings": raw["policies"]["a"],
+        "fingerprints": raw["environment"].copy(),
+        "families": {"engine": "b"},
+        "family_settings": {"engine": {"configuration": {}, "runtime": {"packages": {}}}},
+        "protocol": {
+            "held_out_timing": ["fresh_math"],
+            "independent_launches_per_engine": 2,
+            "inputs": {"fresh_math": {}},
+        },
+    }
+    assert protocol.frozen_settings(plan, "b") == ({}, {"packages": {}})
+    assert protocol.frozen_settings(plan, "reference") is None
+    files = [tmp_path / "a", tmp_path / "b"]
+    for path in files:
+        path.write_text(json.dumps(raw))
+    inputs = {"fresh_math": prompts}
+    assert protocol.collect("a", files, inputs, plan=plan)[0] == {"fresh_math": rows}
+    with pytest.raises(ValueError, match="frozen launch"):
+        protocol.collect("a", files[:1], inputs, plan=plan)
+    raw["environment"]["weight_sha"] = "def"
+    files[-1].write_text(json.dumps(raw))
+    with pytest.raises(ValueError, match="frozen engine"):
+        protocol.collect("a", files, inputs, plan=plan)

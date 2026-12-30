@@ -8,7 +8,7 @@ from pathlib import Path
 
 from tokenizers import Tokenizer
 
-from benchmarks.forktree.data import WORK, cases, grade
+from benchmarks.forktree.data import WORK, cases, digest, grade
 from minillm.tokenizer import DEFAULT_MODEL
 
 from . import paired
@@ -20,7 +20,15 @@ TIMED = {
     "fresh": ("fresh_instructions", "fresh_math"),
     "short": ("short",),
 }
-SEEN = ("instructions", "format", "reserve_instructions", "math", "math64", "reserve_math", "short")
+SEEN = (
+    "instructions",
+    "format",
+    "reserve_instructions",
+    "math",
+    "math64",
+    "reserve_math",
+    "short",
+)
 FRESH = ("fresh_instructions", "fresh_math", "extra_math")
 TASKS = {
     "primary_strict": ("instructions",),
@@ -31,7 +39,12 @@ TASKS = {
     "initial_math": ("math", "math64", "reserve_math"),
     "fresh_strict": ("fresh_instructions",),
     "fresh_math": ("fresh_math", "extra_math"),
-    "all_strict": ("instructions", "format", "reserve_instructions", "fresh_instructions"),
+    "all_strict": (
+        "instructions",
+        "format",
+        "reserve_instructions",
+        "fresh_instructions",
+    ),
     "all_math": ("math", "math64", "reserve_math", "fresh_math", "extra_math"),
 }
 
@@ -79,13 +92,58 @@ def flatten(data, groups):
     return [r for g in groups for r in data[g]]
 
 
+def fresh_panel(plan, local, baseline, outputs, scores, prompts):
+    """Compare the fixed entrants and reselect the winner within each paired draw."""
+    controls = list(plan["families"].values())
+    if (
+        local != plan["candidate"]
+        or baseline != plan["competitor"]
+        or baseline not in controls
+        or len({local, *controls}) != len(controls) + 1
+        or not {local, *controls}.issubset(outputs)
+    ):
+        raise ValueError("The comparison requires all frozen entrants")
+    groups = TIMED["fresh"]
+    for key in groups:
+        expected = plan["protocol"]["inputs"][key]
+        if len(prompts[key]) != expected["count"] or digest(prompts[key]) != expected["sha256"]:
+            raise ValueError(f"Changed frozen prompts in {key}")
+        if any(key not in outputs[name] or key not in scores[name] for name in [local, *controls]):
+            raise ValueError(f"Incomplete frozen comparison for {key}")
+    summary = {
+        "families": plan["families"],
+        "candidate": local,
+        "preselected": baseline,
+    }
+    for label in ("fresh", *groups):
+        keys = groups if label == "fresh" else (label,)
+        own = [outputs[local][key] for key in keys]
+        entrants = {name: [outputs[name][key] for key in keys] for name in controls}
+        race = paired.fastest(own, entrants)
+        race["paired"] = {
+            name: paired.relative(
+                own,
+                rows,
+                marks=zip(
+                    flatten(scores[local], keys),
+                    flatten(scores[name], keys),
+                    strict=True,
+                ),
+            )
+            for name, rows in entrants.items()
+        }
+        summary[label] = race
+    return summary
+
+
 def report(args):
     prompts = cases(args.fork, args.model, remaining=True)
+    plan = json.loads(args.panel.read_bytes()) if args.panel else None
     outputs, files = {}, {}
     for name, *sources in args.data:
         if not sources or name in outputs:
             raise ValueError("Each --data requires one unique policy name followed by its files")
-        outputs[name], files[name] = collect(name, sources, prompts)
+        outputs[name], files[name] = collect(name, sources, prompts, plan=plan)
     ref, baseline = outputs["reference"], outputs[args.against]
     scores = score(args, outputs, prompts)
 
@@ -93,13 +151,21 @@ def report(args):
         marks = None
         if all(g in scores[name] and g in scores[args.against] for g in groups):
             marks = zip(
-                flatten(scores[name], groups), flatten(scores[args.against], groups), strict=True
+                flatten(scores[name], groups),
+                flatten(scores[args.against], groups),
+                strict=True,
             )
         return paired.relative(
-            [outputs[name][g] for g in groups], [baseline[g] for g in groups], marks=marks
+            [outputs[name][g] for g in groups],
+            [baseline[g] for g in groups],
+            marks=marks,
         )
 
     result = {"against": args.against, "sources": files, "timing": {}, "quality": {}}
+    if plan:
+        result["fresh_panel"] = fresh_panel(
+            plan, plan["candidate"], args.against, outputs, scores, prompts
+        )
     if args.race:
         local, *controls = args.race
         if (
@@ -146,7 +212,8 @@ def report(args):
         for label, keys in TASKS.items():
             if all(g in scores[name] and g in scores["reference"] for g in keys):
                 section[label] = paired.grade(
-                    [scores[name][g] for g in keys], [scores["reference"][g] for g in keys]
+                    [scores[name][g] for g in keys],
+                    [scores["reference"][g] for g in keys],
                 )
         for label, keys in {
             "primary": TIMED["primary"],
@@ -167,12 +234,24 @@ if __name__ == "__main__":
     cli.add_argument("--model", type=Path, default=DEFAULT_MODEL)
     cli.add_argument("--fork", type=Path, default=WORK)
     cli.add_argument(
-        "--grader", type=Path, required=True, help="Python with Google's instruction_following_eval"
+        "--grader",
+        type=Path,
+        required=True,
+        help="Python with Google's instruction_following_eval",
     )
     cli.add_argument("--against", required=True)
+    cli.add_argument(
+        "--panel",
+        type=Path,
+        help="Frozen family finalists and prompt digests for the fresh comparison",
+    )
     cli.add_argument("--race", nargs="+", help="Candidate followed by all primary competitors")
     cli.add_argument(
-        "--data", action="append", nargs="+", required=True, help="Policy followed by raw paths"
+        "--data",
+        action="append",
+        nargs="+",
+        required=True,
+        help="Policy followed by raw paths",
     )
     cli.add_argument("--out", type=Path, required=True)
     args = cli.parse_args()

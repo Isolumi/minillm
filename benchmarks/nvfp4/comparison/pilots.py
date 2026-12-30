@@ -9,19 +9,9 @@ from benchmarks.forktree.data import WORK, cases, digest
 from minillm.tokenizer import DEFAULT_MODEL
 
 from .paired import timing
-from .protocol import external, validate
+from .protocol import external, portable, validate
 
 GROUPS = {"instructions": 12, "math": 18}
-
-
-def portable(x):
-    if isinstance(x, dict):
-        return {k: portable(v) for k, v in x.items()}
-    if isinstance(x, list):
-        return [portable(v) for v in x]
-    if isinstance(x, str) and x.startswith("/"):
-        return Path(x).name
-    return x
 
 
 def summarize(name, directory, prompts):
