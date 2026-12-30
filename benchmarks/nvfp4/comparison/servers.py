@@ -174,7 +174,109 @@ def cublas_head(lm_type, method):
         yield selected
 
 
-def tensorrt(path, length, *, head="bf16", cublas=False):
+def trt_dflash2(source):
+    """Expose the two pinned BF16 exports in TensorRT-LLM's Qwen3 layout."""
+    config = json.loads((source / "config.json").read_bytes())
+    if config.get("speculators_model_type") == "dflash2":
+        # The H20 export counts the embedding output as hidden state 0.
+        # DFlash selects the output of each zero-based transformer layer.
+        flash = {
+            key: config[key]
+            for key in (
+                "block_size",
+                "mask_token_id",
+                "conv_kernel_size",
+                "conv_group_size",
+                "selector_rank",
+                "selector_top_k",
+            )
+        }
+        flash["target_layer_ids"] = [i - 1 for i in config["aux_hidden_state_layer_ids"]]
+        config = {
+            **config["transformer_layer_config"],
+            "architectures": config["architectures"],
+            "dtype": config["dtype"],
+            "is_causal": not config["sliding_window_non_causal"],
+            "dflash_config": flash,
+        }
+    else:
+        if config.get("dtype") is None:
+            # Arbora publishes BF16 weights but leaves dtype null.
+            config["dtype"] = "bfloat16"
+        if config["dflash_config"].get("attention_mode") == "gqa":
+            # The Arbora export also includes defaults for the unused MLA
+            # architecture. TensorRT-LLM 1.3 reads this one before head_dim
+            # and rotates just 64 of the 128 components of each Qwen head.
+            config.pop("qk_rope_head_dim", None)
+    dest = source.with_name(source.name + "_trt")
+    dest.mkdir(exist_ok=True)
+    weights = dest / "model.safetensors"
+    original = source / weights.name
+    if not weights.exists():
+        weights.symlink_to(original.resolve())
+    if not weights.samefile(original):
+        raise ValueError("Different DFlash2 weights in TensorRT-LLM export")
+    output = dest / "config.json"
+    if not output.exists():
+        with output.open("x") as file:
+            json.dump(config, file, indent=2)
+            file.write("\n")
+    elif json.loads(output.read_bytes()) != config:
+        raise ValueError("TensorRT-LLM DFlash2 config is out of date")
+    return dest
+
+
+def trt_speculation(path, length, dflash=None):
+    """All three 16-position DFlash checkpoints tap the same five Qwen layers."""
+    spec = {
+        "decoding_type": "DFlash" if dflash else "DSpark",
+        "max_draft_len": length,
+        "attention_backend": "VANILLA",
+        "mask_token_id": 151669,
+        "target_layer_ids": [1, 9, 17, 25, 33],
+    }
+    if dflash is None:
+        spec.update(
+            speculative_model=str(path / "flat_dspark"),
+            block_size=length,
+            markov_rank=256,
+            markov_head_type="vanilla",
+        )
+    elif dflash == "zlab":
+        from benchmarks.forktree.prepare import CHECKSUMS, verify_files
+
+        directory = path / "flat_dflash"
+        verify_files(
+            (directory / filename, CHECKSUMS["dflash/" + filename])
+            for filename in ("config.json", "model.safetensors")
+        )
+        spec["speculative_model"] = str(directory)
+    else:
+        draft = rival.dflash2_settings(path, dflash, length, bf16=True)
+        spec["speculative_model"] = str(trt_dflash2(Path(draft["model"])))
+    return spec
+
+
+def trt_feedback(result):
+    """Read counters already returned by the PyTorch executor without enabling profiling."""
+    feedback = {
+        "finish_reason": str(result.outputs[0].finish_reason),
+        "cached_tokens": int(getattr(result, "cached_tokens", 0) or 0),
+    }
+    totals = getattr(result, "spec_dec_totals", None)
+    if totals is not None:
+        accepted, drafted = map(int, totals)
+        if not 0 <= accepted <= drafted:
+            raise ValueError("Inconsistent TensorRT-LLM speculation totals")
+        feedback.update(accepted_draft_tokens=accepted, drafted_tokens=drafted)
+        # Position zero is present once per verification with a nonempty draft.
+        counts = getattr(result, "per_pos_drafted", None)
+        if counts:
+            feedback["spec_verify_ct"] = int(counts[0])
+    return feedback
+
+
+def tensorrt(path, length, *, head="bf16", cublas=False, dflash=None):
     os.environ["TLLM_WORKER_USE_SINGLE_PROCESS"] = "1"
     from tensorrt_llm import LLM, SamplingParams
 
@@ -189,17 +291,7 @@ def tensorrt(path, length, *, head="bf16", cublas=False):
         "cuda_graph_config": {"batch_sizes": [1]},
         "kv_cache_config": {"enable_block_reuse": False, "free_gpu_memory_fraction": 0.7},
         "generation_config": "trtllm",
-        "speculative_config": {
-            "decoding_type": "DSpark",
-            "speculative_model": str(path / "flat_dspark"),
-            "max_draft_len": length,
-            "attention_backend": "VANILLA",
-            "mask_token_id": 151669,
-            "target_layer_ids": [1, 9, 17, 25, 33],
-            "block_size": length,
-            "markov_rank": 256,
-            "markov_head_type": "vanilla",
-        },
+        "speculative_config": trt_speculation(path, length, dflash),
     }
     sampling = {
         n: SamplingParams(
@@ -235,13 +327,16 @@ def tensorrt(path, length, *, head="bf16", cublas=False):
         if list(result.prompt_token_ids) != prompt:
             raise ValueError("Prompt mismatch")
         reply = result.outputs[0]
-        return list(reply.token_ids), {"finish_reason": str(reply.finish_reason)}
+        return list(reply.token_ids), trt_feedback(result)
 
     suffix = "" if length == 15 else f"_k{length}"
-    return f"t_nv_kv16_dspark{suffix}", settings, generate, model
+    draft = "dspark" if dflash is None else "dflash_" + dflash
+    return f"t_nv_kv16_{draft}{suffix}", settings, generate, model
 
 
 def run(args):
+    if args.dflash and args.runtime != "tensorrt_llm":
+        raise ValueError("--dflash requires TensorRT-LLM")
     if args.tree_nodes is not None and not args.spine:
         raise ValueError("--tree-nodes requires --spine bf16")
     if args.trt_fp8_cublas and (args.runtime != "tensorrt_llm" or args.lm_head != "fp8"):
@@ -264,7 +359,7 @@ def run(args):
         )
     else:
         name, settings, generate, model = tensorrt(
-            path, args.length, head=args.lm_head, cublas=args.trt_fp8_cublas
+            path, args.length, head=args.lm_head, cublas=args.trt_fp8_cublas, dflash=args.dflash
         )
     try:
         if args.lm_head != "bf16":
@@ -283,6 +378,13 @@ def run(args):
             "packages": {k: version(k) for k in (args.runtime, "torch", "transformers")},
             "trt_single_process": os.getenv("TLLM_WORKER_USE_SINGLE_PROCESS"),
         }
+        if args.dflash == "zlab":
+            from benchmarks.forktree.prepare import SOURCES
+
+            settings["draft_source"], settings["draft_revision"], _ = SOURCES["dflash"]
+        elif args.dflash:
+            record = rival.DFLASH2[args.dflash]
+            settings.update(draft_source=record["source"], draft_revision=record["revision"])
         if args.spine:
             for key in ("sglang-dspine", "flashinfer-python", "sglang-kernel"):
                 environment["packages"][key] = version(key)
@@ -302,6 +404,7 @@ if __name__ == "__main__":
     cli.add_argument("--length", type=int, choices=(7, 11, 15), default=15)
     cli.add_argument("--tree-nodes", type=int, choices=spine_tree.WIDTHS)
     algorithm = cli.add_mutually_exclusive_group()
+    algorithm.add_argument("--dflash", choices=("zlab", *rival.DFLASH2))
     algorithm.add_argument("--domino", action="store_true")
     algorithm.add_argument(
         "--spine", choices=("bf16",), help="Tencent Qwen3 plugin with its supported BF16 draft"

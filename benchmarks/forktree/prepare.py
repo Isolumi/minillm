@@ -7,8 +7,6 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from .data import WORK
-
 SOURCES = {
     "dflash": ("z-lab/Qwen3-8B-DFlash-b16", "9b41424b7109f9c5413454f481b09a82b85333f4", "model"),
     "q35": ("Qwen/Qwen3.5-4B", "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a", "model"),
@@ -80,6 +78,8 @@ def prepare(work, *, offline=False):
 
 
 if __name__ == "__main__":
+    from .data import WORK
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path, default=WORK)
     parser.add_argument("--offline", action="store_true")

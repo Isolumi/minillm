@@ -233,6 +233,40 @@ def test_transfer_uses_only_complete_unique_first_turns_in_context():
     assert len(rows[1]["prompt"]) == 640
 
 
+@pytest.mark.parametrize(
+    ("policy", "revision"),
+    [
+        ("v_xpress_4p_128c_split_fp8_noasync_head_nv4", rival.xpress.REVISION),
+        ("v_ds_15_512_fp8_noasync", rival.DSREV),
+        ("v_spine_16k16_separate", rival.SPINE_REV),
+        ("v_dflash2_zeng_15_fp8", rival.DFLASH2["zeng"]["revision"]),
+        ("v_dflash2_arbora_15_bf16", rival.DFLASH2["arbora"]["revision"]),
+        ("v_eagle3_15", rival.EAGLE_REV),
+        ("edge_quick64_64-8-15", rival.DSREV),
+    ],
+)
+def test_short_budget_checks_the_selected_draft_and_primary_settings(policy, revision):
+    from benchmarks.nvfp4.comparison.limits import check_rival
+
+    config = {
+        "prefix_reuse" if policy.startswith("edge_") else "enable_prefix_caching": False,
+        "input_tokenizer_revision": rival.REQUEST["revision"],
+        "checkpoint_revision": rival.NVREV,
+        "draft_revision": revision,
+    }
+    ext = {"policy": policy, "configuration": config}
+    primary = {"engine": policy, "configuration": config.copy()}
+    check_rival(ext, primary)
+    primary["configuration"]["async_scheduling"] = True
+    with pytest.raises(ValueError, match="full-length"):
+        check_rival(ext, primary)
+    with pytest.raises(ValueError, match="rival setup"):
+        check_rival(dict(ext, policy="unknown"))
+    config["draft_revision"] = rival.EAGLE_REV if revision == rival.DSREV else rival.DSREV
+    with pytest.raises(ValueError, match="rival setup"):
+        check_rival(ext)
+
+
 def test_capped_speed_keeps_early_stops_and_reports_equal_length_subset():
     from benchmarks.nvfp4.comparison.limits import compare
 
@@ -903,6 +937,110 @@ def test_server_controls_select_the_actual_exported_output_precision(tmp_path):
     (target / "head.json").write_text('{"format": "nv4"}')
     with pytest.raises(ValueError, match="Wrong output"):
         checkpoint(tmp_path, "fp8")
+
+
+def test_trt_feedback_keeps_runtime_counters_distinct_from_generated_tokens():
+    from benchmarks.nvfp4.comparison.servers import trt_feedback
+
+    result = SimpleNamespace(outputs=[SimpleNamespace(finish_reason="stop")])
+    assert trt_feedback(result) == {"finish_reason": "stop", "cached_tokens": 0}
+    result.cached_tokens = 1
+    result.spec_dec_totals = (3, 11)
+    result.per_pos_drafted = [4, 4, 3, 0]
+    assert trt_feedback(result) == {
+        "finish_reason": "stop",
+        "cached_tokens": 1,
+        "accepted_draft_tokens": 3,
+        "drafted_tokens": 11,
+        "spec_verify_ct": 4,
+    }
+    result.spec_dec_totals = (7, 6)
+    with pytest.raises(ValueError, match="speculation"):
+        trt_feedback(result)
+
+
+@pytest.mark.parametrize("source", ["zlab", "zeng", "arbora"])
+def test_trt_checks_draft_bytes_and_keeps_dspark_fields_separate(tmp_path, monkeypatch, source):
+    import hashlib
+
+    from benchmarks.forktree.prepare import CHECKSUMS
+    from benchmarks.nvfp4.comparison.servers import trt_speculation
+
+    spark = trt_speculation(tmp_path, 11)
+    assert spark["decoding_type"] == "DSpark"
+    assert spark["markov_head_type"] == "vanilla" and spark["markov_rank"] == 256
+    assert spark["block_size"] == spark["max_draft_len"] == 11
+    directory = tmp_path / ("flat_dflash" if source == "zlab" else "dflash2_" + source)
+    directory.mkdir()
+    flash_fields = {
+        "block_size": 16,
+        "selector_rank": 256,
+        "selector_top_k": 16,
+        "conv_group_size": 16,
+        "conv_kernel_size": 2,
+        "mask_token_id": 151669,
+    }
+    config = {
+        "architectures": ["DFlash2DraftModel"],
+        "dtype": None,
+        "model_type": "qwen3",
+        "is_causal": False,
+        "head_dim": 128,
+        "qk_rope_head_dim": 64,
+        "dflash_config": {
+            **flash_fields,
+            "target_layer_ids": spark["target_layer_ids"],
+            "attention_mode": "gqa",
+        },
+    }
+    if source == "zeng":
+        config = {
+            **flash_fields,
+            "architectures": ["DFlash2DraftModel"],
+            "speculators_model_type": "dflash2",
+            "transformer_layer_config": {"model_type": "qwen3"},
+            "dtype": "bfloat16",
+            "aux_hidden_state_layer_ids": [2, 10, 18, 26, 34],
+            "sliding_window_non_causal": True,
+        }
+    for filename in ("config.json", "model.safetensors"):
+        data = json.dumps(config).encode() if filename == "config.json" else filename.encode()
+        (directory / filename).write_bytes(data)
+        digest = hashlib.sha256(data).hexdigest()
+        if source == "zlab":
+            monkeypatch.setitem(CHECKSUMS, "dflash/" + filename, digest)
+        else:
+            monkeypatch.setitem(rival.DFLASH2[source], filename, digest)
+    flash = trt_speculation(tmp_path, 15, source)
+    exported = directory if source == "zlab" else tmp_path / (directory.name + "_trt")
+    assert flash == {
+        "decoding_type": "DFlash",
+        "speculative_model": str(exported),
+        "max_draft_len": 15,
+        "attention_backend": "VANILLA",
+        "mask_token_id": 151669,
+        "target_layer_ids": spark["target_layer_ids"],
+    }
+    if source != "zlab":
+        assert (exported / "model.safetensors").samefile(directory / "model.safetensors")
+        assert json.loads((directory / "config.json").read_bytes()) == config
+        expected = {
+            "model_type": "qwen3",
+            "dtype": "bfloat16",
+            "architectures": ["DFlash2DraftModel"],
+            "is_causal": False,
+            "dflash_config": {**flash_fields, "target_layer_ids": spark["target_layer_ids"]},
+        }
+        if source == "arbora":
+            expected.update(head_dim=128, dflash_config=config["dflash_config"])
+        assert json.loads((exported / "config.json").read_bytes()) == expected
+        assert trt_speculation(tmp_path, 15, source) == flash
+        (exported / "config.json").write_text("{}")
+        with pytest.raises(ValueError, match="out of date"):
+            trt_speculation(tmp_path, 15, source)
+    (directory / "model.safetensors").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="model.safetensors"):
+        trt_speculation(tmp_path, 15, source)
 
 
 def test_dspine_tree_requires_patched_environment_and_tencent_weights(tmp_path, monkeypatch):

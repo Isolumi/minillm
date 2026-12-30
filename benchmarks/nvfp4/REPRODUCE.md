@@ -600,6 +600,10 @@ levels=("$py" -m benchmarks.nvfp4.diagnostics.scales "${paths[@]}")
 
 Compare `spine4` and `refit` to see how changing the available scales affects replies and acceptance. Both use one byte per scale. Compare `refit` and `compressed` to isolate the cost of moving that data. The latter reads two four-bit indices per byte and [expands them in registers](diagnostics/levels.cu). The test requires identical tokens, stops and pass boundaries for those two runs. The MLP byte count covers packed weight tensors and their scale arrays, excluding the 16-byte tables passed as kernel arguments. It measures the logical storage of one model, even though all three configurations share GPU memory in this experiment.
 
+### Read fewer MLP weight bits
+
+The [three-bit refit and replay](diagnostics/three.md) replaces selected gate, up and down weights. Compare the compressed kernels with the same values in four-bit storage before measuring speed. Then compare the changed model with both `prompt_tiles4` and the FP16 reference on the same requests.
+
 ### Separate long prompt costs from decode
 
 [Cold retrieval](diagnostics/cold.py) fixes the decode path to the [paired KV reads and split draft](diagnostics/README.md#can-we-share-more-reads-without-changing-qwens-attention-values). It varies the precision of the prompt's projection weights and attention scores independently. Every run starts from the same 64 synthetic prompts and an empty logical cache.
@@ -847,6 +851,20 @@ done
 
 The split XPress path runs three more projections after the draft vocabulary scores and two MLP products per refinement round. The [profiler](comparison/rival_trace.py) checks the order of these kernels before assigning times. `xpress_refinement` covers the first latent update through the last candidate selection. The three setup projections count toward `draft_search_and_update`. Compare the total GPU duration separately from the wall time in the speed trial.
 
+### Change the reply length
+
+Measure the same prompts with output limits of 1, 8, 32 and 128. The [report](comparison/limits.py) includes early stops and a separate comparison of requests where both engines reached the limit. The one-token run includes prefill and the cost of completing the request.
+
+```bash
+limits=benchmarks.nvfp4.comparison.limits
+"$py" -m "$limits" run "${paths[@]}" --policy prompt_tiles4 --out "$work/cap-own.json"
+"$vp" -m "$limits" rival --path "$rival" "${xp[@]}" --out "$work/cap-v.json"
+"$py" -m "$limits" report --fork "$fork" --rival-run "${xprun[0]}" \
+    --out "$work/caps.json" "$work/cap-own.json" "$work/cap-v.json"
+```
+
+Use the same rival arguments and matching full-length run for a different draft. The report checks the target, draft and tokenizer revisions and rejects changes to the runtime settings.
+
 ### Reduce the draft vocabulary
 
 [Export smaller DSpark checkpoints](comparison/prune.py) for [vLLM’s Qwen3 implementation](https://github.com/vllm-project/vllm/blob/v0.36.0/vllm/model_executor/models/qwen3_dspark.py). A smaller projection reads fewer weights, but the draft can miss a useful successor. Rank rows by the norm of the Markov input vector and always include both stop IDs. This is the [same selection rule](../pctree/parallel.py) as MiniLLM. It uses no prompts.
@@ -958,6 +976,26 @@ done
 ```
 
 On this 5090 the default FP8 LM head in TensorRT-LLM 1.3.0 failed to launch `cudaCoreGemmV2` at small row counts. The explicit `--trt-fp8-cublas` workaround selects the runtime’s own `cublas_scaled_mm` path for that head. It uses a registration hook only during model construction. The embedding and the decoder stay unchanged. The output file name ends in `_fp8_cublas` and the manifest records the number of affected heads. We observed one. Keep this variant separate from the default TensorRT-LLM configuration.
+
+For TensorRT-LLM, keep the target and KV precision fixed and change the drafter. Use the original DFlash checkpoint from the fork setup and the [two DFlash2 exports](#give-vllm-a-dflash2-draft). The runner verifies the draft weights and config before loading the model. Each 16-position block includes one known token and up to 15 guesses.
+
+The runner creates adjacent `_trt` directories with links to the original BF16 weights. Both copies preserve the convolution and candidate selector settings.
+
+- **Arbora** uses grouped-query attention. Its config also includes a 64-dimensional rotary setting for an unused attention architecture. TensorRT-LLM 1.3.0 gives that field priority over the actual 128-dimensional head. The copy omits `qk_rope_head_dim` and declares BF16 because the source leaves its dtype unspecified.
+- **H20** exposes a nested Qwen3 config. The copy moves it to the top level and maps hidden states 2, 10, 18, 26 and 34 to the outputs of layers 1, 9, 17, 25 and 33. It carries over noncausal attention inside the draft block.
+
+When the executor returns them, each row records accepted and proposed token counts and the number of verification steps that had a draft. Divide the total accepted count by the total step count to measure accepted guesses per pass. Keep the verifier's own next prediction separate.
+
+```bash
+ln -s "$(realpath "$fork/dflash")" "$rival/flat_dflash"
+for draft in zlab arbora zeng; do
+    "$work/trt/bin/python" "${server[@]}" tensorrt_llm --path "$rival" \
+        --dflash "$draft" --length 15 --out "$work/competitors" \
+        --groups pilot_instructions pilot_math
+done
+```
+
+For shorter proposals, use `--length 7` or `--length 11`. For the target projection, use `--lm-head nv4` or `--lm-head fp8 --trt-fp8-cublas`. Keep the draft weights in BF16. Omit `--groups` to measure the initial 320 requests.
 
 SGLang also supports Domino via its DFlash loader. The startup log should explicitly report the Domino rollout. This alternative uses the original BF16 draft weights.
 

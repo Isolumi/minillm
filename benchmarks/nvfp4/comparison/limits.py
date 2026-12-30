@@ -82,6 +82,31 @@ def compare(a, b, limit):
     return stats
 
 
+def check_rival(ext, primary=None):
+    """Pin the drafter associated with the measured runtime and check its full-length run."""
+    policy = ext["policy"]
+    revisions = {
+        "edge_": rival.DSREV,
+        "v_ds_": rival.DSREV,
+        "v_xpress_": rival.xpress.REVISION,
+        "v_spine_": rival.SPINE_REV,
+        "v_eagle3_": rival.EAGLE_REV,
+        **{f"v_dflash2_{name}_": data["revision"] for name, data in rival.DFLASH2.items()},
+    }
+    revision = next((value for key, value in revisions.items() if policy.startswith(key)), None)
+    config = ext["configuration"]
+    if (
+        revision is None
+        or config.get("enable_prefix_caching", config.get("prefix_reuse")) is not False
+        or config.get("input_tokenizer_revision") != rival.REQUEST["revision"]
+        or config.get("checkpoint_revision") != rival.NVREV
+        or config.get("draft_revision") != revision
+    ):
+        raise ValueError("Unexpected rival setup")
+    if primary is not None and (policy != primary["engine"] or config != primary["configuration"]):
+        raise ValueError("Rival differs from the full-length run")
+
+
 def report(args):
     from benchmarks.forktree.data import cases
 
@@ -92,20 +117,16 @@ def report(args):
     local, ext = (json.loads(p.read_bytes()) for p in args.files)
     if local["configuration"] != POLICIES[local["policy"]]:
         raise ValueError("Candidate configuration changed")
-    config = ext["configuration"]
-    if (
-        config.get("enable_prefix_caching", config.get("prefix_reuse")) is not False
-        or config["input_tokenizer_revision"] != rival.REQUEST["revision"]
-        or config["checkpoint_revision"] != rival.NVREV
-        or config["draft_revision"] != rival.DSREV
-    ):
-        raise ValueError("Unexpected rival setup")
+    primary = args.rival_run.read_bytes() if args.rival_run else None
+    check_rival(ext, json.loads(primary) if primary is not None else None)
     result = {
         "candidate": local["policy"],
         "rival": ext["policy"],
         "sha256": [hashlib.sha256(p.read_bytes()).hexdigest() for p in args.files],
         "limits": {},
     }
+    if primary is not None:
+        result["rival_run_sha256"] = hashlib.sha256(primary).hexdigest()
     for limit in LIMITS:
         groups = [[], []]
         for i, data in enumerate((local, ext)):
@@ -131,6 +152,9 @@ if __name__ == "__main__":
     own.add_argument("--policy", required=True)
     summary = modes.add_parser("report")
     summary.add_argument("files", type=Path, nargs=2)
+    summary.add_argument(
+        "--rival-run", type=Path, help="Also check the full-length runtime settings"
+    )
     for p in (own, summary):
         p.add_argument("--fork", type=Path, required=True)
         p.add_argument("--model", type=Path)
