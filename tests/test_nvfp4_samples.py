@@ -2,6 +2,8 @@ import json
 
 import pytest
 
+from benchmarks.nvfp4.comparison.audit import audit
+from benchmarks.nvfp4.comparison.paired import fastest
 from benchmarks.nvfp4.comparison.samples import compare, export
 
 
@@ -58,3 +60,31 @@ def test_sample_order_must_match():
     outputs["b"]["extra_math"].reverse()
     with pytest.raises(ValueError, match="Mismatched"):
         export(plan, prompts, outputs, scores)
+
+
+def test_public_columns_recover_the_race_with_a_changing_leader_and_a_cap_hit():
+    plan, prompts, outputs, scores = fixture()
+    outputs["b"]["fresh_math"][0]["total_ms"] = 19
+    capped = outputs["local"]["fresh_math"][1]
+    capped.update(terminal_id=None, block_lengths=[1])
+    outputs["local"]["extra_math"][0]["output_ids"][0] += 1
+    scores["local"]["extra_math"][0] = 0
+    samples = export(plan, prompts, outputs, scores)
+    result = audit(samples)
+
+    def batch(name):
+        return [outputs[name][k] for k in samples["timed"]]
+
+    raw = fastest(batch("local"), {"first": batch("a"), "second": batch("b")})
+    assert len(raw["draws_won"]) == 2
+    speed = result["comparison"]["tokens_s"]
+    assert speed["ratio"] == pytest.approx(raw["speedup"])
+    assert speed["ratio_95"] == pytest.approx(raw["speedup_95_reselecting_fastest"])
+    assert result["decode_95"]["slack_us_per_pass_at_2x"] == pytest.approx(
+        raw["twice_fastest"]["slack_us_per_pass_95"]
+    )
+    math = result["quality"]["math"]["minillm"]
+    assert math["lost"] == 1 and math["requests"] == 5 and math["exact_with_stop"] == 3
+    only_instructions = audit(samples, 1)
+    assert only_instructions["comparison"]["tokens_s"]["ratio_95"] == pytest.approx([1, 1])
+    assert only_instructions["quality"] == result["quality"]

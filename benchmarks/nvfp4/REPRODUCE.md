@@ -644,3 +644,10 @@ Use Python's standard library to recompute the rates or estimate a different mix
 python3 benchmarks/nvfp4/comparison/samples.py "$work/samples.json"
 python3 benchmarks/nvfp4/comparison/samples.py "$work/samples.json" --instructions 0.8
 ```
+
+The [audit](comparison/audit.py) uses the project environment on CPU. It repeats the 10,000 paired draws, selects the fastest runtime again in every draw and recomputes the interval for the time available per pass at 2×. A negative value means MiniLLM needs to save time or make more progress. Changing the request mix only affects timing. Grades and exact matches always include every held-out request for each task.
+
+```bash
+.venv/bin/python -m benchmarks.nvfp4.comparison.audit "$work/samples.json"
+.venv/bin/python -m benchmarks.nvfp4.comparison.audit "$work/samples.json" --instructions 0.8
+```
