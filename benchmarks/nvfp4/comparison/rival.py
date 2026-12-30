@@ -23,6 +23,11 @@ def arguments(cli):
     cli.add_argument("--precision", choices=("fp8", "nv4_body"), default="fp8")
     cli.add_argument("--matched", action="store_true", help="Load MiniLLM's decoder weights")
     cli.add_argument("--shared-head", action="store_true")
+    cli.add_argument(
+        "--draft-head",
+        choices=("fp8", "nvfp4"),
+        help="Ask vLLM to quantize only the draft copy of a shared BF16 LM head",
+    )
     cli.add_argument("--lm-head", choices=("bf16", "fp8", "nv4"), default="bf16")
     cli.add_argument(
         "--backend",
@@ -55,6 +60,8 @@ def name_for(args):
         base += f"_head_{args.lm_head}"
     if args.matched:
         base += "_matched"
+    if args.draft_head:
+        base += f"_drafthead_{args.draft_head}"
     return f"{base}_shared" if args.shared_head else base
 
 
@@ -63,6 +70,10 @@ def selected(args, **options):
         if args.precision != "fp8":
             raise ValueError("Only the FP8 draft was exported without an output head")
         options["shared_head"] = True
+    if args.draft_head:
+        if not args.shared_head or args.lm_head != "bf16":
+            raise ValueError("Draft-only head quantization requires a shared BF16 head")
+        options["draft_head"] = args.draft_head
     if args.lm_head != "bf16":
         options["lm_head"] = args.lm_head
     if args.matched:
@@ -90,6 +101,7 @@ def load(
     backend="auto",
     lm_head="bf16",
     shared_head=False,
+    draft_head=None,
     matched=False,
     capacity=1152,
 ):
@@ -121,6 +133,8 @@ def load(
             "quantization": "fp8" if precision == "fp8" else "modelopt_fp4",
         },
     }
+    if draft_head:
+        settings["speculative_config"]["draft_lm_head_quantization"] = draft_head
     if variant == "default":
         del settings["performance_mode"]
     elif variant == "noasync":

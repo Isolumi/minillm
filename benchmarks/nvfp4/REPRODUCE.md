@@ -134,6 +134,14 @@ for head in fp8 nv4; do
 done
 ```
 
+For a fixed BF16 target head, try vLLM's native [draft-only quantization option](https://github.com/vllm-project/vllm/blob/v0.36.0/vllm/config/speculative.py). This requires the draft export without its own copy of the head. Verify support in the installed runtime and exclude failed starts.
+
+```bash
+for precision in fp8 nvfp4; do
+    "${v[@]}" --variant noasync --shared-head --draft-head "$precision" --out "$work/competitors"
+done
+```
+
 ### Swap decoder weights between runtimes
 
 [Export](comparison/matched.py) MiniLLM's 252 calibrated projections into the NVIDIA checkpoint layout. [Load](comparison/crossover.py) the original NVIDIA projections in MiniLLM as the reverse check. The converters preserve E2M1 codes and E4M3 group factors, including signed zeros. The exported global weight scales use the FP32 format of the checkpoint. QKV and gate/up matrices can share a scale in both directions.

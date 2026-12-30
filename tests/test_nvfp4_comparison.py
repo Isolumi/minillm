@@ -309,6 +309,17 @@ def test_kernel_variants_propagate_to_counter_and_timing_jobs(tmp_path, monkeypa
     args.matched = True
     assert rival.name_for(args) == "v_ds_15_512_fp8_noasync_b12x_head_fp8_matched_shared"
     assert rival.selected(args, counters=True)["matched"]
+    args.draft_head = "nvfp4"
+    with pytest.raises(ValueError, match="shared BF16"):
+        rival.selected(args)
+    args.matched = False
+    args.lm_head = "bf16"
+    assert rival.name_for(args) == "v_ds_15_512_fp8_noasync_b12x_drafthead_nvfp4_shared"
+    assert rival.selected(args, counters=True)["draft_head"] == "nvfp4"
+    args.shared_head = False
+    with pytest.raises(ValueError, match="shared BF16"):
+        rival.selected(args)
+    args.shared_head = True
     args.precision = "nv4"
     with pytest.raises(ValueError, match="FP8 draft"):
         rival.selected(args)
@@ -483,3 +494,22 @@ def test_runtime_can_read_the_same_nvidia_packed_values(monkeypatch):
     result["model.layers.0.self_attn.k_proj.weight_scale_2"].mul_(2)
     with pytest.raises(ValueError, match="different scales"):
         crossover.packed(result.__getitem__, 0, group)
+
+
+def test_llama_probe_distinguishes_linear_fork_and_tree_settings():
+    from benchmarks.nvfp4.comparison import llama
+
+    assert llama.mode(False, None) == ("", llama.COMMIT, [])
+    assert llama.mode(True, None) == ("_fork", llama.TREE_COMMIT, [])
+    suffix, revision, switches = llama.mode(False, (4, 24))
+    assert suffix == "_pc4n24" and revision == llama.TREE_COMMIT
+    assert switches == [
+        "--spec-dspark-pctree",
+        "--spec-dspark-pctree-k",
+        "4",
+        "--spec-dspark-pctree-n",
+        "24",
+    ]
+    for bad in ((0, 16), (33, 16), (4, 1), (4, 257)):
+        with pytest.raises(ValueError, match="branching"):
+            llama.mode(False, bad)

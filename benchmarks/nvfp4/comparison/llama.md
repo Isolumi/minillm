@@ -58,3 +58,35 @@ choice=(--target Q4_K_S --draft 7 --length 7 --precision Q4_0 --threshold 0)
 "$py" -m benchmarks.nvfp4.comparison.pilots --fork "$fork" --out "$probe/pilots.json" "$probe/out"
 "${llama[@]}" "${choice[@]}" --groups instructions math
 ```
+
+## Test the parent-conditioned tree fork
+
+The [getraid fork](https://github.com/getraid/llama.cpp-dspark-pctree/tree/8aa1aa3ae189539fa4b5fce375824b93f366dba1) has its own DSpark tree builder. Reuse the same GGUF files and server probe. Build a separate binary for this revision, which uses an older stop-reason enum. Test a chain in that same binary to separate tree effects from changes between revisions.
+
+```bash
+pc="$probe/pctree"
+mkdir -p "$pc"
+git init -q "$pc/src"
+git -C "$pc/src" fetch --depth 1 https://github.com/getraid/llama.cpp-dspark-pctree.git \
+    8aa1aa3ae189539fa4b5fce375824b93f366dba1
+git -C "$pc/src" checkout --detach FETCH_HEAD
+cp benchmarks/nvfp4/comparison/llama.cpp "$pc/runner.cpp"
+cat >> "$pc/src/tools/server/CMakeLists.txt" <<'EOF'
+
+add_executable(minillm-probe "${PROJECT_SOURCE_DIR}/../runner.cpp")
+target_include_directories(minillm-probe PRIVATE ../mtmd ${PROJECT_SOURCE_DIR})
+target_link_libraries(minillm-probe PRIVATE server-context)
+target_compile_definitions(minillm-probe PRIVATE MINILLM_PCTREE)
+EOF
+cmake -S "$pc/src" -B "$pc/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120a -DLLAMA_BUILD_TESTS=OFF \
+    -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_OPENSSL=OFF
+cmake --build "$pc/build" --target minillm-probe -j 3
+tree_trial=("$py" -m benchmarks.nvfp4.comparison.llama --path "$rival" \
+    --exe "$pc/build/bin/minillm-probe" --models "$models" --out "$work/competitors" \
+    --target Q4_K_S --draft 7 --precision Q4_0 --length 7)
+"${tree_trial[@]}" --fork-chain --groups instructions math
+"${tree_trial[@]}" --pctree 3 16 --groups instructions math
+```
+
+The two numbers after `--pctree` specify local branching and total verifier nodes including the root. Omit `--groups` for the small pilot. The runner checks the requested tree mode against the binary and validates cached prompt counts, input length, stop IDs and the presence of speculative verification steps.

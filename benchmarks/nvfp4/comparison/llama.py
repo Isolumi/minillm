@@ -9,8 +9,28 @@ from pathlib import Path
 from benchmarks.nvfp4.comparison.rival import DSREV, HERE, REQUEST, STOP
 
 COMMIT = "2bbde6cd123cb9e344cb7fe4f58746c7f28a204d"
+TREE_COMMIT = "8aa1aa3ae189539fa4b5fce375824b93f366dba1"
 GGUF = "f437082300e3441b3c9247d181dfa1c27fc13eed"
 DRAFT7 = "03326e5043815da1f81b109078b2889737c26017"
+
+
+def mode(branch, tree):
+    if tree is None:
+        return ("_fork", TREE_COMMIT, []) if branch else ("", COMMIT, [])
+    k, n = tree
+    if not 1 <= k <= 32 or not 2 <= n <= 256:
+        raise ValueError("Invalid tree branching or node budget")
+    return (
+        f"_pc{k}n{n}",
+        TREE_COMMIT,
+        [
+            "--spec-dspark-pctree",
+            "--spec-dspark-pctree-k",
+            str(k),
+            "--spec-dspark-pctree-n",
+            str(n),
+        ],
+    )
 
 
 def run(args):
@@ -26,6 +46,8 @@ def run(args):
         raise ValueError("Select distinct groups from data.json")
     warm = [REQUEST["ids"], *json.loads((HERE / "warmup.json").read_bytes())]
     name = f"llama_{args.target}_ds{args.draft}_{args.precision}_k{args.length}_p{args.threshold}"
+    suffix, revision, extra = mode(args.fork_chain, args.pctree)
+    name += suffix
     args.out.mkdir(parents=True, exist_ok=True)
     files = [args.out / f"{name}.{group}.results.json" for group in args.groups]
     if any(f.exists() for f in files):
@@ -57,6 +79,7 @@ def run(args):
         str(args.length),
         "--spec-draft-p-min",
         str(args.threshold),
+        *extra,
         "--temp",
         "0",
         "--seed",
@@ -71,7 +94,7 @@ def run(args):
         "target": target,
         "draft": draft,
         "switches": switches,
-        "server_context": COMMIT,
+        "server_context": revision,
         "cache_prompt": False,
     }
     command = [
@@ -91,6 +114,10 @@ def run(args):
             for line in engine.stdout:
                 if line.startswith("QWEN_RESULT "):
                     row = json.loads(line.split(" ", 1)[1])
+                    if (revision == TREE_COMMIT) != ("pctree" in row) or row.get(
+                        "pctree", False
+                    ) != bool(args.pctree):
+                        raise ValueError("Unexpected llama.cpp branch or PCTree switch")
                     ids = row.pop("output")
                     terminal = ids.pop() if ids and ids[-1] in STOP else None
                     if (
@@ -123,7 +150,7 @@ def run(args):
             result = {
                 "engine": name,
                 "configuration": cfg,
-                "environment": {"packages": {"llama.cpp": COMMIT}},
+                "environment": {"packages": {"llama.cpp": revision}},
                 "batch_size": 1,
                 "thinking": False,
                 "prefix_reuse": False,
@@ -156,4 +183,9 @@ if __name__ == "__main__":
     cli.add_argument("--precision", choices=["BF16", "Q4_0", "Q4_K_M", "Q8_0"], required=True)
     cli.add_argument("--threshold", type=float, default=0.0)
     cli.add_argument("--groups", nargs="+", default=["pilot_instructions", "pilot_math"])
+    branch = cli.add_mutually_exclusive_group()
+    branch.add_argument(
+        "--fork-chain", action="store_true", help="Use the PC fork with trees disabled"
+    )
+    branch.add_argument("--pctree", type=int, nargs=2, metavar=("BRANCHING", "NODES"))
     run(cli.parse_args())

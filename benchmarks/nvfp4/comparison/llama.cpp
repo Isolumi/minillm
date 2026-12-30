@@ -38,9 +38,14 @@ static json measure(server_context &server, const common_params &config, const j
     const auto &tokens = result->tokens;
     const auto elapsed = std::chrono::duration<double, std::milli>(tick::now() - start);
     auto &stats = result->stats;
+#ifdef MINILLM_PCTREE
+    constexpr auto limit_stop = STOP_TYPE_LIMIT;
+#else
+    constexpr auto limit_stop = STOP_TYPE_LIMIT_TOKEN;
+#endif
     if (result->truncated || result->n_prompt_tokens_cache || stats.n_prompt_cached ||
         stats.n_prompt_processed != input.size() || tokens.empty() || int(tokens.size()) > limit ||
-        (result->stop != STOP_TYPE_EOS && result->stop != STOP_TYPE_LIMIT_TOKEN)) {
+        (result->stop != STOP_TYPE_EOS && result->stop != limit_stop)) {
         throw std::runtime_error("invalid context, stop, or cache state");
     }
     return json{
@@ -48,6 +53,9 @@ static json measure(server_context &server, const common_params &config, const j
         {"eos", result->stop == STOP_TYPE_EOS}, {"proposed", stats.n_draft_tokens},
         {"accepted", stats.n_draft_accepted}, {"verifications", stats.n_draft_verif_steps},
         {"prompt_length", stats.n_prompt_processed},
+#ifdef MINILLM_PCTREE
+        {"pctree", config.speculative.draft.dspark_pctree},
+#endif
     };
 }
 
