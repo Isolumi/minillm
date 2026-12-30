@@ -452,6 +452,27 @@ def test_prefill_restores_fp16_rounding_at_each_boundary(lib, rows):
     assert torch.equal(factors, scales)
 
 
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
+@torch.inference_mode()
+def test_prefill_gate_shares_a_single_scale_across_three_groups(lib, dtype):
+    from benchmarks.forktree import kernels as K
+    from benchmarks.nvfp4 import prefill
+
+    # Move the row maximum to both edges of each group. Leave one all-zero row.
+    cols = [0, 4095, 4096, 8191, 8192, 12287]
+    y = torch.ones((len(cols) + 1, 24576), device="cuda", dtype=dtype)
+    y[:-1, 12288:] *= -0.5
+    for row, col in enumerate(cols):
+        y[row, col + 12288] = (-1) ** row * 8
+    y[-1].zero_()
+    factors = torch.linspace(0.5, 1.5, len(y), device="cuda")[:, None]
+    gate, up = (y * factors).half().chunk(2, 1)
+    gold, scale = K.per_row(torch.nn.functional.silu(gate) * up)
+    packed, got = prefill.gate_rows(y, factors, 32)
+    assert torch.equal(got, scale)
+    assert torch.equal(packed.view(torch.uint8), gold.view(torch.uint8))
+
+
 @torch.inference_mode()
 def test_scaled_qkv_matches_original_cache_and_queries(lib):
     from benchmarks.forktree import kernels as K

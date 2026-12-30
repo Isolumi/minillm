@@ -108,17 +108,25 @@ def restore(y, scale, residual=None, *, gate=False):
 @triton.jit
 def _gate_rows(X, S, Q, T):
     row = tl.program_id(0)
-    j = tl.arange(0, 16384)
-    keep = j < 12288
-    base = row * 24576 + j
+    # 12,288 channels fit exactly in three groups. Reduce the peak across
+    # all three before quantizing so the down projection keeps one row scale.
+    j = tl.arange(0, 4096)
     factor = tl.load(S + row)
-    up = (tl.load(X + base + 12288, keep, 0.0) * factor).to(tl.float16)
-    gate = (tl.load(X + base, keep, 0.0) * factor).to(tl.float16).to(tl.float32)
-    y = tl.div_rn(gate, 1.0 + libdevice.exp(-gate)).to(tl.float16)
-    value = (y * up).to(tl.float32)
-    scale = tl.maximum(tl.max(tl.abs(value), 0), 1.0e-8) * (1.0 / 448)
+    values = ()
+    peak = tl.full((4096,), 0.0, tl.float32)
+    for i in tl.static_range(3):
+        base = row * 24576 + i * 4096 + j
+        up = (tl.load(X + base + 12288) * factor).to(tl.float16)
+        gate = (tl.load(X + base) * factor).to(tl.float16).to(tl.float32)
+        y = tl.div_rn(gate, 1.0 + libdevice.exp(-gate)).to(tl.float16)
+        value = (y * up).to(tl.float32)
+        values += (value,)
+        peak = tl.maximum(tl.abs(value), peak)
+    scale = tl.maximum(tl.max(peak, 0), 1.0e-8) * (1.0 / 448)
     tl.store(T + row, scale)
-    tl.store(Q + row * 12288 + j, tl.div_rn(value, scale).to(tl.float8e4nv), keep)
+    for i in tl.static_range(3):
+        offset = row * 12288 + i * 4096 + j
+        tl.store(Q + offset, tl.div_rn(values[i], scale).to(tl.float8e4nv))
 
 
 def gate_rows(y, scale, warps):
