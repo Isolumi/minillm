@@ -312,6 +312,11 @@ class Prototype:
             values, ids = logits.topk(WIDTH)
             self.ranked = torch.stack([values[-15:].float().log_softmax(-1), ids[-15:].float()], -1)
 
+    def _verify_scores(self, last):
+        """Choose on tree rows. Prompt scoring has a separate first-token path."""
+        approx = self.dhead.project(K.fixed(last, self.dhead.activation), self.products)[0]
+        return K.choose(last, approx, self.head)
+
     def _verify(self):
         # Rotary positions use logical depth, KV writes go into distinct physical rows.
         positions = self.pos[:1] + self.tree[1]
@@ -336,8 +341,7 @@ class Prototype:
             if i in self.features:
                 hidden.append(x)
         last = self.normalize(x, self.norm)[0]
-        approx = self.dhead.project(K.fixed(last, self.dhead.activation), self.products)[0]
-        self.choices = K.choose(last, approx, self.head)
+        self.choices = self._verify_scores(last)
         self._features(hidden, self.pos, [a.index_select(1, positions) for a in self.rot[BF]])
         if self.device_search:
             self.search.commit(

@@ -218,12 +218,17 @@ class Engine(Prototype):
         if residual is not None:
             x = x + residual
         last = self.normalize(x, self.norm)[0]
-        self.choices = self._score(last)
+        self.choices = self._verify_scores(last)
         self._features(hidden, self.pos, [a.index_select(1, positions) for a in self.rot[BF]])
         if self.device_search:
             self.search.commit(
                 self.tree, self.choices, self.pos, self.lengths, self.buf, self.cache, self.eos
             )
+
+    def _verify_scores(self, last):
+        if not self.target4:
+            return super()._verify_scores(last)
+        return self._score(last)
 
     @staticmethod
     def _shortlist_input(last, features):

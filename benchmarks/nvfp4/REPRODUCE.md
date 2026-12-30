@@ -429,6 +429,20 @@ MINILLM_NVFP4_WORK="$work" "$py" -m pytest -q tests/test_nvfp4_sender.py
 
 Changing draft precision can change the proposed tokens and pass boundaries. Check complete replies and stops against `staged_draft4`, then check each decision against the same quantized Qwen verifier on the contiguous prefix. Agreement with the FP16 reference is a separate measurement.
 
+### How much do verifier precision and the shortlist each buy?
+
+The [verifier comparison](diagnostics/verifier.py) keeps the fitted `sender4` drafter, 32 slots and tree planner. Interleave two choices of decode weights (NVFP4 or FP8) with two ways to choose a token (rescore 256 candidates or multiply by the full FP16 head). Every run in the first command uses the same FP8 prefill and shortlisted first token. The program checks that each request starts with the same token across all four runs.
+
+```bash
+compare_body=("$py" -m benchmarks.nvfp4.diagnostics.verifier "${paths[@]}" --suite mix)
+"${compare_body[@]}" --out "$work/verifiers.json"
+"${compare_body[@]}" --half --out "$work/half-sender.json"
+"$py" -m benchmarks.nvfp4.diagnostics.fp16 "${paths[@]}" \
+    --replay "$work/half-sender.json" --out "$work/half-replay.json"
+```
+
+The separate FP16 run changes prefill too. It uses the original Qwen weights, FP16 KV and a dense output head. Replay those replies as contiguous blocks of 32 and compare them separately with the single-row FP16 reference. Matrix shape and the attention implementation can change close decisions. Report the actual number of passes as well as time per pass, since each verifier can steer generation toward a different reply.
+
 ### How often would correcting a missed token save a pass?
 
 [Replay each request](diagnostics/repair.py) and require the original planner to reproduce all accepted lengths, copy decisions, reply tokens and stops. For each eligible miss, an oracle can replace one unused leaf with the known next token. The real verifier checks this new tree and generation resumes from the new boundary, including the changed pair hints. A repair can save a pass, change the next draft or make no difference to total passes.

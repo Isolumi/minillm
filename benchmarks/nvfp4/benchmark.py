@@ -209,6 +209,29 @@ def prepare_engine(args, *, engine=Engine, draft=True):
         raise
 
 
+def stream_draft(p, cfg, layouts=None):
+    """Use the chosen draft kernels with any verifier precision."""
+    p.draft_blocks = [b.streamed(parallel=p.spine is not None) for b in p.draft_blocks]
+    if cfg.get("compact_draft_mlp"):
+        for block in p.draft_blocks:
+            block.gate_up.compact_scales(layouts)
+            block.gate_up.prefetch_gate = True
+            block.down.compact_scales(layouts)
+            if block.down.scale_bits == 6:
+                block.down.stripe_down(layouts)
+    if cfg.get("fused_messages"):
+        p.spine.fuse_messages(p.draft_blocks[0].out.lib)
+    if cfg.get("overlap_draft"):
+        for index, block in enumerate(p.draft_blocks):
+            if index:  # The first QKV is cached with the draft mask rows.
+                block.qkv.stage_draft()
+            for mat in (block.out, block.gate_up, block.down):
+                mat.stage_draft()
+    p.feature4 = p.feature4.streamed()
+    p.context4 = p.context4.streamed()
+    p.draft_head4 = p.draft_head4.streamed()
+
+
 def configure(p, name, *, draft=True, graph_factory=PromptGraphs):
     p.target4 = MODES[name][0]
     cfg = POLICIES[name]
@@ -259,25 +282,7 @@ def configure(p, name, *, draft=True, graph_factory=PromptGraphs):
             features, head, digest = p.basis
             p.basis = features, head.streamed(), digest
         if p.draft4:
-            p.draft_blocks = [b.streamed(parallel=p.spine is not None) for b in p.draft_blocks]
-            if cfg.get("compact_draft_mlp"):
-                for block in p.draft_blocks:
-                    block.gate_up.compact_scales(layouts)
-                    block.gate_up.prefetch_gate = True
-                    block.down.compact_scales(layouts)
-                    if block.down.scale_bits == 6:
-                        block.down.stripe_down(layouts)
-            if cfg.get("fused_messages"):
-                p.spine.fuse_messages(p.draft_blocks[0].out.lib)
-            if cfg.get("overlap_draft"):
-                for index, block in enumerate(p.draft_blocks):
-                    if index:  # The first QKV is cached with the draft mask rows.
-                        block.qkv.stage_draft()
-                    for mat in (block.out, block.gate_up, block.down):
-                        mat.stage_draft()
-            p.feature4 = p.feature4.streamed()
-            p.context4 = p.context4.streamed()
-            p.draft_head4 = p.draft_head4.streamed()
+            stream_draft(p, cfg, layouts)
     p.prompt_graphs = graph_factory(p, *cfg["prompt_graphs"]) if cfg.get("prompt_graphs") else None
 
 
