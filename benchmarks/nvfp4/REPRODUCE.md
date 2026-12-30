@@ -272,4 +272,6 @@ Run each chosen configuration twice in separate processes on `fresh_instructions
 
 The panel compares against each frozen configuration. It also takes the fastest of them on the 225 instructions, the 338 math questions and the full set of 563 requests. Repeating that choice in each bootstrap sample allows a different engine to win each time. The additional 581 math answers enter the quality check only.
 
+The `launch_rates` check shows variability across the two measured launches. Give the report the initial and repeat paths in the same order for every engine. It pairs the initial runs together, then the repeats. A final stress check compares MiniLLM’s slower launch with the fastest observed control launch. Prompt resampling measures a separate source of uncertainty.
+
 A separate ranking uses correct replies per second, including the time spent on every failed answer. The report also compares speed where the two engines returned exactly the same IDs and stop. Treat this subset as a diagnostic. It favors shorter and more predictable replies.

@@ -159,7 +159,18 @@ def collect(name, files, inputs, *, plan=None):
             rows = records[group]
             validate(batch, group, inputs[group], rows)
             runs[group].append(rows)
-        proof.append({"file": path.name, "sha256": hashlib.sha256(raw).hexdigest()})
+        proof.append({
+            "file": path.name,
+            "sha256": hashlib.sha256(raw).hexdigest(),
+            "timings": {
+                g: {
+                    "requests": len(rows),
+                    "visible_tokens": sum(len(r["output_ids"]) for r in rows),
+                    "wall_ms": sum(r["total_ms"] for r in rows),
+                }
+                for g, rows in records.items()
+            },
+        })
     if not runs:
         raise ValueError(f"No scored runs for {name}")
     if frozen:

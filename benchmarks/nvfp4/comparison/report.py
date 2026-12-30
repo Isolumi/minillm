@@ -151,6 +151,31 @@ def fresh_panel(plan, local, baseline, outputs, scores, prompts):
     return summary
 
 
+def launch_rates(files, plan, groups):
+    """Check launch variability separately from resampling the prompt distribution."""
+    n = plan["protocol"]["independent_launches_per_engine"]
+    candidate = plan["candidate"]
+    controls = list(plan["families"].values())
+    rates = {}
+    for policy in (candidate, *controls):
+        runs = [
+            [f["timings"][g] for f in files[policy] if g in f["timings"]]
+            for g in groups
+        ]
+        if not runs or any(len(rows) != n for rows in runs):
+            raise ValueError("Expected one timing per group in each launch")
+        rates[policy] = [
+            1000 * sum(r["visible_tokens"] for r in batch) / sum(r["wall_ms"] for r in batch)
+            for batch in zip(*runs, strict=True)
+        ]
+    fastest = [max(rates[key][i] for key in controls) for i in range(n)]
+    return {
+        "tokens_s_in_input_order": rates,
+        "speedup_by_launch": [a / b for a, b in zip(rates[candidate], fastest, strict=True)],
+        "slowest_candidate_over_fastest_control": min(rates[candidate]) / max(fastest),
+    }
+
+
 def report(args):
     prompts = cases(args.fork, args.model, remaining=True)
     plan = json.loads(args.panel.read_bytes()) if args.panel else None
@@ -181,6 +206,7 @@ def report(args):
         result["fresh_panel"] = fresh_panel(
             plan, plan["candidate"], args.against, outputs, scores, prompts
         )
+        result["fresh_panel"]["launch_rates"] = launch_rates(files, plan, TIMED["fresh"])
     if args.race:
         local, *controls = args.race
         if (

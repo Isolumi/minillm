@@ -669,3 +669,30 @@ def test_request_rates_use_fp16_length_and_charge_for_empty_responses():
     assert costs["ref_256_512"]["speedup"] == 1
     with pytest.raises(ValueError, match="ordered"):
         request_costs(ref, list(reversed(local)), controls)
+
+
+def test_time_variation_is_separate_from_resampling_prompts():
+    from benchmarks.nvfp4.comparison.report import launch_rates
+
+    plan = {
+        "candidate": "a",
+        "families": {"first": "b", "second": "c"},
+        "protocol": {"independent_launches_per_engine": 2},
+    }
+
+    def record(**groups):
+        return {
+            "timings": {g: {"visible_tokens": 1, "wall_ms": ms} for g, ms in groups.items()}
+        }
+
+    files = {
+        "a": [record(x=1, y=1), record(x=2, y=2)],
+        "b": [record(x=1), record(y=3), record(x=3), record(y=3)],
+        "c": [record(x=2, y=4), record(x=2, y=3)],
+    }
+    stats = launch_rates(files, plan, ["x", "y"])
+    assert stats["speedup_by_launch"] == [2, 1.25]
+    assert stats["slowest_candidate_over_fastest_control"] == 1
+    files["b"].pop()
+    with pytest.raises(ValueError, match="timing per group"):
+        launch_rates(files, plan, ["x", "y"])
