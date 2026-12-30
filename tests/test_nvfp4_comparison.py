@@ -644,3 +644,28 @@ def test_transfer_can_change_the_winner_and_reject_incomplete_groups(monkeypatch
     args.control = [["selected", "another"]]
     with pytest.raises(ValueError, match="duplicate"):
         transfer.entrants(args, inputs)
+
+
+def test_request_rates_use_fp16_length_and_charge_for_empty_responses():
+    from benchmarks.nvfp4.comparison.paired import request_costs
+
+    def row(i, n, duration):
+        return {"index": i, "output_ids": [1] * n, "terminal_id": 151645, "total_ms": duration}
+
+    ref = [row(0, 1, 1), row(1, 31, 1), row(2, 32, 1), row(3, 512, 1)]
+    local = [row(0, 0, 3), row(1, 50, 2), row(2, 64, 8), row(3, 50, 10)]
+    controls = {
+        "quick": [row(0, 0, 1), row(1, 10, 1), row(2, 2, 8), row(3, 2, 10)],
+        "slow_start": [row(0, 1, 5), row(1, 2, 5), row(2, 64, 16), row(3, 50, 10)],
+    }
+    costs = request_costs(ref, local, controls)
+    assert costs["ref_0_31"]["fastest"] == "quick"
+    assert costs["ref_0_31"]["speedup"] == 2
+    assert costs["ref_0_31"]["wall_time_ratio"] == pytest.approx(0.4)
+    sample = costs["ref_0_31"]["per_request_rates"]
+    assert sample["defined"] == sample["at_least_twice_as_fast"] == 1
+    assert sample["p10_median_p90"] == [2.5] * 3
+    assert costs["ref_32_127"]["fastest"] == "slow_start"
+    assert costs["ref_256_512"]["speedup"] == 1
+    with pytest.raises(ValueError, match="ordered"):
+        request_costs(ref, list(reversed(local)), controls)

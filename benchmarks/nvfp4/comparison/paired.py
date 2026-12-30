@@ -241,3 +241,63 @@ def exact(rows, reference):
             sequence(a) == sequence(b) for a, b in zip(rows, reference, strict=True)
         ),
     }
+
+
+def request_costs(reference, local, controls):
+    """Look for shortfalls hidden by the aggregate throughput of long replies.
+
+    Use the FP16 reference length to define the cohorts *once*, independently
+    of all the competing engines. Costs always include the full requests,
+    including calls with no visible output. The same competitor serves the
+    entire cohort in each comparison.
+    """
+    batches = [local, *controls.values()]
+    if not controls or not reference or any(
+        len(rows) != len(reference)
+        or any(x["index"] != y["index"] for x, y in zip(reference, rows, strict=True))
+        for rows in batches
+    ):
+        raise ValueError("Expected the same ordered queries for every engine")
+
+    def cohort(indices):
+        def select(rows):
+            return [rows[i] for i in indices]
+
+        def rate(r):
+            return len(r["output_ids"]) / r["total_ms"]
+
+        rivals = {name: timing(select(rows))["tokens_s"] for name, rows in controls.items()}
+        fastest = max(rivals, key=rivals.get)
+        target = rivals[fastest]
+        left, right = select(local), select(controls[fastest])
+        a = timing(left)
+        pairs = list(zip(left, right, strict=True))
+        # Disclose zero-length cases rather than defining 0/0 as a win.
+        ratios = [rate(x) / rate(y) for x, y in pairs if y["output_ids"]]
+        budget = decode_budget(left, 2 * target) if target else None
+        if budget:
+            budget.pop("draft_pass_lengths")
+        return {
+            "requests": len(indices),
+            "fastest": fastest,
+            "candidate_tokens_s": a["tokens_s"],
+            "fastest_tokens_s": target,
+            "speedup": a["tokens_s"] / target if target else None,
+            "wall_time_ratio": sum(y["total_ms"] for y in right) / (a["seconds"] * 1000),
+            "faster_requests": sum(x["total_ms"] < y["total_ms"] for x, y in pairs),
+            "per_request_rates": {
+                "defined": len(ratios),
+                "at_least_twice_as_fast": sum(r >= 2 for r in ratios),
+                "p10_median_p90": np.percentile(ratios, [10, 50, 90]).tolist() if ratios else None,
+            },
+            "decode": budget,
+        }
+
+    result = {"all": cohort(range(len(reference)))}
+    for lo, hi in ((0, 32), (32, 128), (128, 256), (256, 513)):
+        ix = [i for i, r in enumerate(reference) if lo <= len(r["output_ids"]) < hi]
+        if ix:
+            result[f"ref_{lo}_{hi - 1}"] = cohort(ix)
+    if sum(r["requests"] for key, r in result.items() if key != "all") != len(reference):
+        raise ValueError("The comparison requires a 512-token output cap")
+    return result

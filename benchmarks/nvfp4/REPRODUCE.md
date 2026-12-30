@@ -246,6 +246,8 @@ The [paired report](comparison/report.py) accepts a policy name followed by one 
 
 Use `--race` with a candidate followed by the complete list of primary comparison engines to repeat the selection in every resample. This accounts for uncertainty over which configuration won the initial trials. On a separate held-out workload keep the chosen configuration fixed. The ratio of correct replies per second charges the wall time of all requests including failures. It counts a reply once if it passes the task checker, regardless of length.
 
+The `request_costs` table groups the same prompts for all engines by the visible length of the FP16 reference answer. Each group uses its own fastest configuration. Check how often MiniLLM cut wall time, how often it delivered twice the token rate, and what fraction of the time went into the first token. A fast token rate can still mean a longer wait if the reply grew. Calls with empty competitor replies count toward elapsed time and have no per-request rate ratio.
+
 ### Compare the fastest settings on new prompts
 
 First choose one configuration per runtime using the combined 128 + 192 timing set. Use total visible tokens divided by total wall time. Save the prompt digests, model and runtime versions, build fingerprints, generation settings and planned repeats before generating any of the fresh answers.

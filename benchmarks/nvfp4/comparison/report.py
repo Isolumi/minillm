@@ -199,6 +199,23 @@ def report(args):
                 [outputs[local][k] for k in keys],
                 {name: [outputs[name][k] for k in keys] for name in controls},
             )
+    # Per-request rates answer a different question from total tokens/s.
+    # Choose one winner for each fixed length cohort, including the empty
+    # responses in the aggregate time.
+    panels = {}
+    if args.race:
+        panels["primary"] = (args.race[0], args.race[1:])
+    if plan:
+        panels["fresh"] = (plan["candidate"], plan["families"].values())
+    if panels:
+        result["request_costs"] = {
+            key: paired.request_costs(
+                flatten(ref, TIMED[key]),
+                flatten(outputs[ours], TIMED[key]),
+                {name: flatten(outputs[name], TIMED[key]) for name in competitors},
+            )
+            for key, (ours, competitors) in panels.items()
+        }
     for label, groups in TIMED.items():
         if not all(g in baseline for g in groups):
             continue
