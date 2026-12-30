@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import shutil
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .data import WORK
@@ -44,9 +45,16 @@ def verify(path, expected):
             raise ValueError(f"Unexpected file contents for {path}")
 
 
+def verify_files(files):
+    """Check independent shards concurrently. Each worker streams just one file."""
+    with ThreadPoolExecutor(max_workers=6) as workers:
+        checks = [workers.submit(verify, path, sha) for path, sha in files]
+        for check in checks:
+            check.result()
+
+
 def verify_target(model):
-    for key, sha in TARGET.items():
-        verify(model / key, sha)
+    verify_files((model / key, sha) for key, sha in TARGET.items())
 
 
 def prepare(work, *, offline=False):

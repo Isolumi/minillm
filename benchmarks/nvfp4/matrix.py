@@ -120,6 +120,19 @@ class Layouts:
         self.stripe_down = cache(stripe_down)
 
 
+def _check_projection(weights, rows, dtype):
+    if weights.shape not in SHAPES.get(rows, ()):
+        raise ValueError(f"Unsupported projection {rows} x {tuple(weights.shape)}")
+    _require(weights, weights.shape, (dtype,))
+
+
+def original_peak(scale):
+    """Invert Linear.pack's FP32 division by 448, rounding back to the FP16 peak."""
+    if scale.dtype != torch.float32:
+        raise ValueError("Expected FP32 weight scales")
+    return (scale * 448).to(FP)
+
+
 class Matrix:
     """One resident matrix, its own activation scratch space and fixed tensor scales.
 
@@ -128,17 +141,34 @@ class Matrix:
     """
 
     def __init__(self, lib, weights, rows, activation_amax):
-        if weights.shape not in SHAPES.get(rows, ()):
-            raise ValueError(f"Unsupported projection {rows} x {tuple(weights.shape)}")
-        self.n, self.k = weights.shape
-        _require(weights, (self.n, self.k), (FP,))
+        _check_projection(weights, rows, FP)
+        self._allocate(lib, weights.shape, rows, weights.abs().amax().item(), activation_amax)
+        check(lib.quantize(*pointers(weights, *self.w), self.n, self.k, 1 / self.weight_scale, 2))
+
+    @classmethod
+    def _calibration_buffer(cls, lib, projection):
+        """Allocate a 32-row decode matrix for an immediate calibrated load."""
+        weights = projection.weight
+        _check_projection(weights, 32, torch.float8_e4m3fn)
+        matrix = cls.__new__(cls)
+        matrix._allocate(
+            lib,
+            weights.shape,
+            32,
+            original_peak(projection.scale).item(),
+            projection.activation.item() * 448,
+        )
+        return matrix
+
+    def _allocate(self, lib, shape, rows, weight_amax, activation_amax):
+        self.n, self.k = shape
         self.lib = lib
         self._multiply = lib.project
         self.adaptive = False
         self.rows = rows
         self.padded = 16 if rows == 15 else 32
         # The largest representable positive value is 448 * 6 times the tensor scale.
-        self.weight_scale = weights.abs().amax().item() / (448 * 6)
+        self.weight_scale = weight_amax / (448 * 6)
         self.activation_scale = float(activation_amax) / (448 * 6)
         if not all(math.isfinite(x) and x > 0 for x in (self.weight_scale, self.activation_scale)):
             raise ValueError("Tensor scales must be positive and finite")
@@ -147,7 +177,6 @@ class Matrix:
         if self.rows != self.padded:
             for t in self.x:
                 t.zero_()
-        check(lib.quantize(*pointers(weights, *self.w), self.n, self.k, 1 / self.weight_scale, 2))
 
     scale_bits = 8
     share_ancestors = False

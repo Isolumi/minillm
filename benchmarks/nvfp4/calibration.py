@@ -18,7 +18,7 @@ from benchmarks.forktree.data import cases, digest
 from benchmarks.forktree.diagnostics.causal import all_ids
 from benchmarks.forktree.engine import FP, REQUEST
 from benchmarks.forktree.native import check, pointers
-from benchmarks.forktree.prepare import verify_target
+from benchmarks.forktree.prepare import verify_files, verify_target
 from minillm.attention import angles, rotate, sdpa
 from minillm.layers import get_norm
 
@@ -176,10 +176,11 @@ def load_calibration(work, blocks):
     manifest = json.loads((directory / "manifest.json").read_bytes())
     if manifest["samples"] != OUTPUT_SHA or manifest["revision"] != REQUEST["revision"]:
         raise ValueError("Calibration uses different samples or a different checkpoint")
-    for index, (block, sha) in enumerate(zip(blocks, manifest["layers"], strict=True)):
-        path = directory / f"{index}.safetensors"
-        if hashlib.sha256(path.read_bytes()).hexdigest() != sha:
-            raise ValueError(f"Calibration checksum failed at layer {index}")
+    files = [(directory / f"{i}.safetensors", sha) for i, sha in enumerate(manifest["layers"])]
+    if len(files) != len(blocks):
+        raise ValueError("Calibration layer count changed")
+    verify_files(files)
+    for index, (block, (path, _)) in enumerate(zip(blocks, files, strict=True)):
         tensors = load_file(path)
         for name in NAMES:
             matrix = getattr(block, name)

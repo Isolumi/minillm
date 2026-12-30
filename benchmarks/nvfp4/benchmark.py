@@ -3,6 +3,7 @@
 import argparse
 import copy
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import torch
@@ -21,7 +22,6 @@ from benchmarks.pctree.prepare import prepare
 from minillm.tokenizer import DEFAULT_MODEL
 
 from . import first, spine
-from .calibration import load_calibration
 from .engine import Engine
 from .matrix import Layouts, library
 from .output import BUCKETS as OUTPUT_BUCKETS
@@ -135,9 +135,14 @@ def source_sha():
 
 
 def prepare_engine(args, *, engine=Engine, draft=True):
-    prepare_fork(args.fork, offline=True)
-    path = prepare(args.pctree, offline=True)
-    verify_target(args.model)
+    # These offline integrity checks cover independent files. Finish them
+    # all before constructing the model or loading any GPU kernels.
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        fork = workers.submit(prepare_fork, args.fork, offline=True)
+        pctree = workers.submit(prepare, args.pctree, offline=True)
+        verify_target(args.model)
+        fork.result()
+        path = pctree.result()
     lib = library(args.work)
     base = engine(args.fork, args.model)
     try:
@@ -147,9 +152,7 @@ def prepare_engine(args, *, engine=Engine, draft=True):
             # weights only within this run, leaving per-policy kernel flags separate.
             p.layouts = Layouts()
         if any(MODES[name][0] for name in args.policies):
-            p.pack_target(lib)
-            if not args.local:
-                load_calibration(args.work, p.target_blocks)
+            p.pack_target(lib, calibration=None if args.local else args.work)
         tables = any(POLICIES[k].get("first_qkv") for k in args.policies)
         if tables:
             p.first_target = first.build(p.embedding, p.target_blocks[0].qkv, p.layers[0].before)

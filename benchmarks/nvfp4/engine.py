@@ -15,6 +15,7 @@ from benchmarks.pctree.parallel import COMPACT, vocabulary
 
 from . import first, output, prefill
 from .attention import draft
+from .calibration import NAMES, load_calibration
 from .matrix import Matrix
 from .search import interleave
 
@@ -86,8 +87,22 @@ class Engine(Prototype):
     def prefill(self, prompt):
         return prefill.prefill(self, prompt) if self.tiled else super().prefill(prompt)
 
-    def pack_target(self, lib):
-        # Start from the checkpoint rather than requantizing the FP8 matrices.
+    def pack_target(self, lib, *, calibration=None):
+        if calibration is not None:
+            # The calibrated files already contain every packed weight. Use
+            # the FP8 layer's metadata to check the original FP16 range.
+            blocks = [
+                Block(*(Matrix._calibration_buffer(lib, getattr(layer, name)) for name in NAMES))
+                for layer in self.layers
+            ]
+            load_calibration(calibration, blocks)
+            self.target_blocks = blocks
+        else:
+            self._pack_uncalibrated(lib)
+        self.head4 = Matrix(lib, self.head, WIDTH, self.dhead.activation.item() * 448)
+
+    def _pack_uncalibrated(self, lib):
+        # Local quantization needs the original FP16 matrices.
         files = json.loads((self.model / "model.safetensors.index.json").read_bytes())["weight_map"]
         self.target_blocks = []
         for i, layer in enumerate(self.layers):
@@ -101,7 +116,6 @@ class Engine(Prototype):
             matrices = (layer.qkv, layer.out, layer.gate_up, layer.down)
             ranges = [m.activation.item() * 448 for m in matrices]
             self.target_blocks.append(Block.pack(lib, read, WIDTH, ranges))
-        self.head4 = Matrix(lib, self.head, WIDTH, self.dhead.activation.item() * 448)
 
     def pack_draft(self, lib, path, markov):
         # Tensor ranges set the upper limit of the block scaling factors.

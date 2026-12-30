@@ -131,6 +131,8 @@ probe diagnostics.prompt prompts
 
 [Footprint](footprint.py) records the allocator before and after discarding matrices needed only by comparison policies. It then captures the DSpine graphs and checks every output, stop and pass length from the initial 320 requests. PyTorch can reserve more memory than the live tensor bytes. The device-wide free-memory counter also includes costs outside PyTorch. The preparation and capture times assume a warm filesystem and prebuilt binaries.
 
+For a calibrated run, the [loader](../engine.py) allocates the four decoder projections per layer and loads the fitted weights directly. It checks independent checkpoint and calibration files concurrently. The FP8 prefill scale retains the original FP16 peak divided by 448. Undoing that division and rounding to FP16 recovers the original range for the calibration check. [Tests](../../../tests/test_nvfp4_loading.py) cover every positive finite FP16 peak, a corrupted shard and a mismatched weight range. Local quantization still reads and packs the original weights.
+
 For a policy with prompt graphs, configuration time includes building one graph per supported length. The report breaks out that cost and times decode graph capture separately. Add preparation, configuration and decode capture to estimate setup. Each run starts with cached weights and compiled extensions on disk.
 
 The final replay changes only prompt processing. It compares ordinary execution, fused kernels and graph replay on the same prompts. Each path must produce the same first ID. The estimate for how many requests recover the setup cost includes prompts outside the capture range, which save zero time. Compare with fused kernels to isolate the value of replay itself.
