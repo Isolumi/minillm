@@ -5,6 +5,8 @@ import numpy as np
 import pytest
 
 from benchmarks.nvfp4.comparison.audit import audit, best_rate
+from benchmarks.nvfp4.comparison.mix import minimum, worst_mixes
+from benchmarks.nvfp4.comparison.mix import product as mix_product
 from benchmarks.nvfp4.comparison.paired import fastest
 from benchmarks.nvfp4.comparison.samples import compare, export
 
@@ -62,6 +64,47 @@ def test_sample_order_must_match():
     outputs["b"]["extra_math"].reverse()
     with pytest.raises(ValueError, match="Mismatched"):
         export(plan, prompts, outputs, scores)
+
+
+def test_combining_two_individually_twofold_speedups_can_miss_the_goal():
+    samples = export(*fixture())
+    for key, scale in zip(samples["timed"], [3, 1], strict=True):
+        g = samples["groups"][key]
+        for family, count, ms in (
+            ("minillm", scale, 1),
+            ("first", scale**2, 2 * scale),
+            ("second", 1, 3),
+        ):
+            g["by_family"][family].update(
+                visible=[count] * g["requests"], wall_ms=[ms] * g["requests"]
+            )
+    for share in [0, 1]:
+        assert compare(samples, share)["comparison"]["tokens_s"]["ratio"] == 2
+    # 2 * (1 + 2x)^2 / (1 + 8x) reaches its minimum at x = 1/4.
+    stress = worst_mixes(samples)
+    assert stress["speedup"]["rival"] == "first"
+    assert stress["speedup"]["instruction_fraction"] == pytest.approx(0.25)
+    assert stress["speedup"]["minimum"] == pytest.approx(1.5)
+    assert stress["speedup"]["minimum_95"] == pytest.approx([1.5, 1.5])
+    assert stress["slack_us_per_pass_at_2x"]["minimum"] == pytest.approx(-250)
+
+
+def test_minimum_speed_and_pass_slack_agree_with_dense_search():
+    rng = np.random.default_rng(5090)
+    tokens, rival_tokens, ms, rival_ms, passes = rng.uniform(0.1, 10, size=(5, 2, 64))
+    allowed = mix_product(tokens, rival_ms)
+    paid = mix_product(ms, rival_tokens)
+    cost = mix_product(passes, rival_tokens)
+    x = np.linspace(0, 1, 20001)
+    basis = np.column_stack([(1 - x) ** 2, x * (1 - x), x**2])
+    for num, den in [(allowed, paid), (allowed / 2 - paid, cost)]:
+        value, share = minimum(num, den)
+        grid = ((basis @ num) / (basis @ den)).min(axis=0)
+        assert np.all(value <= grid + 1e-10)
+        assert np.allclose(value, grid, rtol=1e-6, atol=1e-6)
+        assert np.all((0 <= share) & (share <= 1))
+    with pytest.raises(ValueError, match="positive"):
+        minimum(allowed, np.zeros_like(allowed))
 
 
 def test_public_columns_recover_the_race_with_a_changing_leader_and_a_cap_hit():

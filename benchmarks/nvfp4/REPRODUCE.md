@@ -1183,6 +1183,14 @@ The separate `hindsight` check gives the competitors an unrealistic advantage. T
 .venv/bin/python -m benchmarks.nvfp4.comparison.audit "$work/samples.json" --instructions 0.8
 ```
 
+**How much does the workload matter?** The [mix check](comparison/mix.py) finds the smallest throughput ratio and smallest time budget per pass over every fraction of instructions from 0 to 1. A workload of 40% instructions and 60% math means four instruction requests for every six math requests. Each engine keeps its own output lengths. Even when both tasks exceed 2× separately, a mixture can fall short because longer replies change how much each task contributes to throughput.
+
+```bash
+.venv/bin/python -m benchmarks.nvfp4.comparison.mix "$work/samples.json"
+```
+
+The check repeats the search for both the weakest mixture and its fastest fixed competitor in each paired resample. It keeps the observed prompt distribution within each task. This stress test covers only the two timed tasks and the frozen engines. It leaves the primary benchmark and grades unchanged.
+
 ### Explain a holdout speed difference
 
 Use exactly the policy and rival settings frozen before measuring fresh prompts. For example, these commands assume a `pool4` trial in `fresh.json` and the vLLM run with a shared NVFP4 head. Supply the two timed groups to the counter replay. The extra math prompts contribute to grading only. Keep the profile, replay and bandwidth measurements outside timed generation.
