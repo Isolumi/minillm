@@ -38,6 +38,7 @@ def check_inputs(batch, cases, settings):
         "kernel_config",
         "head_export",
         "shared_head",
+        "draft_vocabulary",
         "decoder",
     ):
         if config.get(key) != settings.get(key):

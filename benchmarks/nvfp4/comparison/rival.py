@@ -13,6 +13,8 @@ REQUEST = json.loads((HERE.parents[1] / "baseline/request.json").read_bytes())
 NVREV = "ccd10a893cbca613259517c3efe08e151ddf2b8e"
 DSREV = "8429d5d3d08f094eaff98bc6f542c96df82bf0a9"
 STOP = REQUEST["stop_ids"]
+VOCAB = 151936
+REDUCED = (8192, 16384, 32768, 49152, 65536, 98304)
 
 
 def arguments(cli):
@@ -23,6 +25,7 @@ def arguments(cli):
     cli.add_argument("--precision", choices=("fp8", "nv4_body"), default="fp8")
     cli.add_argument("--matched", action="store_true", help="Load MiniLLM's decoder weights")
     cli.add_argument("--shared-head", action="store_true")
+    cli.add_argument("--draft-vocab", type=int, choices=REDUCED)
     cli.add_argument(
         "--draft-head",
         choices=("fp8", "nvfp4"),
@@ -62,10 +65,16 @@ def name_for(args):
         base += "_matched"
     if args.draft_head:
         base += f"_drafthead_{args.draft_head}"
+    if args.draft_vocab:
+        base += f"_vocab_{args.draft_vocab}"
     return f"{base}_shared" if args.shared_head else base
 
 
 def selected(args, **options):
+    if args.draft_vocab:
+        if args.shared_head or args.precision != "fp8":
+            raise ValueError("A reduced vocabulary requires its own FP8-draft checkpoint")
+        options["draft_vocab"] = args.draft_vocab
     if args.shared_head:
         if args.precision != "fp8":
             raise ValueError("Only the FP8 draft was exported without an output head")
@@ -102,6 +111,7 @@ def load(
     lm_head="bf16",
     shared_head=False,
     draft_head=None,
+    draft_vocab=None,
     matched=False,
     capacity=1152,
     trace=False,
@@ -110,6 +120,11 @@ def load(
     from vllm import LLM, SamplingParams
 
     draft = "shared_dspark" if shared_head else "flat_dspark"
+    if draft_vocab:
+        draft = f"vocab_dspark_{draft_vocab}"
+        selection = json.loads((path / draft / "selection.json").read_bytes())
+        if selection["draft_vocab_size"] != draft_vocab:
+            raise ValueError("Wrong draft vocabulary")
     target = path / ("nv_kv16" if lm_head == "bf16" else f"nv_kv16_head_{lm_head}")
     if matched:
         target = target.with_name(target.name + "_matched")
@@ -199,6 +214,8 @@ def load(
         draft_revision=DSREV,
         input_tokenizer_revision=REQUEST["revision"],
     )
+    if draft_vocab:
+        info["draft_vocabulary"] = selection
     if matched:
         info["decoder"] = json.loads((target / "matched.json").read_bytes())
     if shared_head:

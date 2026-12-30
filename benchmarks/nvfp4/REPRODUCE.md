@@ -111,7 +111,7 @@ done
 
 ### Profile a vLLM pass
 
-Use the original no-async measurements for the two replay commands. They turn on counters or profiling outside the speed trial. Both recheck returned tokens. The profiler requires the specific kernel ordering of the default BF16 output heads and the original attention backend.
+Use the original no-async measurements for the two replay commands. They turn on counters or profiling outside the speed trial. Both recheck returned tokens. The profiler checks the projection counts and kernel ordering. Keep the original attention backend. Recheck the trace layout whenever you change projection formats.
 
 ```bash
 dsrun=("$work/competitors"/v_ds_15_512_fp8_noasync.{instructions,math}.results.json)
@@ -152,6 +152,22 @@ for precision in fp8 nvfp4; do
     "${v[@]}" --variant noasync --shared-head --draft-head "$precision" --out "$work/competitors"
 done
 ```
+
+### Reduce the draft vocabulary
+
+[Export smaller DSpark checkpoints](comparison/prune.py) for [vLLM’s Qwen3 implementation](https://github.com/vllm-project/vllm/blob/v0.36.0/vllm/model_executor/models/qwen3_dspark.py). A smaller projection reads fewer weights, but the draft can miss a useful successor. Rank rows by the norm of the Markov input vector and always include both stop IDs. This is the [same selection rule](../pctree/parallel.py) as MiniLLM. It uses no prompts.
+
+Keep the full input embedding and Markov input table so the draft can read any token the target emits. Slice the LM head and Markov **output** table in the same order. vLLM maps draft IDs back to target IDs by adding the saved offsets. The verifier still scores the full vocabulary.
+
+```bash
+"$py" -m benchmarks.nvfp4.comparison.prune --path "$rival"
+for rows in 8192 16384 32768 49152 65536 98304; do
+    "${v[@]}" --variant noasync --lm-head nv4 --draft-vocab "$rows" \
+        --groups pilot_instructions pilot_math --out "$work/competitors"
+done
+```
+
+The exporter shares the unchanged backbone across these six directories via symlinks. Keep them together. Compare the leading pilots on `--groups instructions math` with a full-vocabulary control that omits `--draft-vocab`. Record the separate checkpoint digests, acceptance and time per pass. A 30-prompt pilot alone cannot establish a speedup.
 
 ### Swap decoder weights between runtimes
 

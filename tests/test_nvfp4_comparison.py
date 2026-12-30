@@ -777,3 +777,34 @@ def test_sglang_mixed_aliases_only_compatible_projections(tmp_path):
     config.write_text(json.dumps({"quantization_config": cfg}))
     with pytest.raises(ValueError, match="Incompatible"):
         sglang_mixed(src)
+
+
+def test_reduced_dspark_vocabulary_aligns_successor_tables_and_keeps_both_stops(
+    tmp_path, monkeypatch
+):
+    import argparse
+
+    import torch
+
+    from benchmarks.nvfp4.comparison import prune
+
+    col = torch.arange(1024, dtype=torch.float)[:, None]
+    w = {prune.LEFT: col, prune.RIGHT: -col, prune.HEAD: col * 2}
+    reduced = prune.prune(w, 768, [0, 3])
+    ids = torch.arange(768) + reduced["d2t"]
+    assert ids.tolist() == [0, 3, *range(258, 1024)]
+    assert torch.equal(reduced[prune.RIGHT], -col[ids])
+    assert torch.equal(reduced[prune.HEAD], 2 * col[ids])
+    assert prune.LEFT not in reduced and w[prune.LEFT].shape == (1024, 1)
+    with pytest.raises(ValueError, match="two full Markov tables"):
+        prune.prune({**w, prune.RIGHT: col[:32]}, 768, [0, 3])
+
+    parser = argparse.ArgumentParser()
+    rival.arguments(parser)
+    args = parser.parse_args(["--path", str(tmp_path), "--out", "out", "--draft-vocab", "98304"])
+    monkeypatch.setattr(rival, "load", lambda *args, **kw: kw)
+    assert rival.name_for(args).endswith("_vocab_98304")
+    assert rival.selected(args)["draft_vocab"] == 98304
+    args.shared_head = True
+    with pytest.raises(ValueError, match="own FP8-draft"):
+        rival.selected(args)
