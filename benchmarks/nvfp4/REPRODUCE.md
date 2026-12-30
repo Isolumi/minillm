@@ -288,6 +288,17 @@ The idea is related to [Token Recycling](https://arxiv.org/abs/2408.08696). Here
 
 The [replay](diagnostics/recycling.py) holds the starting position and the previous tree fixed at each real pass. It counts decisions using no hints, only committed nodes, only discarded nodes, or all nodes. Only the last version feeds the verifier. Check the recorded stop, output IDs and length at every pass. The other three counts isolate which hints helped at those positions. Use the live comparison against `qkv4` to measure the effect on the full request.
 
+### Lower precision in the draft bridge
+
+`fp8_bridge4` tests the read and write projections in each of DSpine's five layers. The [bridge](spine.py) packs their fitted weights once. The existing normalization and message kernels write E4M3 inputs for the two products. A normalized coordinate is at most 64 in magnitude, so the first product can scale its input by four and compensate in the weight scale. The second input saturates at ±448. The middle gate product and the final state used for edge scoring stay in BF16.
+
+Use the **same fit** in both runs. Compare pass counts and time per pass separately, then check that every returned ID and stop agrees with `parallel4`.
+
+```bash
+"${run[@]}" --suite mix --policies parallel4 fp8_bridge4 --out "$work/read-write.json"
+"${run[@]}" --suite reserve --policies fp8_bridge4 parallel4 --out "$work/read-write-reserve.json"
+```
+
 ### Try a prompt
 
 Once the weights and bridge are ready, [measure a single request](measure.py) with the same chat template and timer. This command runs locally on one GPU.

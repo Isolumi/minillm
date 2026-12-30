@@ -67,6 +67,39 @@ def test_bridge_normalization_uses_float32_and_handles_empty_rows(work):
     )
 
 
+def test_fp8_read_preserves_the_final_edge_input_and_compensates_scale(work):
+    torch.manual_seed(5090)
+    x = torch.randn((32, 4096), device="cuda", dtype=torch.bfloat16)
+    x[0].zero_()
+    x[1].zero_()
+    x[1, 0] = 1.0
+    out, ref = torch.empty_like(x), torch.empty_like(x)
+    small = torch.empty_like(x, dtype=torch.float8_e4m3fn)
+    rms = torch.empty(32, device=x.device, dtype=torch.float32)
+    spine._unit[(32,)](x, ref, rms, num_warps=8)
+    spine._unit[(32,)](x, out, rms, None, small, num_warps=8)
+    assert torch.equal(out, ref)
+    assert torch.isfinite(small.float()).all()
+    assert small.float().amax() == 256
+    packed = spine._pack_bridge(torch.randn(1024, 4096, device=x.device), 4.0)
+    got = spine._project_bridge(small, packed, torch.ones((), device=x.device))
+    expected = small.float() / 4 @ (packed[0].float() * packed[1] * 4).T
+    torch.testing.assert_close(got.float(), expected, rtol=0.006, atol=0.02)
+
+
+def test_fp8_bridge_messages_saturate_and_keep_full_query(work):
+    values = torch.zeros((32, 1536), device="cuda", dtype=torch.bfloat16)
+    values[0, 1024:] = 2048
+    values[1, 1024:] = -2048
+    values[3, :512] = 12
+    bias = torch.zeros(512, device=values.device, dtype=values.dtype)
+    messages = torch.empty((32, 512), device=values.device, dtype=torch.float8_e4m3fn)
+    query = torch.empty((31, 512), device=values.device, dtype=torch.float32)
+    spine._message[(32,)](values, bias, messages, query, True, num_warps=2)
+    assert messages.float()[:3, 0].tolist() == [0, 448, -448]
+    assert torch.equal(query, values[1:, :512].float())
+
+
 @pytest.mark.parametrize("start", (1, 119, 511))
 def test_draft_sees_prefix_and_only_earlier_rows_including_itself(work, start):
     torch.manual_seed(5090)

@@ -110,6 +110,7 @@ POLICIES["qkv4"] = policy(POLICIES["preview4"], prefetch_qkv=True)
 POLICIES["extended4"] = policy(POLICIES["qkv4"], prompt_last=LONGEST)
 POLICIES["recycle4"] = policy(POLICIES["qkv4"], pair_bonus=3.0)
 POLICIES["parallel4"] = policy(POLICIES["recycle4"], parallel_prices=True)
+POLICIES["fp8_bridge4"] = policy(POLICIES["parallel4"], fp8_bridge=True)
 
 
 def uses_spine(name):
@@ -166,6 +167,8 @@ def prepare_engine(args, *, engine=Engine, draft=True):
                 p.depth.corrected = p.depth.spine.corrected(
                     p.depth, args.work / "bridge.safetensors"
                 )
+                if any(POLICIES[k].get("fp8_bridge") for k in args.policies):
+                    p.depth.low_bridge = p.depth.corrected.fp8_bridge(p.depth)
             p.depth.priced = {
                 k: spine.Tree(
                     p.depth,
@@ -200,7 +203,7 @@ def configure(p, name, *, draft=True):
     p.basis = p.bases.get(cfg.get("output_rank"))
     p.draft4 = draft and MODES[name][1]
     if p.draft4 and cfg.get("fit_bridge"):
-        p.spine = copy.copy(p.corrected)
+        p.spine = copy.copy(p.low_bridge if cfg.get("fp8_bridge") else p.corrected)
     p.proposal = p.light if p.draft4 and "proposal_rank" in cfg and p.spine is None else None
     if p.deferred:
         layouts = getattr(p, "layouts", None)

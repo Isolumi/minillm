@@ -39,7 +39,7 @@ RANK = 1536
 
 
 @triton.jit
-def _unit(x, y, rms, residual=None):
+def _unit(x, y, rms, residual=None, low=None):
     r = tl.program_id(0)
     ix = r * 4096 + tl.arange(0, 4096)
     v = tl.load(x + ix).to(tl.float32)
@@ -52,7 +52,12 @@ def _unit(x, y, rms, residual=None):
     # A subnormal Python literal (e.g. 1e-38) promotes this entire
     # calculation to FP64 in Triton. Keep the lower bound normal in FP32.
     scale = tl.sqrt(tl.maximum(tl.sum(v * v, 0) / 4096.0, 1.2e-38))
-    tl.store(y + ix, v / (scale + 1.0e-6))
+    z = v / (scale + 1.0e-6)
+    if y is not None:
+        tl.store(y + ix, z)
+    if low is not None:
+        # RMS normalization bounds every element by sqrt(4096) = 64.
+        tl.store(low + ix, (z * 4.0).to(tl.float8e4nv))
     tl.store(rms + r, scale)
 
 
@@ -70,7 +75,7 @@ def _code(y, book, root):
 
 
 @triton.jit
-def _message(a, b, m, qry):
+def _message(a, b, m, qry, low: tl.constexpr = False):
     # A learned gate controls the message from the preceding position.
     r = tl.program_id(0)
     d = tl.arange(0, 512)
@@ -81,6 +86,8 @@ def _message(a, b, m, qry):
         k = tl.load(a + r * 1536 - 1024 + d).to(tl.float32)
         v = tl.load(a + r * 1536 - 512 + d).to(tl.float32)
         out = tl.sigmoid(q + k) * v
+        if low:
+            out = tl.minimum(448.0, tl.maximum(-448.0, out)).to(tl.float8e4nv)
         tl.store(m + r * 512 + d, out)
         if qry is not None:
             tl.store(qry + (r - 1) * 512 + d, q)
@@ -264,8 +271,20 @@ class Tree(Search):
             check(self.plan_lib.plan_priced(*pointers(*args, self.result, self.costs)))
 
 
+def _pack_bridge(w, multiplier):
+    v = w.float()
+    scale = v.abs().amax().clamp_min(1.0e-12) / 448.0
+    return (v / scale).to(torch.float8_e4m3fn).contiguous(), scale / multiplier
+
+
+def _project_bridge(x, packed, one):
+    weight, scale = packed
+    return torch._scaled_mm(x, weight.t(), one, scale, out_dtype=BF, use_fast_accum=True)
+
+
 class Draft:
     attention = staticmethod(draft)
+    low_reads = None
 
     def __init__(self, p, raw, work, fit):
         bridge = {
@@ -325,20 +344,41 @@ class Draft:
         draft.bridge_sha = hashlib.sha256(path.read_bytes()).hexdigest()
         return draft
 
+    def fp8_bridge(self, p):
+        """Quantize the draft read and write projections after binding the fit."""
+        draft = copy.copy(self)
+        draft.one = p.products.one
+        draft.low_reads = [_pack_bridge(w, 4.0) for w in self.reads]
+        draft.low_writes = [_pack_bridge(w, 1.0) for w in self.writes]
+        return draft
+
     def bridge(self, x, i, root, residual=None):
         a = x[0]
-        unit = torch.empty_like(a)
+        low = self.low_reads is not None
+        # The edge scorer still needs the full BF16 state at the final layer.
+        unit = torch.empty_like(a) if not low or i == 4 else None
         rms = torch.empty(WIDTH, device=a.device, dtype=torch.float32)
-        _unit[(WIDTH,)](a, unit, rms, residual, num_warps=8)
-        code = F.linear(unit, self.reads[i])
+        if low:
+            small = torch.empty_like(a, dtype=torch.float8_e4m3fn)
+            _unit[(WIDTH,)](a, unit, rms, residual, small, num_warps=8)
+            code = _project_bridge(small, self.low_reads[i], self.one)
+        else:
+            _unit[(WIDTH,)](a, unit, rms, residual, num_warps=8)
+            code = F.linear(unit, self.reads[i])
         _code[(WIDTH,)](code, self.code, root, num_warps=4)
         values = F.linear(code, self.packed)
-        messages = torch.empty((WIDTH, 512), device=a.device, dtype=BF)
+        messages = torch.empty(
+            (WIDTH, 512), device=a.device, dtype=torch.float8_e4m3fn if low else BF
+        )
         query = torch.empty((DEPTH, 512), device=a.device, dtype=torch.float32) if i == 4 else None
-        _message[(WIDTH,)](values, self.bias, messages, query, num_warps=2)
-        delta = F.linear(messages, self.writes[i])
+        _message[(WIDTH,)](values, self.bias, messages, query, low, num_warps=2)
+        delta = (
+            _project_bridge(messages, self.low_writes[i], self.one)
+            if low
+            else F.linear(messages, self.writes[i])
+        )
         _inject[(WIDTH * 8,)](a, rms, delta, num_warps=2)
-        return unit[1:], query
+        return unit[1:] if unit is not None else None, query
 
     def propose(self, p, *, positions=None):
         pos = p.pos if positions is None else positions
