@@ -400,6 +400,20 @@ MINILLM_NVFP4_WORK="$work" "$py" -m pytest -q tests/test_nvfp4_staged.py
 
 Require the same draft pass lengths, copy decisions, replies and stops for both policies. The [graph replay test](../../tests/test_nvfp4_staged.py) also overwrites intermediate buffers before replay and compares the bytes with the sequential computation. A stale value can leave the winning token unchanged. Compare pass times with the wall clock. In the profile, `kernel_sum` double-counts any overlap.
 
+### Overlap the draft's weight reads
+
+`staged_draft4` also stages projections in the five DSpine layers. The first QKV projection is already cached. Later QKV projections read a BF16 residual from the bridge. The gate adds the FP16 attention output to the residual before packing. Both keep the draft's original activation scales.
+
+```bash
+"${run[@]}" --suite mix --policies staged4 staged_draft4 --out "$work/draft.json"
+"${run[@]}" --suite reserve --offset 1 --policies staged_draft4 staged4 \
+    --out "$work/draft-reserve.json"
+"$py" -m benchmarks.nvfp4.causal "${paths[@]}" --policy staged_draft4 \
+    --out "$work/draft-causal.json" "$work/draft.json" "$work/draft-reserve.json"
+"```
+
+Check the same pass lengths, copy decisions, replies and stops as before. The scheduling change can save only a small fraction of the cost of a pass, so compare timings on the same prompts in both launch orders.
+
 ### How often would correcting a missed token save a pass?
 
 [Replay each request](diagnostics/repair.py) and require the original planner to reproduce all accepted lengths, copy decisions, reply tokens and stops. For each eligible miss, an oracle can replace one unused leaf with the known next token. The real verifier checks this new tree and generation resumes from the new boundary, including the changed pair hints. A repair can save a pass, change the next draft or make no difference to total passes.

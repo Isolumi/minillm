@@ -241,7 +241,9 @@ def test_draft_replay_keeps_the_observed_width_32_wall_time():
         study([([trace, trace], [row, {**row, "terminal_id": 151643}], 1)], {32: [3.0] * 4})
 
 
-@pytest.mark.parametrize("projection", ["void product<32>", "void fused_mlp<32, false>"])
+@pytest.mark.parametrize(
+    "projection", ["void product<32>", "void fused_mlp<32, false>", "void staged::product<32>"]
+)
 @pytest.mark.parametrize("select", ["_proposal_ids", "shortlist::pool_candidates"])
 def test_proposal_breakdown_counts_each_event_once(projection, select):
     from benchmarks.nvfp4.profile import draft_cost

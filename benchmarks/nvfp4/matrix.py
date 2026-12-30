@@ -46,13 +46,20 @@ def library(work):
 
 @cache
 def _bind_staged(lib):
-    """Only require these entry points when capturing a staged verifier."""
+    """Only require these entry points when capturing a staged graph."""
     p, i, f = C.c_void_p, C.c_int, C.c_float
     lib.staged_project.argtypes = [i, *lib.project.argtypes]
     lib.staged_gate.argtypes = [i, *lib.gate_up.argtypes]
     lib.staged_norm.argtypes = [i] + [p] * 7 + [f, p]
     lib.staged_rotary.argtypes = [p] * 11
     lib.staged_attention.argtypes = [p] * 9 + [f, p]
+
+
+@cache
+def _bind_staged_draft(lib):
+    _bind_staged(lib)
+    lib.staged_draft_gate.argtypes = lib.staged_gate.argtypes
+    lib.staged_draft_norm.argtypes = lib.staged_norm.argtypes
 
 
 def _storage(rows, k):
@@ -191,6 +198,7 @@ class Matrix:
 
     scale_bits = 8
     staged = False
+    staged_draft = False
     share_ancestors = False
     prefix_tiles = False
     prefetch_gate = False
@@ -232,17 +240,29 @@ class Matrix:
         self._multiply.argtypes = self.lib.project.argtypes
 
     def stage_verifier(self):
+        self._stage(draft=False)
+
+    def stage_draft(self):
+        self._stage(draft=True)
+
+    def _stage(self, *, draft):
         """Select the 32-row graph after packing weights and before capture."""
         if self.rows != 32 or (self.n, self.k) not in COMMON:
-            raise ValueError("Staged verification requires a 32-row target projection")
+            raise ValueError("Staged kernels require a 32-row layer projection")
         if self.k == 12288 and self.striped != (self.scale_bits == 6):
             raise ValueError("The packed down projection must use striped weights")
-        if self.adaptive != (self.n == 24576 or self.k == 12288):
+        if draft:
+            if self.adaptive:
+                raise ValueError("Expected draft activation scaling")
+            _bind_staged_draft(self.lib)
+        elif self.adaptive != (self.n == 24576 or self.k == 12288):
             raise ValueError("Expected target activation scaling")
-        _bind_staged(self.lib)
+        else:
+            _bind_staged(self.lib)
         if self.n != 24576:
             self._multiply = partial(self.lib.staged_project, int(self.scale_bits == 6))
         self.staged = True
+        self.staged_draft = draft
 
     def _project(self):
         out = torch.empty((1, self.padded, self.n), device="cuda", dtype=FP)
@@ -280,6 +300,19 @@ class Matrix:
             if x.dtype == BF and self.adaptive:
                 raise ValueError("The BF16 draft uses unrefined activation scales")
         out = x if residual is None else torch.empty_like(x)
+        if self.staged_draft:
+            qkv = self.n == 6144
+            if x.dtype != BF or self.n not in (6144, 24576) or qkv != (residual is None):
+                raise ValueError("Expected a BF16 draft QKV input or gate with an FP16 residual")
+            check(
+                self.lib.staged_draft_norm(
+                    int(qkv),
+                    *pointers(x, residual, weight, out, *self.x),
+                    1 / self.activation_scale,
+                    self.w[int(qkv)].data_ptr(),
+                )
+            )
+            return out
         qkv = self.prefetch_qkv and residual is not None
         if self.prefetch_gate or qkv:
             if qkv:
@@ -330,9 +363,10 @@ class Matrix:
 
     def gate_kernel(self, *, draft=False):
         if self.staged:
-            if draft:
-                raise ValueError("Staged projections are only used to verify Qwen")
-            return partial(self.lib.staged_gate, int(self.scale_bits == 6))
+            if draft != self.staged_draft:
+                raise ValueError("Activation type differs from staged gate")
+            op = self.lib.staged_draft_gate if draft else self.lib.staged_gate
+            return partial(op, int(self.scale_bits == 6))
         if draft:
             op = self.lib.six_draft_gate if self.scale_bits == 6 else self.lib.draft_gate
         elif self.scale_bits == 6:

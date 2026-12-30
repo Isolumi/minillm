@@ -178,13 +178,15 @@ __global__ void normalize(const Block<T> *x, const Block<half> *residual, const 
     else if constexpr (Next == Prefetch::Gate)
         prefetch_gate(weights);
     int row = blockIdx.x, c = threadIdx.x, idx = row * 256 + c;
-    Block<T> a = x[idx], w = weight[c];
-    if constexpr (Staged) {
-        // x is the running sum, independent of the preceding projection.
-        // Its residual is the projection result and must wait for the grid.
+    // A draft QKV reads the preceding bridge output directly. With
+    // a residual, only that residual comes from the preceding product.
+    if constexpr (Staged && !Add)
         cudaGridDependencySynchronize();
+    Block<T> a = x[idx], w = weight[c];
+    if constexpr (Staged && Add)
+        cudaGridDependencySynchronize();
+    if constexpr (Staged)
         cudaTriggerProgrammaticLaunchCompletion();
-    }
     Block<half> b;
     if constexpr (Add)
         b = residual[idx];

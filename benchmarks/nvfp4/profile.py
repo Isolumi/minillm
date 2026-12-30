@@ -60,7 +60,9 @@ def draft_cost(names, times, head, planner):
     projections = [
         i
         for i, n in enumerate(names[:head])
-        if n.removeprefix("void ").startswith(("product<", "distributed", "fused_mlp"))
+        if n.removeprefix("void ").startswith(
+            ("product<", "staged::product<", "distributed", "fused_mlp")
+        )
     ]
     if (
         len(projections) != 20 - int("_token_qkv" in names[:head])

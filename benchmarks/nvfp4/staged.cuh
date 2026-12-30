@@ -27,10 +27,10 @@ __global__ void product(const uint4 *x, const unsigned *sx, const uint4 *w, Scal
 
 } // namespace staged
 
-template <class Scales>
+template <class Scales, bool Refine = true>
 __global__ void fused_mlp_staged(const uint4 *x, const unsigned *sx, const uint4 *w, Scales sw,
                                  unsigned *bits, uint8_t *scales, float inv, float alpha) {
-    fused_mlp_impl<32, true, true>(x, sx, w, sw, bits, scales, inv, alpha);
+    fused_mlp_impl<32, Refine, true>(x, sx, w, sw, bits, scales, inv, alpha);
 }
 
 extern "C" int staged_norm(int qkv, cudaStream_t stream, const Block<half> *x, const Block<half> *r,
@@ -40,6 +40,19 @@ extern "C" int staged_norm(int qkv, cudaStream_t stream, const Block<half> *x, c
         return -1;
     auto op = qkv ? normalize<true, half, false, false, Prefetch::QKV, true>
                   : normalize<true, half, true, false, Prefetch::Gate, true>;
+    return staged::launch(stream, 32, 256, op, x, r, w, sum, bits, scales, inv, data);
+}
+
+// DSpine uses BF16 residuals and skips the verifier's activation scale refinement.
+// Its QKV follows a bridge. Only the gate input adds an FP16 projection result.
+extern "C" int staged_draft_norm(int qkv, cudaStream_t stream, const Block<__nv_bfloat16> *x,
+                                 const Block<half> *r, const Block<__nv_bfloat16> *w,
+                                 Block<__nv_bfloat16> *sum, unsigned *bits, uint8_t *scales,
+                                 float inv, const char *data) {
+    if (!data || !(inv > 0) || (qkv != 0 && qkv != 1) || (qkv == 0) != bool(r))
+        return -1;
+    auto op = qkv ? normalize<false, __nv_bfloat16, false, false, Prefetch::QKV, true>
+                  : normalize<true, __nv_bfloat16, false, false, Prefetch::Gate, true>;
     return staged::launch(stream, 32, 256, op, x, r, w, sum, bits, scales, inv, data);
 }
 
@@ -73,16 +86,28 @@ extern "C" int staged_project(int compact, cudaStream_t s, const uint4 *x, const
     return -1;
 }
 
-extern "C" int staged_gate(int compact, cudaStream_t stream, const uint4 *x, const unsigned *sx,
-                           const uint4 *w, const unsigned *sw, unsigned *bits, uint8_t *scales,
-                           float inv, float alpha) {
+template <bool Refine>
+int launch_gate(int compact, cudaStream_t stream, const uint4 *x, const unsigned *sx, const uint4 *w,
+                const unsigned *sw, unsigned *bits, uint8_t *scales, float inv, float alpha) {
     if (!(inv > 0 && alpha > 0))
         return -1;
     if (compact)
-        return staged::launch(stream, 768, 64, fused_mlp_staged<PackedScales>, x, sx, w,
+        return staged::launch(stream, 768, 64, fused_mlp_staged<PackedScales, Refine>, x, sx, w,
                               PackedScales{sw}, bits, scales, inv, alpha);
-    return staged::launch(stream, 768, 64, fused_mlp_staged<const unsigned *>, x, sx, w, sw, bits,
-                          scales, inv, alpha);
+    return staged::launch(stream, 768, 64, fused_mlp_staged<const unsigned *, Refine>, x, sx, w, sw,
+                          bits, scales, inv, alpha);
+}
+
+extern "C" int staged_gate(int compact, cudaStream_t stream, const uint4 *x, const unsigned *sx,
+                           const uint4 *w, const unsigned *sw, unsigned *bits, uint8_t *scales,
+                           float inv, float alpha) {
+    return launch_gate<true>(compact, stream, x, sx, w, sw, bits, scales, inv, alpha);
+}
+
+extern "C" int staged_draft_gate(int compact, cudaStream_t stream, const uint4 *x, const unsigned *sx,
+                                 const uint4 *w, const unsigned *sw, unsigned *bits, uint8_t *scales,
+                                 float inv, float alpha) {
+    return launch_gate<false>(compact, stream, x, sx, w, sw, bits, scales, inv, alpha);
 }
 
 extern "C" int staged_rotary(cudaStream_t stream, const verifier::Four *x, const verifier::Four *qs,

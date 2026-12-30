@@ -1,4 +1,4 @@
-"""Dependency checks for the staged Qwen verifier on SM120."""
+"""Dependency checks for the staged Qwen and DSpine kernels on SM120."""
 
 import copy
 import os
@@ -14,6 +14,7 @@ def test_staged_policy_only_changes_the_verifier_schedule():
     from benchmarks.nvfp4.benchmark import POLICIES
 
     assert POLICIES["staged4"] == dict(POLICIES["pool4"], overlap_verifier=True)
+    assert POLICIES["staged_draft4"] == dict(POLICIES["staged4"], overlap_draft=True)
 
 
 def test_reject_unsupported_staged_projection_before_launch():
@@ -21,6 +22,11 @@ def test_reject_unsupported_staged_projection_before_launch():
     m.rows, m.n, m.k = 15, 4096, 12288
     with pytest.raises(ValueError, match="32-row"):
         m.stage_verifier()
+    with pytest.raises(ValueError, match="32-row"):
+        m.stage_draft()
+    m.rows, m.n, m.k, m.adaptive = 32, 24576, 4096, True
+    with pytest.raises(ValueError, match="draft activation"):
+        m.stage_draft()
     m.rows, m.n, m.k = 32, 151936, 4096
     with pytest.raises(ValueError, match="32-row"):
         m.stage_verifier()
@@ -127,5 +133,66 @@ def test_staged_layer_replaces_poisoned_inputs_on_replay(lib, compact):
                     t.view(torch.uint8).fill_(poison)
                 graph.replay()
                 for a, b in zip(gold, (*outputs, *scratch, bound), strict=True):
+                    assert torch.equal(a.view(torch.uint8), b.view(torch.uint8))
+    stream.synchronize()
+
+
+@pytest.mark.parametrize("compact", [False, True])
+@torch.inference_mode()
+def test_draft_reads_the_current_bf16_bridge_on_every_replay(lib, compact):
+    torch.manual_seed(5090)
+
+    def sample(*shape):
+        return torch.randn(shape, device="cuda", dtype=torch.bfloat16)
+
+    def matrix(n, k):
+        w = torch.randn((n, k), device="cuda", dtype=torch.float16) * 0.015625
+        m = Matrix(lib, w, 32, 8.0).streamed(parallel=n != 24576)
+        if compact and (n == 24576 or k == 12288):
+            m.w[1].random_(87, 122)
+            m.compact_scales()
+            if k == 12288:
+                m.stripe_down()
+        return m
+
+    serial = (matrix(6144, 4096), matrix(4096, 4096), matrix(24576, 4096), matrix(4096, 12288))
+    serial[2].prefetch_gate = True
+    staged = tuple(copy.copy(m) for m in serial)
+    for m in staged:
+        m.stage_draft()
+    assert all(not m.staged for m in serial)
+
+    before, after = sample(4096), sample(4096)
+    src, update = sample(2, 1, 32, 4096)
+    partial = sample(32, 4096)
+
+    def forward(matrices):
+        qkv, out, gate, down = matrices
+        # The bridge writes BF16. The QKV normalization has no separate residual.
+        x = src + update
+        z, _ = qkv.norm(x, before)
+        attn = out.project(partial)
+        delta, residual = gate.mlp(x, after, attn, down)
+        return x, z, attn, delta, residual
+
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    scratch = tuple(t for m in serial for t in m.x)
+    with torch.cuda.stream(stream):
+        forward(staged)
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, stream=stream):
+            outputs = forward(staged)
+        for _ in range(5):
+            src.normal_()
+            update.normal_()
+            partial.normal_()
+            gold = [t.clone() for t in (*forward(serial), *scratch)]
+            assert all(torch.isfinite(t).all() for t in gold)
+            for poison in (0, 0xD5, 0xBA):
+                for t in (*outputs, *scratch):
+                    t.view(torch.uint8).fill_(poison)
+                graph.replay()
+                for a, b in zip(gold, (*outputs, *scratch), strict=True):
                     assert torch.equal(a.view(torch.uint8), b.view(torch.uint8))
     stream.synchronize()
