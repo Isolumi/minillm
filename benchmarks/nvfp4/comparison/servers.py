@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from importlib.metadata import version
 from pathlib import Path
 
-from benchmarks.nvfp4.comparison import rival
+from benchmarks.nvfp4.comparison import rival, spine_tree
 
 DOMINO_REV = "9a2c3213cbe7b0718805aa92ab1e1404ee028a90"
 DSPINE_REV = "bdf1fb7373e72ef19139f66b4b259b9cac49bee6"
@@ -62,7 +62,13 @@ def sglang_mixed(source):
     return dest
 
 
-def sglang(path, length, *, domino=False, spine=None, head="bf16"):
+def sglang(path, length, *, domino=False, spine=None, head="bf16", tree_nodes=None):
+    if tree_nodes is not None:
+        if spine != "bf16" or length != 15:
+            raise ValueError("Use --spine bf16 and the default --length with --tree-nodes")
+        # The plugin reads tree options when the workers are imported.
+        overlay, tree_env = spine_tree.enable(path, tree_nodes)
+
     import sglang as sg
 
     settings = {
@@ -101,6 +107,8 @@ def sglang(path, length, *, domino=False, spine=None, head="bf16"):
             speculative_draft_model_quantization="unquant",
             page_size=1,
         )
+        if tree_nodes is not None:
+            settings.update(overlay)
     model = sg.Engine(**settings)
 
     def generate(prompt, limit):
@@ -127,6 +135,11 @@ def sglang(path, length, *, domino=False, spine=None, head="bf16"):
     suffix = "" if length == 15 else f"_k{length + 1}"
     if spine:
         settings["plugin_revision"] = DSPINE_PLUGIN
+        if tree_nodes is not None:
+            suffix = f"_tree{tree_nodes}"
+            settings.update(
+                plugin_revision=spine_tree.PLUGIN, tree_revision=spine_tree.REVISION, tree=tree_env
+            )
         return f"s_nv_kv16_spine_{spine}{suffix}", settings, generate, model
     if domino:
         return "s_nv_kv16_domino", settings, generate, model
@@ -222,6 +235,8 @@ def tensorrt(path, length, *, head="bf16", cublas=False):
 
 
 def run(args):
+    if args.tree_nodes is not None and not args.spine:
+        raise ValueError("--tree-nodes requires --spine bf16")
     if args.trt_fp8_cublas and (args.runtime != "tensorrt_llm" or args.lm_head != "fp8"):
         raise ValueError("The cuBLAS override is specific to TensorRT-LLM with --lm-head fp8")
     if (args.domino or args.spine) and args.lm_head != "bf16":
@@ -233,7 +248,12 @@ def run(args):
     path = args.path.resolve()
     if args.runtime == "sglang":
         name, settings, generate, model = sglang(
-            path, args.length, domino=args.domino, spine=args.spine, head=args.lm_head
+            path,
+            args.length,
+            domino=args.domino,
+            spine=args.spine,
+            head=args.lm_head,
+            tree_nodes=args.tree_nodes,
         )
     else:
         name, settings, generate, model = tensorrt(
@@ -273,6 +293,7 @@ if __name__ == "__main__":
     cli.add_argument("--lm-head", choices=("bf16", "fp8", "nv4"), default="bf16")
     cli.add_argument("--trt-fp8-cublas", action="store_true")
     cli.add_argument("--length", type=int, choices=(7, 11, 15), default=15)
+    cli.add_argument("--tree-nodes", type=int, choices=spine_tree.WIDTHS)
     algorithm = cli.add_mutually_exclusive_group()
     algorithm.add_argument("--domino", action="store_true")
     algorithm.add_argument(

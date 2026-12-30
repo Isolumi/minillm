@@ -797,6 +797,37 @@ for length in 7 11 15; do
 done
 ```
 
+For a separate SGLang control we also tested the [public DSpine tree](https://huggingface.co/Bobliu/Qwen3-8B-DSpine-tree48/tree/ca30268c7daf22061c4e224c6aeb1aca3fd2b6c7). The [launcher](comparison/spine_tree.py) uses the same Tencent tensors and dense output head as the chain above. It checks the tree source and the five patched files before importing SGLang. Only the number of verification slots changes across these runs. Each tree proposes up to 31 tokens along a path.
+
+Use a **separate disposable environment** for the tree. The upstream scripts modify SGLang, the DSpine plugin and a FlashInfer header in that installation. Review the pinned sources first. Use a fresh, private JIT cache and omit the part of the upstream script that deletes cached modules. Do not reuse this environment for the chain comparison.
+
+```bash
+uv venv --python 3.12 "$work/sg-tree"
+treepy="$work/sg-tree/bin/python"
+uv pip install --python "$treepy" torch==2.14.1 sglang==0.5.22 sglang-kernel==0.4.9 \
+    transformers==5.19.0 flashinfer-python==0.7.1 \
+    'git+https://github.com/Tencent/DSpine.git@75cade7ab0307fc2daac8eda95337705226b217e'
+hf download Bobliu/Qwen3-8B-DSpine-tree48 --revision ca30268c7daf22061c4e224c6aeb1aca3fd2b6c7 \
+    --local-dir "$rival/spine_tree" --include config.json 'tree/*'
+(
+    export HOME="$(mktemp -d "$(realpath "$work")/sg-tree-cache.XXXXXXXX")"
+    export XDG_CACHE_HOME="$HOME/.cache" FLASHINFER_WORKSPACE_BASE="$HOME" \
+        TORCH_EXTENSIONS_DIR="$HOME/torch_ext" TRITON_CACHE_DIR="$HOME/triton" \
+        HF_HOME="$HOME/hf" TORCH_CUDA_ARCH_LIST=12.0 PYTHONPATH="$PWD" \
+        SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN=1 MAX_JOBS=2
+    patchdir="$rival/spine_tree/tree/p4tree"
+    sed '/^roots =/,$d' "$patchdir/apply_fi_mask_patch.py" > "$HOME/patch_header.py"
+    CUDA_VISIBLE_DEVICES="" "$treepy" "$patchdir/apply_tree_patch_fast.py"
+    CUDA_VISIBLE_DEVICES="" "$treepy" "$HOME/patch_header.py"
+    for nodes in 48 32 64; do
+        "$treepy" "${server[@]}" sglang --path "$rival" --spine bf16 --tree-nodes "$nodes" \
+            --out "$work/competitors" --groups pilot_instructions pilot_math
+    done
+)
+```
+
+Run the two fastest widths on `--groups instructions math` with the same private cache. Exclude the initial FlashInfer compilation and autotuning from the request timer.
+
 The [TensorRT Edge-LLM control](comparison/edge.py) uses version 0.12.2 with TensorRT 11.5.0.63 on CUDA 13. Build against the original NVIDIA target metadata and the complete NVFP4 DSpark export from [quantize_draft.py](comparison/quantize_draft.py). The conversion environment had ModelOpt 0.45.0 and Transformers 5.17.0. The engine builder requires a chat template even though the benchmark supplies preformatted IDs.
 
 ```bash

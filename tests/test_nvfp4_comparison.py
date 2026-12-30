@@ -905,6 +905,51 @@ def test_server_controls_select_the_actual_exported_output_precision(tmp_path):
         checkpoint(tmp_path, "fp8")
 
 
+def test_dspine_tree_requires_patched_environment_and_tencent_weights(tmp_path, monkeypatch):
+    import os
+    import sys
+
+    from benchmarks.nvfp4.comparison import servers, spine_tree
+
+    chain = tmp_path / "dspine"
+    tree = tmp_path / "spine_tree"
+    chain.mkdir()
+    tree.mkdir()
+    weights = chain / "model.safetensors"
+    weights.touch()
+    (chain / "config.json").write_text('{"architectures": ["DSpine"], "block_size": 16}')
+    cfg = {"architectures": ["DFlash"], "block_size": 48}
+    (tree / "config.json").write_text(json.dumps(cfg))
+    with pytest.raises(ValueError, match="revision"):
+        spine_tree.stage(tmp_path, 48)
+    monkeypatch.setattr(spine_tree, "verify", lambda p: None)
+    with pytest.raises(ValueError, match="width"):
+        spine_tree.stage(tmp_path, 31)
+    with pytest.raises(ValueError, match="--spine"):
+        servers.sglang(tmp_path, 15, tree_nodes=48)
+    with pytest.raises(ValueError, match="--length"):
+        servers.sglang(tmp_path, 7, spine="bf16", tree_nodes=48)
+    monkeypatch.setattr(spine_tree, "check_install", lambda: None)
+    monkeypatch.setitem(sys.modules, "sglang", SimpleNamespace(Engine=lambda **kw: kw))
+    monkeypatch.setattr(os, "environ", {})
+    name, settings, _, model = servers.sglang(tmp_path, 15, spine="bf16", tree_nodes=32)
+    assert name == "s_nv_kv16_spine_bf16_tree32"
+    assert model["speculative_num_draft_tokens"] == 32
+    assert model["page_size"] == 1 and model["disable_radix_cache"]
+    assert "speculative_dspark_block_size" not in model
+    assert settings["tree_revision"] == spine_tree.REVISION
+    assert settings["plugin_revision"] == spine_tree.PLUGIN
+    assert settings["tree"] == os.environ and os.environ["RDF2_TREE_SPEC"] == "32:31"
+    dest = spine_tree.stage(tmp_path, 32)
+    assert (dest / weights.name).samefile(weights)
+    assert json.loads((dest / "config.json").read_text()) == dict(cfg, block_size=32)
+    with pytest.raises(ValueError, match="fresh environment"):
+        spine_tree.enable(tmp_path, 64)
+    (dest / "config.json").write_text("{}")
+    with pytest.raises(ValueError, match="has changed"):
+        spine_tree.stage(tmp_path, 32)
+
+
 def test_sglang_mixed_aliases_only_compatible_projections(tmp_path):
     from benchmarks.nvfp4.comparison.servers import sglang_mixed
 
