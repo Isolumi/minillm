@@ -84,3 +84,19 @@ probe diagnostics.trees spine-widths --policy spine4 --suite mix
 * `quick4` uses DSpark with 15 predictions and a 512-token shortlist at each depth.
 * `spine4` uses one known token and 31 predictions. This extrapolates the b16 checkpoint beyond its training block size. The learned bridge passes the previous position's predicted features to each new position at every draft layer. At the last bridge the planner scores each possible parent separately. A rank-1,536 projection proposes 128 candidates per position. We fit it once on 60 development prompts.
 * Both versions verify 32 rows. A deeper path leaves fewer slots for alternatives. The 98,304-ID proposal vocabulary is shared. The target's full output vocabulary, weights, prompt path and verification kernels stay fixed. Compare the token sequences including stop IDs, then compare time and accepted path lengths. A change of proposer alone should preserve every target decision.
+
+## Run whole requests at longer contexts
+
+[The length sweep](../comparison/span.py) uses synthetic order numbers and six-digit pickup codes. For each prompt budget, eight queries ask for one code and eight ask for twelve. The requested keys stay the same as the table grows and move through the prompt. Two independent requests cap output at 1 and 128 tokens, alternating their order. The first gives a wall-clock measurement through one visible token. On the longer runs MiniLLM also records first-token time, decisions per pass and decode milliseconds per pass. The grader extracts digit runs and checks each position and the full list in order.
+
+```bash
+span=benchmarks.nvfp4.comparison.span
+"$py" -m "$span" stage --out "$work/span-inputs.json"
+"$py" -m "$span" run "${paths[@]}" --policy spine4 --out "$work/span-own.json"
+"$vp" -m "$span" rival --path "$rival" --variant noasync \
+    --data "$work/span-inputs.json" --out "$work/span-rival.json"
+"$py" -m "$span" report --out "$work/span-report.json" \
+    "$work/span-own.json" "$work/span-rival.json"
+```
+
+The default sweep reserves 8,320 positions plus MiniLLM's 32 scratch slots. Add `--longest 16384` to all four commands for a larger run. The short-context comparison retains its original 1,152-position limit. Keep these results separate from the primary ratio. Prompt copying is useful on this synthetic task, and neither code lookup nor one warm launch represents general long-context quality.

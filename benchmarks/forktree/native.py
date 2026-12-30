@@ -231,7 +231,11 @@ class Search:
         assert choices.dtype == tree.dtype == pos.dtype == root.dtype == torch.int64
         assert tree.shape == (3, WIDTH) and choices.shape == pos.shape == (WIDTH,)
         assert lengths.shape == (2,) and root.numel() >= 1 and len(eos) == 2
-        assert cache.is_contiguous() and cache.shape == (82, CONTEXT + WIDTH, 1024)
+        assert cache.is_contiguous() and cache.ndim == 3 and cache.shape[::2] == (82, 1024)
+        assert CONTEXT + WIDTH <= cache.size(1) <= 32768
+        # The optional per-request n-gram table in search.cu is sized for the default.
+        if self.history is not None and cache.size(1) > CONTEXT + WIDTH:
+            raise ValueError("Local n-gram tracking requires the default context")
         assert cache.dtype == torch.int16 and lengths.dtype == torch.int32
         check(
             self.lib.finish(

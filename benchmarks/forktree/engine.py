@@ -134,7 +134,9 @@ class Layer:
         weights = (qkv, att["o_proj.weight"], gate, w["mlp.down_proj.weight"])
         matrices = [Linear.pack(t, s) for t, s in zip(weights, scales, strict=True)]
         cache = Cache(
-            *storage.view(w["input_layernorm.weight"].dtype).view(2, SPAN, 8, 128).unbind()
+            *storage.view(w["input_layernorm.weight"].dtype)
+            .view(2, storage.shape[1], 8, 128)
+            .unbind()
         )
         return cls(
             w["input_layernorm.weight"],
@@ -148,14 +150,17 @@ class Layer:
 class Prototype:
     """One resident target and drafter. Change search policy outside graph capture."""
 
-    def __init__(self, path, model):
+    def __init__(self, path, model, *, capacity=CONTEXT):
+        if type(capacity) is not int or not CONTEXT <= capacity <= 32768 - WIDTH:
+            raise ValueError("The Qwen context must leave room for all speculative rows")
+        span = capacity + WIDTH
         self.path = Path(path)
         self.model = Path(model)
         lib = library(self.path / "forktree.so")
         self.products = Products(lib)
         self.search = None
         # A common backing store lets all 36 target and 5 draft caches advance together.
-        self.cache = torch.empty((82, SPAN, 1024), device="cuda", dtype=torch.int16)
+        self.cache = torch.empty((82, span, 1024), device="cuda", dtype=torch.int16)
         self._load_target()
         torch.cuda.empty_cache()
         self.dhead = Linear.pack(self.head.to(BF), torch.tensor(0.5, device="cuda"))
@@ -164,7 +169,7 @@ class Prototype:
         self.pos = torch.arange(WIDTH, device="cuda")
         self.lengths = torch.tensor([0, WIDTH], device="cuda", dtype=torch.int32)
         self.tree = torch.zeros((3, WIDTH), device="cuda", dtype=torch.long)
-        self.rot = {t: angles(torch.arange(SPAN, device="cuda"), t) for t in (BF, FP)}
+        self.rot = {t: angles(torch.arange(span, device="cuda"), t) for t in (BF, FP)}
         torch.cuda.empty_cache()
 
     def _load_target(self):
@@ -262,7 +267,16 @@ class Prototype:
         for l in self.dlayers:
             q = K.qkv(l.qkv.draft(K.draft_norm(x, l.before)), l.norms, rot, pos, l.cache)
             y = torch.ops.aten._flash_attention_forward(
-                q[0], l.cache.keys, l.cache.values, self.query, length, size, SPAN, 0.0, False, False
+                q[0],
+                l.cache.keys,
+                l.cache.values,
+                self.query,
+                length,
+                size,
+                self.cache.size(1),
+                0.0,
+                False,
+                False,
             )[0]
             x = x + l.out.draft(y.view(1, size, -1))
             gate, up = l.gate_up.draft(K.draft_norm(x, l.after)).chunk(2, dim=2)
@@ -380,8 +394,9 @@ class Prototype:
         torch.cuda.synchronize()
 
     def generate(self, prompt, limit):
-        if not prompt or limit < 1 or len(prompt) + limit > CONTEXT:
-            raise ValueError("A nonempty prompt and reply must fit in 1,152 tokens")
+        capacity = self.cache.size(1) - WIDTH
+        if not prompt or limit < 1 or len(prompt) + limit > capacity:
+            raise ValueError(f"A nonempty prompt and reply must fit in {capacity:,} tokens")
         if any(not 0 <= token < VOCAB for token in prompt):
             raise ValueError("Invalid token ID")
         start = time.perf_counter()

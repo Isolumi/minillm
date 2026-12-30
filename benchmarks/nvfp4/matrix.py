@@ -181,8 +181,11 @@ class Matrix:
         if self.rows != self.verifier_rows or self.k != 4096 or self.n != 4096:
             raise ValueError("Tree attention needs the target output projection")
         _require(q, (1, self.rows, 32, 128), (FP,))
+        span = cache.keys.size(0)
+        if not SPAN <= span <= 32768:
+            raise ValueError("Unexpected KV capacity")
         for t in (cache.keys, cache.values):
-            _require(t, (SPAN, 8, 128), (FP,))
+            _require(t, (span, 8, 128), (FP,))
         _require(pos, (self.rows,), (torch.long,))
         _require(tree, (3, self.rows), (torch.long,))
         if paths is not None:

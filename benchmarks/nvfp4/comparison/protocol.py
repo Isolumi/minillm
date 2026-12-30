@@ -19,7 +19,7 @@ def sequence(row):
     return row["output_ids"] + ([] if stop is None else [stop])
 
 
-def validate(batch, group, cases, rows, *, limit=None):
+def validate(batch, group, cases, rows, *, limit=None, capacity=CONTEXT):
     if limit is None:
         limit = 128 if group == "short" else 512
     if batch["input_sha"] != digest(cases) or batch["limit"] != limit:
@@ -29,7 +29,7 @@ def validate(batch, group, cases, rows, *, limit=None):
         if (
             case["index"] != row["index"]
             or row.get("prompt_length", prompt_size) != prompt_size
-            or prompt_size + limit > CONTEXT
+            or prompt_size + limit > capacity
             or row.get("cached_tokens", 0)
         ):
             raise ValueError(f"Changed prompt or prefix reuse in {group}")

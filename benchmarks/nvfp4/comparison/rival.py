@@ -91,6 +91,7 @@ def load(
     lm_head="bf16",
     shared_head=False,
     matched=False,
+    capacity=1152,
 ):
     os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"
     from vllm import LLM, SamplingParams
@@ -103,7 +104,7 @@ def load(
         "model": str(target),
         "dtype": "bfloat16",
         "kv_cache_dtype": "auto",
-        "max_model_len": 1152,
+        "max_model_len": capacity,
         "max_num_seqs": 1,
         "enable_prefix_caching": False,
         "gpu_memory_utilization": 0.85,
