@@ -203,6 +203,29 @@ def sensitivity(args, plan, repeats, outputs, scores, prompts):
     return result
 
 
+def screening_sensitivity(args, screening, outputs, scores, prompts):
+    """Report full second screening launches separately when greedy results changed."""
+    groups = TIMED["primary"]
+    result = {
+        name: {"aggregation": record["aggregation"], "groups": record["groups"]}
+        for name, record in screening.items()
+    }
+    changed = {name: r["second"] for name, r in screening.items() if r["second"] is not None}
+    if changed:
+        marks = score(args, changed, prompts)
+        for name, runs in changed.items():
+            rows = flatten(runs, groups)
+            result[name]["second"] = {
+                "timing": paired.timing(rows),
+                "vs_reference": {
+                    g: paired.grade([marks[name][g]], [scores["reference"][g]]) for g in groups
+                },
+                "vs_first": {g: paired.grade([marks[name][g]], [scores[name][g]]) for g in groups},
+                "exact": paired.exact(rows, flatten(outputs["reference"], groups)),
+            }
+    return result
+
+
 def report(args):
     prompts = cases(args.fork, args.model, remaining=True)
     plan = json.loads(args.panel.read_bytes()) if args.panel else None
@@ -210,10 +233,17 @@ def report(args):
     if destination and (not plan or destination.exists() or destination == args.out):
         raise ValueError("Use --panel and a new, separate path for --samples")
     outputs, files, repeats = {}, {}, {}
+    screening = (
+        {}
+        if plan and plan["protocol"].get("initial_disagreement") == "first_complete_launch"
+        else None
+    )
     for name, *sources in args.data:
         if not sources or name in outputs:
             raise ValueError("Each --data requires one unique policy name followed by its files")
-        outputs[name], files[name] = collect(name, sources, prompts, plan=plan, repeats=repeats)
+        outputs[name], files[name] = collect(
+            name, sources, prompts, plan=plan, repeats=repeats, screening=screening
+        )
     ref, baseline = outputs["reference"], outputs[args.against]
     scores = score(args, outputs, prompts)
 
@@ -232,6 +262,10 @@ def report(args):
         )
 
     result = {"against": args.against, "sources": files, "timing": {}, "quality": {}}
+    if screening:
+        result["screening_repeats"] = screening_sensitivity(
+            args, screening, outputs, scores, prompts
+        )
     if plan:
         result["fresh_panel"] = fresh_panel(
             plan, plan["candidate"], args.against, outputs, scores, prompts

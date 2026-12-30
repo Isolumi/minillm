@@ -1130,3 +1130,67 @@ def test_repeat_sensitivity_scores_only_changed_engines(monkeypatch):
     assert report.sensitivity(
         None, plan, {"rival": repeats["rival"]}, outputs, scores, prompts
     ) == {"by_engine": {"rival": {"aggregation": "mean", "groups": {}}}}
+
+
+def test_screening_repeats_are_separate_from_fresh_runs(tmp_path, monkeypatch):
+    from benchmarks.nvfp4.comparison import report
+
+    cases = [{"index": 42, "prompt": [1, 2]}]
+    prompts = {k: cases for k in ("instructions", "math")}
+    base = {
+        "engine": "other",
+        "configuration": {"input_tokenizer_revision": rival.REQUEST["revision"]},
+        "environment": {"packages": {"torch": "same"}},
+        "input_sha": digest(cases),
+        "batch_size": 1,
+        "context": 1152,
+        "stop_ids": rival.STOP,
+        "thinking": False,
+        "greedy": True,
+        "prefix_reuse": False,
+        "limit": 512,
+    }
+    paths = []
+    for i in range(2):
+        for group in prompts:
+            path = tmp_path / f"{i}-{group}.json"
+            paths.append(path)
+            token = 4 if i and group == "math" else 2
+            path.write_text(json.dumps(dict(base, group=group, rows=[result([token], 2 - i)])))
+    plan = {
+        "families": {},
+        "family_settings": {},
+        "candidate": "mine",
+        "protocol": {"initial_disagreement": "first_complete_launch"},
+    }
+    with pytest.raises(ValueError, match="Greedy output"):
+        protocol.collect("other", paths, prompts, plan=plan)
+    with pytest.raises(ValueError, match="Incomplete pair"):
+        protocol.collect("other", paths[:-1], prompts, plan=plan, screening={})
+    log, fresh = {}, {}
+    rows, proof = protocol.collect("other", paths, prompts, plan=plan, repeats=fresh, screening=log)
+    assert rows == {g: [result([2], 2)] for g in prompts}
+    assert log["other"]["groups"]["math"]["changed_replies"] == 1
+    assert not fresh
+    marks = {"other": {g: [1] for g in prompts}}
+    monkeypatch.setattr(report, "score", lambda *_: {"other": {"instructions": [1], "math": [0]}})
+    summary = report.screening_sensitivity(
+        None, log, {"reference": rows}, dict(marks, reference=marks["other"]), prompts
+    )
+    second = summary["other"]["second"]
+    assert second["timing"]["tokens_s"] == 1000
+    assert second["vs_first"]["math"]["lost"] == 1
+    assert second["exact"]["identical_replies_and_stops"] == 1
+    assert "output_ids" not in json.dumps(summary)
+    plan["families"]["external"] = "other"
+    hashes = [f["sha256"] for f in proof]
+    plan["family_settings"]["external"] = {"primary_sha256": [hashes[:2], hashes[2:]]}
+    with pytest.raises(ValueError, match="launch order"):
+        protocol.resolve_screening("other", {}, proof[::-1], plan, {})
+
+    modified = json.loads(paths[-1].read_text())
+    modified["environment"]["packages"]["torch"] = "different"
+    paths[-1].write_text(json.dumps(modified))
+    plan["families"].clear()
+    with pytest.raises(ValueError, match="screening runtime"):
+        protocol.collect("other", paths, prompts, plan=plan, screening={})

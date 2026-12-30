@@ -129,6 +129,13 @@ def resolve_runs(name, runs, protocol, repeats):
         return {}
     if count != 2:
         raise ValueError("The separate-launch comparison requires exactly two runs")
+    return resolve_pair(name, runs, groups, repeats)
+
+
+def resolve_pair(name, runs, groups, repeats):
+    """Keep complete launches together, including tasks with unchanged replies."""
+    if any(len(runs.get(g, ())) != 2 for g in groups):
+        raise ValueError(f"Incomplete pair of launches for {name}")
     counts = {g: repeat_counts(*runs[g]) for g in groups}
     changed = any(c["changed_replies"] or c["path_only"] for c in counts.values())
     repeats[name] = {
@@ -136,12 +143,29 @@ def resolve_runs(name, runs, protocol, repeats):
         "aggregation": "first" if changed else "mean",
         "second": {g: runs[g][1] for g in groups} if changed else None,
     }
-    # A change on even one task applies to the engine's entire fresh panel.
+    # A change on even one task applies to the engine's entire pair.
     # Never choose a launch by its speed or average a subset of its rows.
     return {g: runs[g][0] for g in groups} if changed else {}
 
 
-def collect(name, files, inputs, *, plan=None, repeats=None):
+def resolve_screening(name, runs, proof, plan, log):
+    """Check the order of the runs that originally selected each frozen challenger."""
+    groups = ("instructions", "math")
+    hashes = [[f["sha256"] for f in proof if g in f["timings"]] for g in groups]
+    if not any(hashes):
+        return {}
+    key = next((k for k, engine in plan["families"].items() if engine == name), None)
+    settings = plan["family_settings"][key] if key is not None else {}
+    if "primary_sha256" in settings and hashes != [
+        list(row) for row in zip(*settings["primary_sha256"], strict=True)
+    ]:
+        raise ValueError(f"Changed screening evidence or launch order for {name}")
+    if max(map(len, hashes)) <= 1:
+        return {}
+    return resolve_pair(name, runs, groups, log)
+
+
+def collect(name, files, inputs, *, plan=None, repeats=None, screening=None):
     frozen = frozen_settings(plan, name) if plan else None
 
     paths = []
@@ -154,6 +178,8 @@ def collect(name, files, inputs, *, plan=None, repeats=None):
         raise ValueError(f"Missing or duplicated files for {name}")
     runs, proof = defaultdict(list), []
     config = None
+    runtime = None
+    rival = False
     for path in paths:
         raw = path.read_bytes()
         data = json.loads(raw)
@@ -167,6 +193,12 @@ def collect(name, files, inputs, *, plan=None, repeats=None):
             if data["group"] not in inputs or data["group"].startswith("dev_"):
                 continue
             external(data, name)
+            rival = True
+            if screening is not None and data["group"] in ("instructions", "math"):
+                packages = data["environment"]["packages"]
+                if runtime is not None and runtime != packages:
+                    raise ValueError(f"Changed screening runtime for {name}")
+                runtime = packages
             settings = data["configuration"]
             batches = {data["group"]: data}
             rows = data["rows"]
@@ -212,4 +244,11 @@ def collect(name, files, inputs, *, plan=None, repeats=None):
     if not runs:
         raise ValueError(f"No scored runs for {name}")
     first = resolve_runs(name, runs, plan["protocol"], repeats) if frozen else {}
+    if (
+        rival
+        and screening is not None
+        and plan
+        and plan["protocol"].get("initial_disagreement") == "first_complete_launch"
+    ):
+        first.update(resolve_screening(name, runs, proof, plan, screening))
     return {g: first[g] if g in first else average(v) for g, v in runs.items()}, proof
