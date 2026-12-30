@@ -336,3 +336,16 @@ def test_forced_walks_compare_the_same_stops_and_visible_tokens_by_workload():
     by_task["math"] = group(31, 4)
     with pytest.raises(ValueError, match="lengths differ"):
         drivers.same_replies("p", our, ref)
+
+
+@pytest.mark.parametrize("n", [16, 32, 48, 64])
+def test_shortlist_projection_uses_the_same_blas_shape(n, work):
+    # A single different rounding can evict the true winner from a bucket.
+    # Reordering identical rows or moving them into a second group must be safe.
+    gen = torch.Generator(device="cuda").manual_seed(5090)
+    options = {"device": "cuda", "dtype": torch.float16, "generator": gen}
+    features = torch.randn(4096, 1536, **options)
+    x = torch.randn(32, 4096, **options)
+    indices = (torch.arange(n, device="cuda") * 11 + 5) % 32
+    actual = widths.Engine._shortlist_input(x[indices], features)
+    assert torch.equal(actual, (x @ features)[indices])

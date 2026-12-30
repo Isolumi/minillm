@@ -32,6 +32,12 @@ class Probe(Engine):
     def _paths(self):
         return self.paths
 
+    def _shortlist_input(self, last, features):
+        projected = super()._shortlist_input(last, features)
+        if torch.cuda.is_current_stream_capturing():
+            self.projected = projected
+        return projected
+
     def _score(self, last):
         # Prefill uses the same head on a repeated last prompt vector.
         # Keep a reference to the decode graph's persistent output only.
@@ -119,14 +125,22 @@ def check(engines, graphs, prefix):
         q = engines[k]
         graphs[k].replay()
         n = len(q.pos)
-        values = (q.vectors, q.choices, q.cache[:, prefix : prefix + n].transpose(0, 1))
+        values = (
+            q.vectors,
+            q.projected,
+            q.choices,
+            q.cache[:, prefix : prefix + n].transpose(0, 1),
+        )
         if reference is None:
             if not torch.isfinite(q.vectors).all():
                 raise ValueError("Non-finite verifier result")
             reference = tuple(t.clone() for t in values)
         else:
             for name, t, u in zip(
-                ("hidden states", "token IDs", "cache"), values, reference, strict=True
+                ("hidden states", "shortlist inputs", "token IDs", "cache"),
+                values,
+                reference,
+                strict=True,
             ):
                 if not torch.equal(t, u[:n]):
                     raise ValueError(f"Width {k} differs on {name} at {prefix}")

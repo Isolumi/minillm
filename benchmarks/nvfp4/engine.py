@@ -194,12 +194,25 @@ class Engine(Prototype):
                 self.tree, self.choices, self.pos, self.lengths, self.buf, self.cache, self.eos
             )
 
+    @staticmethod
+    def _shortlist_input(last, features):
+        # Changing the row count can change the cuBLAS reduction order and
+        # move a candidate across the shortlist boundary. Keep the standard
+        # 32-row product even when a width experiment uses more or fewer rows.
+        rows = len(last)
+        if rows == WIDTH:
+            return last @ features
+        pad = -rows % WIDTH
+        if pad:
+            last = F.pad(last, (0, 0, 0, pad))
+        return torch.cat([chunk @ features for chunk in last.split(WIDTH)])[:rows]
+
     def _score(self, last):
         if self.basis is None:
             approx = self.head4.project(last)[0]
         else:
             features, matrix, _ = self.basis
-            approx = matrix.project(last @ features)[0]
+            approx = matrix.project(self._shortlist_input(last, features))[0]
         if self.deferred:
             return output.choose(self.head4.lib, last, approx, self.head, buckets=self.use_buckets)
         return K.choose(last, approx, self.head)

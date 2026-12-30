@@ -95,6 +95,8 @@ The benchmark times each whole request. The two profilers rerun those decisions 
     "$work/primary.json" "$work/reserve.json"
 "$py" -m benchmarks.nvfp4.diagnostics.widths "${paths[@]}" --out "$work/widths.json"
 for name in quick4 spine4; do
+    "$py" -m benchmarks.nvfp4.diagnostics.trees "${paths[@]}" --policy "$name" \
+        --suite mix --out "$work/slots-$name.json"
     "$py" -m benchmarks.nvfp4.headroom "${paths[@]}" "$work/primary.json" --policy "$name" \
         --widths "$work/widths.json" --paths "$work/$name-paths.json" --out "$work/$name-room.json"
 done
@@ -102,6 +104,8 @@ done
     --widths "$work/widths.json" --out "$work/routing.json" \
     "$work/quick4-paths.json" "$work/spine4-paths.json"
 ```
+
+The [live width comparison](diagnostics/trees.py) changes the number of verifier slots. The approximate output head always projects 32 rows at a time, padding the final group if necessary. Changing this matrix shape can change rounding, the shortlist and eventually the reply. We charge the padding to the wider and narrower runs. The fixed-prefix check compares hidden states, shortlist inputs, IDs and cache entries. The live run also checks full replies, stops and the original 32-slot pass boundaries.
 
 [Headroom](headroom.py) records what the draft would have proposed after **every** output prefix. It checks the 32-slot trace against every measured pass. A wider tree may leave a different prefix for the following pass. [Width pricing](diagnostics/prices.py) uses measured verification times at each cache length. [Recovery](diagnostics/recovery.py) asks what happens if we correctly add one more draft token at a given fraction of misses. It follows the resulting prefixes all the way to the stop or token limit. The reported break-even cost is the extra time we could spend on **each new pass** before losing the gain. The recovery and routing estimates assume access to information unavailable at generation time. Keep them separate from live throughput.
 
