@@ -39,13 +39,20 @@ __device__ void cheapest(float *row, float &value, int &index) {
     index = __reduce_min_sync(ALL, local == value ? pos : M);
 }
 
-__device__ void expand(const BF *base, const BF *bias, float *row, float price, float inv_temp) {
+// The defaults give an edge cost of -log p(child | parent). Other
+// nonnegative penalties can use the same prefix search and tie ordering.
+template <bool Adjust = false>
+__device__ __forceinline__ void expand(const BF *base, const BF *bias, float *row, float price,
+                                       float inv_temp, float transition = 1.f,
+                                       float mass_scale = 1.f, float gap_scale = 1.f,
+                                       float depth_cost = 0.f) {
     float logits[R];
     float peak = -CUDART_INF_F;
 #pragma unroll
     for (int j = 0; j < R; j++) {
         int i = threadIdx.x + W * j;
-        logits[j] = (float(base[i]) + float(bias[i])) * inv_temp;
+        float edge = Adjust ? transition * float(bias[i]) : float(bias[i]);
+        logits[j] = (float(base[i]) + edge) * inv_temp;
         peak = fmaxf(peak, logits[j]);
     }
 #pragma unroll
@@ -60,17 +67,20 @@ __device__ void expand(const BF *base, const BF *bias, float *row, float price, 
 #pragma unroll
     for (int step = 16; step; step /= 2)
         mass += __shfl_xor_sync(ALL, mass, step);
-    price += fmaxf(0.f, __logf(mass));
+    float log_mass = fmaxf(0.f, __logf(mass));
+    price += Adjust ? depth_cost + mass_scale * log_mass : log_mass;
 #pragma unroll
     for (int j = 0; j < R; j++)
-        row[threadIdx.x + W * j] = price + logits[j];
+        row[threadIdx.x + W * j] = price + (Adjust ? gap_scale * logits[j] : logits[j]);
 }
 
 // A child's path cost cannot be smaller than its parent's. Visit the cheapest
 // remaining prefix, expanding at most k parents per depth and k children per
 // parent. For k=31 neither cap binds before the verifier budget is full.
-__global__ void build_tree(const Id *root, const Id *ids, const BF *base, const BF *bias,
-                           Id *tree, int *parents, int k, float inv_temp) {
+template <class Score>
+__device__ __forceinline__ void grow_tree(const Id *root, const Id *ids, const BF *base,
+                                          const BF *bias, Id *tree, int *parents, int k,
+                                          Score score) {
     extern __shared__ float edges[];
     int lane = threadIdx.x;
     int depth = 0, rank = 0, parent = -1;
@@ -85,7 +95,7 @@ __global__ void build_tree(const Id *root, const Id *ids, const BF *base, const 
         unsigned previous = __ballot_sync(ALL, lane < s && my_depth == depth);
         if (depth < D && __popc(previous) < k) {
             float *row = edges + s * M;
-            expand(base + depth * M, bias + (depth * M + rank) * M, row, price, inv_temp);
+            score(base + depth * M, bias + (depth * M + rank) * M, row, price, depth);
             float value;
             int index;
             cheapest(row, value, index);
@@ -128,6 +138,14 @@ __global__ void build_tree(const Id *root, const Id *ids, const BF *base, const 
     tree[W + lane] = my_depth;
     tree[2 * W + lane] = my_mask;
     parents[lane] = my_parent;
+}
+
+__global__ void build_tree(const Id *root, const Id *ids, const BF *base, const BF *bias,
+                           Id *tree, int *parents, int k, float inv_temp) {
+    auto cost = [=](const BF *v, const BF *b, float *row, float price, int) {
+        expand(v, b, row, price, inv_temp);
+    };
+    grow_tree(root, ids, base, bias, tree, parents, k, cost);
 }
 
 constexpr int BYTES = (W - 1) * M * sizeof(float);

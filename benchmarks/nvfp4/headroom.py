@@ -213,7 +213,9 @@ if __name__ == "__main__":
     cli.add_argument(
         "--policy",
         choices=[
-            name for name, cfg in POLICIES.items() if cfg["target_nvfp4"] and cfg["draft_nvfp4"]
+            name
+            for name, cfg in POLICIES.items()
+            if cfg["target_nvfp4"] and cfg["draft_nvfp4"] and "tree_prices" not in cfg
         ],
         default="both4",
     )

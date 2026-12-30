@@ -87,6 +87,19 @@ POLICIES["spine4"] = policy(
     proposal_rank=spine.RANK,
     vocabulary_source=POLICIES["quick4"]["draft"],
 )
+for name, adaptive in (("fixed4", False), ("adaptive4", True)):
+    POLICIES[name] = policy(
+        POLICIES["spine4"],
+        temperature=None,
+        tree_prices=spine.prices(adaptive=adaptive),
+        previous_pass_cutoff=8 if adaptive else None,
+    )
+
+
+def uses_spine(name):
+    return POLICIES[name].get("kind") == "spine"
+
+
 MODES = {name: (cfg["target_nvfp4"], cfg["draft_nvfp4"]) for name, cfg in POLICIES.items()}
 
 
@@ -119,15 +132,20 @@ def prepare_engine(args, *, engine=Engine, draft=True):
         }
         if draft and any(MODES[name][1] for name in args.policies):
             p.pack_draft(lib, path, weights)
-            if any("proposal_rank" in POLICIES[k] and k != "spine4" for k in args.policies):
+            if any("proposal_rank" in POLICIES[k] and not uses_spine(k) for k in args.policies):
                 p.light = load_proposal(
                     lib, p.head, p.mapping, args.work, POLICIES["light4"]["proposal_rank"]
                 )
             p.bucket_planner = planner(args.work, name="bucket.so", shortlist=SHORTLIST)
         if any(POLICIES[k].get("prompt_plans") for k in args.policies):
             p.plans = Plans(p.products, p.layers[0])
-        if draft and "spine4" in args.policies:
+        if draft and any(uses_spine(k) for k in args.policies):
             p.depth = spine.install(p, args.work)
+            p.depth.priced = {
+                k: spine.Tree(p.depth, args.work, costs=POLICIES[k]["tree_prices"])
+                for k in args.policies
+                if "tree_prices" in POLICIES[k]
+            }
         return p, weights
     except Exception:
         base.close()
@@ -161,10 +179,10 @@ def configure(p, name, *, draft=True):
 
 
 def variant(engine, weights, name, pctree):
-    p = copy.copy(engine.depth if name == "spine4" else engine)
+    p = copy.copy(engine.depth if uses_spine(name) else engine)
     configure(p, name)
     if p.spine is not None:
-        p.capture(search=p.spine.search, ordered=True, fast_context=True)
+        p.capture(search=p.priced.get(name, p.spine.search), ordered=True, fast_context=True)
         return p
     if not p.draft4:
         return capture(None, p, weights, CONTROL, None, pctree)

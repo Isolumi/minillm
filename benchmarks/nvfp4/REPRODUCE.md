@@ -105,6 +105,23 @@ done
 
 [Headroom](headroom.py) records what the draft would have proposed after **every** output prefix. It checks the 32-slot trace against every measured pass. A wider tree may leave a different prefix for the following pass. [Width pricing](diagnostics/prices.py) uses measured verification times at each cache length. [Recovery](diagnostics/recovery.py) asks what happens if we correctly add one more draft token at a given fraction of misses. It follows the resulting prefixes all the way to the stop or token limit. The reported break-even cost is the extra time we could spend on **each new pass** before losing the gain. The recovery and routing estimates assume access to information unavailable at generation time. Keep them separate from live throughput.
 
+### Change only which 31 guesses get verified
+
+Each of these three runs uses the same DSpine weights, 128 candidates per depth, 32 verification slots and prompt-copy rule. The [planner](prices.cu) attaches a cost to each proposed child. The [tree search](../pctree/frontier.cu) repeatedly adds the cheapest remaining prefix. Changing this order can change the accepted path. Every final token and stop must still match.
+
+```bash
+for offset in 0 1; do
+    "${run[@]}" --suite mix --policies spine4 fixed4 adaptive4 --offset "$offset" \
+        --out "$work/prices-$offset.json"
+done
+```
+
+`spine4` uses the negative log probability of each child over the shortlist at temperature 1.4. Write that cost as the sum of the best child's negative log probability and the gap from the best logit. `fixed4` uses temperature 1.65, multiplies the gap by 1.15 and adds 0.12 per level. This changes the tradeoff between extending a path and covering its siblings.
+
+`adaptive4` starts each request with that fixed rule. The previous commit supplies the number of decisions, including the last target decision. Passes of up to eight decisions select one set of costs. A longer pass chooses another with separate parameters at the root, depths 1–3 and depths 4+. The [tables](spine.py) also adjust the strength of the parent-conditioned term. The verifier can still choose any output ID.
+
+We selected the rules by replaying development drafts. Minimize estimated total decode time on the 60 fit prompts, using each request's original mean pass time and walking the new pass boundaries. The 20 other development prompts provide a first check. The live runs include the cost of making the choice. The width replay above uses the history-independent `spine4` control because a different width can change the previous commit length.
+
 ### Measure the cost of storing scale factors
 
 The [MLP scale trial](diagnostics/scales.py) uses a separate copy of each eligible projection. It selects 16 E4M3 scale values per matrix using the histogram of the original fitted scales. A dynamic program minimizes error in the integer codes with extra weight on the upper end of the range. A matrix stays unchanged if its mean squared code error exceeds 0.8. The experiment reruns the original weight calibration over those 16 values on the same 60 development prompts.

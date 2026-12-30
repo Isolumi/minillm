@@ -131,13 +131,52 @@ def _proposal_ids(X, Map, Ids, Scores, G: tl.constexpr, PER: tl.constexpr, T: tl
         v = tl.where(j == rank, 0, v)
 
 
+def prices(*, adaptive):
+    """Costs selected on 60 development prompts, with no knowledge of the next target ID.
+
+    Each row gives inverse temperature, transition strength, log-mass weight,
+    logit-gap weight and an extra cost per level. Index first by pass history
+    (initial, up to eight decisions, longer) and then by current parent depth
+    (root, levels 1–3, levels 4+).
+    """
+    initial = [1 / 1.65, 1.0, 1.0, 1.15, 0.12]
+    short = [1 / 1.7, 1.05, 1.0, 1.0, 0.0]
+    long = [
+        [1 / 2.25, 1.0, 0.85, 1.4, 0.0],
+        [1 / 1.15, 1.2, 1.0, 0.85, 0.0],
+        [1 / 1.65, 1.0, 0.85, 0.7, 0.12],
+    ]
+    if adaptive:
+        return [[initial] * 3, [short] * 3, long]
+    return [[initial] * 3 for _ in range(3)]
+
+
 class Tree(Search):
-    def __init__(self, p, work):
+    def __init__(self, p, work, *, costs=None):
         super().__init__(p.products.lib, None)
         self.plan_lib = C.CDLL(str((work / "spine.so").resolve()))
         self.plan_lib.setup.argtypes = [C.c_int] * 3
         self.plan_lib.plan_tree.argtypes = [C.c_void_p] * 7 + [C.c_int, C.c_float]
         check(self.plan_lib.setup(WIDTH, DEPTH, SHORTLIST))
+        self.costs = None
+        if costs is not None:
+            terms = torch.tensor(costs, dtype=torch.float32, device="cpu")
+            if (
+                terms.shape != (3, 3, 5)
+                or not torch.isfinite(terms).all()
+                or (terms < 0).any()
+                or (terms[..., 0] == 0).any()
+            ):
+                raise ValueError("Invalid tree prices")
+            self.costs = terms.cuda()
+            self.plan_lib.plan_priced.argtypes = [C.c_void_p] * 9
+
+    def reset(self, prompt, first, limit):
+        super().reset(prompt, first, limit)
+        if self.costs is not None:
+            # The commit kernel overwrites this count after every pass, even
+            # for prompt lookups. Never carry it across request boundaries.
+            self.result[:1].zero_()
 
     def plan(self, root, ids, values, bias, tree, *, query):
         if (
@@ -155,11 +194,11 @@ class Tree(Search):
             or values.dtype != BF
         ):
             raise ValueError("Unexpected conditional draft dimensions")
-        check(
-            self.plan_lib.plan_tree(
-                *pointers(root, ids, values, bias, tree, self.parents), WIDTH - 1, 1.4
-            )
-        )
+        args = (root, ids, values, bias, tree, self.parents)
+        if self.costs is None:
+            check(self.plan_lib.plan_tree(*pointers(*args), WIDTH - 1, 1.4))
+        else:
+            check(self.plan_lib.plan_priced(*pointers(*args, self.result, self.costs)))
 
 
 class Draft:

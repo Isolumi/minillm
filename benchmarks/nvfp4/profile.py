@@ -101,7 +101,7 @@ def classify(kernels):
     """Attribute GPU execution only. Check the layout before using offsets."""
     names = [k.split("(")[0] for k, _ in kernels]
     t = [us / 1000 for _, us in kernels]
-    plan = names.index("build_tree")
+    plan = names.index("price_tree" if "price_tree" in names else "build_tree")
     dot = names.index("_dot_candidates", plan)
     end = names.index("_write_pair")
     # The tiled attention kernel writes the packed input of the output
