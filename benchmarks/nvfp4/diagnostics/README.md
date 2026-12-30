@@ -78,6 +78,7 @@ The [DSpine experiment](../spine.py) uses [Tencent's causal draft checkpoint](ht
 "$py" -m pytest -q tests/test_nvfp4_spine.py tests/test_nvfp4_widths.py
 probe benchmark change-draft --suite mix --policies quick4 spine4
 probe headroom spine-room --policy spine4 "$work/change-draft.json" --widths "$work/widths.json"
+probe diagnostics.trees spine-widths --policy spine4 --suite mix
 ```
 
 * `quick4` uses DSpark with 15 predictions and a 512-token shortlist at each depth.

@@ -2,7 +2,7 @@
 // ordered, while each accepted chain is at most 32 tokens long.
 #include "../../pctree/diagnostics/extend.cu"
 
-static_assert(M == 512);
+static_assert((M == 512 && D == 15) || (M == 128 && D == 31));
 constexpr int Chain = 32;
 static bool supported(int width) {
     return width == 16 || width == 32 || width == 48 || width == 64;

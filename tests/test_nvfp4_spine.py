@@ -85,3 +85,25 @@ def test_causal_tree_can_fill_31_future_slots(work):
     assert search.parents.tolist() == list(range(-1, 31))
     with pytest.raises(ValueError):
         search.plan(root, ids[:15], values, bias, tree, query=query)
+
+
+@pytest.mark.parametrize("width", [16, 32, 48, 64])
+def test_wider_spine_tree_preserves_all_covered_ancestors(work, width):
+    from benchmarks.nvfp4.diagnostics.trees import SpineTree
+
+    p = SimpleNamespace(products=SimpleNamespace(lib=None))
+    search = SpineTree(p, work, width)
+    ids = torch.arange(31 * 128, device="cuda").reshape(31, 128)
+    values = torch.zeros_like(ids, dtype=torch.bfloat16)
+    bias = torch.zeros(31, 128, 128, device="cuda", dtype=torch.bfloat16)
+    bias[:, :, 7] = 80
+    tree = torch.empty(3, width, device="cuda", dtype=torch.long)
+    query = torch.zeros(31, 512, device="cuda")
+    root = torch.tensor([451], device="cuda")
+    search.plan(root, ids, values, bias, tree, query=query)
+    n = min(width, 32)
+    assert tree[0, :n].tolist() == [451] + [7 + i * 128 for i in range(n - 1)]
+    assert tree[1].max().item() == n - 1
+    assert search.path(tree)[n - 1, :n].tolist() == list(range(n))
+    with pytest.raises(ValueError, match="Mismatched"):
+        search.plan(root, ids, values, bias[:, :, :64], tree, query=query)

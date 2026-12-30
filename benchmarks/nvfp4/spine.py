@@ -216,13 +216,14 @@ class Draft:
         _inject[(WIDTH * 8,)](a, rms, delta, num_warps=2)
         return unit[1:], query
 
-    def propose(self, p):
-        rot = [r.index_select(1, p.pos) for r in p.rot[BF]]
+    def propose(self, p, *, positions=None):
+        pos = p.pos if positions is None else positions
+        rot = [r.index_select(1, pos) for r in p.rot[BF]]
         x = F.embedding(p.buf, p.embedding).to(BF)
         for i, (layer, block) in enumerate(zip(p.dlayers, p.draft_blocks, strict=True)):
             packed, _ = block.qkv.norm(x, layer.before)
-            q = K.qkv(packed.to(BF), layer.norms, rot, p.pos, layer.cache)
-            y = draft(q, layer.cache, p.pos, causal=True)
+            q = K.qkv(packed.to(BF), layer.norms, rot, pos, layer.cache)
+            y = draft(q, layer.cache, pos, causal=True)
             x = x + block.out.project(y.view(WIDTH, -1)).to(BF)
             up, _ = block.gate_up.norm(x, layer.after)
             x = x + block.down.gate(up).to(BF)

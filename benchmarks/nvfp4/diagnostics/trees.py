@@ -7,8 +7,9 @@ import torch
 
 from benchmarks.forktree.benchmark import evaluate
 from benchmarks.forktree.data import cases
-from benchmarks.forktree.native import check, pointers
+from benchmarks.forktree.native import Search, check, pointers
 
+from .. import spine
 from ..benchmark import POLICIES, parser, prepare_engine, variant
 from ..comparison.protocol import sequence
 from ..engine import Engine
@@ -16,21 +17,22 @@ from ..search import SHORTLIST, BucketSearch
 from .widths import WIDTHS, resize
 
 
-class Tree(BucketSearch):
-    def __init__(self, p, weights, work, width):
-        if width not in WIDTHS or SHORTLIST != 512:
+class Slots:
+    """Common variable-width buffers, path indexing and commit for either proposal model."""
+
+    def setup(self, work, width, filename, depth, shortlist):
+        if width not in WIDTHS:
             raise ValueError("Unexpected tree shape")
-        self.width = width
-        lib = C.CDLL(str((work / "tree.so").resolve()))
+        self.width, self.depth, self.shortlist = width, depth, shortlist
+        self.planner = lib = C.CDLL(str((work / filename).resolve()))
+        lib.setup.argtypes = [C.c_int] * 3
+        check(lib.setup(32, depth, shortlist))
         lib.propose.argtypes = [C.c_void_p] * 9 + [C.c_int]
         lib.index_paths.argtypes = [C.c_void_p] * 4 + [C.c_int]
         lib.complete.argtypes = [C.c_void_p] * 11 + [C.c_int] * 4
-        super().__init__(
-            p.products.lib, lib, weights, p.mapping, branches=width - 1, temperature=1.4
-        )
         self.parents = torch.empty(width, dtype=torch.int32, device="cuda")
         self.nodes = torch.empty((width, 4), dtype=torch.int32, device="cuda")
-        self.edges = torch.empty((width, SHORTLIST), device="cuda", dtype=torch.float32)
+        self.edges = torch.empty((width, shortlist), device="cuda", dtype=torch.float32)
         self.selected = torch.empty(32, dtype=torch.int32, device="cuda")
         self.chain = torch.arange(-1, width - 1, device="cuda", dtype=torch.int32)
         self.paths = torch.zeros((width, 32), device="cuda", dtype=torch.int32)
@@ -39,9 +41,19 @@ class Tree(BucketSearch):
         check(self.planner.index_paths(*pointers(tree, self.parents, self.paths), self.width))
         return self.paths
 
-    def plan(self, root, logits, tree):
-        root, ids, values, bias = self.candidates(root, logits)
-        if tree.shape != (3, self.width) or ids.shape != (15, SHORTLIST):
+    def build(self, root, ids, values, bias, tree):
+        if (
+            tree.shape != (3, self.width)
+            or root.numel() < 1
+            or root.dtype != torch.long
+            or tree.dtype != torch.long
+            or ids.shape != (self.depth, self.shortlist)
+            or ids.dtype != torch.long
+            or values.shape != ids.shape
+            or values.dtype != torch.bfloat16
+            or bias.shape != (*ids.shape, self.shortlist)
+            or bias.dtype != torch.bfloat16
+        ):
             raise ValueError("Mismatched tree buffers")
         check(
             self.planner.propose(
@@ -88,7 +100,33 @@ class Tree(BucketSearch):
         )
 
 
+class Tree(Slots, BucketSearch):
+    def __init__(self, p, weights, work, width):
+        super().__init__(
+            p.products.lib, None, weights, p.mapping, branches=width - 1, temperature=1.4
+        )
+        self.setup(work, width, "tree.so", 15, SHORTLIST)
+
+    def plan(self, root, logits, tree):
+        self.build(*self.candidates(root, logits), tree)
+
+
+class SpineTree(Slots, Search):
+    def __init__(self, p, work, width):
+        super().__init__(p.products.lib, None)
+        self.setup(work, width, "tree_spine.so", spine.DEPTH, spine.SHORTLIST)
+
+    def plan(self, root, ids, values, bias, tree, *, query):
+        self.build(root, ids, values, bias, tree)
+
+
 class Variable(Engine):
+    def _draft(self):
+        if self.spine is None:
+            return super()._draft()
+        # DSpine still proposes 31 positions even if the verifier has room for fewer.
+        self.spine.propose(self, positions=self.pos[:1] + self.draft_offsets)
+
     def prefill(self, prompt):
         # Share the normal graph's 32-row first-token operation and KV writes.
         first = self.original.prefill(prompt)
@@ -112,9 +150,9 @@ class Variable(Engine):
         self.search.linear(n)
 
 
-def check_results(trial):
+def check_results(trial, policy="quick4"):
     for group in trial["groups"].values():
-        original = group["rows"]["quick4"]
+        original = group["rows"][policy]
         for name, rows in group["rows"].items():
             for x, y in zip(rows, original, strict=True):
                 if x["index"] != y["index"] or sequence(x) != sequence(y):
@@ -125,20 +163,25 @@ def check_results(trial):
 
 @torch.inference_mode()
 def run(args):
-    args.policies = ["quick4"]
+    policy = args.policy
+    args.policies = [policy]
     p, weights = prepare_engine(args)
     try:
-        base = variant(p, weights, "quick4", args.pctree)
-        generators = {"quick4": base.generate}
-        settings = {"quick4": POLICIES["quick4"]}
+        base = variant(p, weights, policy, args.pctree)
+        generators = {policy: base.generate}
+        settings = {policy: POLICIES[policy]}
         for width in WIDTHS:
             q = resize(base, args.work, width, cls=Variable)
             q.original = base
-            search = Tree(q, weights, args.work, width)
+            if policy == "spine4":
+                search = SpineTree(q, args.work, width)
+                q.draft_offsets = torch.arange(32, device="cuda")
+            else:
+                search = Tree(q, weights, args.work, width)
             q.capture(search=search, ordered=True, fast_context=True)
             name = f"slots{width}"
             generators[name] = q.generate
-            settings[name] = {**POLICIES["quick4"], "slots": width, "planner": "extended"}
+            settings[name] = {**POLICIES[policy], "slots": width, "planner": "extended"}
         evaluate(
             generators,
             args.suite,
@@ -149,13 +192,14 @@ def run(args):
             # Keep 64 scratch positions after the 1,024-token warmup.
             warmup_limit=96,
         )
-        check_results(json.loads(args.out.read_bytes()))
+        check_results(json.loads(args.out.read_bytes()), policy)
     finally:
         p.close()
 
 
 if __name__ == "__main__":
     cli = parser(__doc__)
+    cli.add_argument("--policy", choices=("quick4", "spine4"), default="quick4")
     cli.add_argument("--suite", choices=("dev", "mix"), default="mix")
     cli.add_argument("--offset", type=int, default=0)
     opts = cli.parse_args()
