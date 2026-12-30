@@ -335,12 +335,37 @@ This costs `2 × 151,936 × 6,144 × 2` bytes, or 3.48 GiB, plus a one-time buil
 
 Match the token IDs, stops, accepted path lengths and lookup rounds per request. Charge the gather to the layer overhead when profiling. With tables, only 35 target QKV matrices and four draft QKV matrices stream per pass.
 
-### Try a prompt
+### Specialize the mask embeddings by draft position
 
-Once the weights and bridge are ready, [measure a single request](measure.py) with the same chat template and timer. This command runs locally on one GPU.
+The draft starts each pass with one known token and 31 unknown positions. Normally they all use the same mask embedding. `mask4` lets the draft learn a different input at each distance from the known token. Repeat the 2,000-prompt bridge fit with the **same traces** and turn on `--learn-masks`. Training uses blocks of 16, so only the first 15 masks receive gradients. The other 16 keep their original values.
 
 ```bash
-"$py" -m benchmarks.nvfp4.measure "${paths[@]}" --policies compact prompt_graph4 \
+"$py" -m benchmarks.nvfp4.bridge.fit --work "$work" --data "$work/traces-2000" \
+    --epochs 3 --rate 0.000025 --decay 0.06 --learn-masks --out "$work/masks.safetensors"
+"${run[@]}" --suite mix --policies token_table4 mask4 --out "$work/mask.json"
+"${run[@]}" --suite reserve --offset 1 --policies token_table4 mask4 \
+    --out "$work/mask-reserve.json"
+```
+
+Keep both fit files in the work directory. `mask4` uses the jointly fitted writes, bias and masks in `masks.safetensors`. The control uses `bridge.safetensors`. Compute first-layer QKV for the fixed masks once at load time and refresh only the known token's row each pass. Rotary positions and attention still run on every pass. Compare pass counts to isolate acceptance, then check latency and every output and stop ID.
+
+### How often would correcting a missed token save a pass?
+
+[Replay each request](diagnostics/repair.py) and require the original planner to reproduce all accepted lengths, copy decisions, reply tokens and stops. For each eligible miss, an oracle can replace one unused leaf with the known next token. The real verifier checks this new tree and generation resumes from the new boundary, including the changed pair hints. A repair can save a pass, change the next draft or make no difference to total passes.
+
+```bash
+"$py" -m benchmarks.nvfp4.diagnostics.repair "${paths[@]}" --policy mask4 \
+    --out "$work/repair.json" "$work/mask.json"
+```
+
+Two scenarios sample 10% and 25% of eligible misses with one seed. Other rules repair the first draft position, positions 16 and later, candidates in the top four, anywhere on the 128-token shortlist, outside the shortlist or at any rank. These categories overlap. Each rule adds at most one token per draft. Two additional rules (`top_four_run` and `listed_run`) keep extending the same path while each consecutive token meets the rank test. These greedy paths show what the fixed draft scores cover. They can change the next boundary and are not global optima. The intervals use 10,000 paired prompt resamples within tasks and keep that seed fixed. Prompt copies, full paths and the final decision stay unchanged. **Only pass counts are measured.** Price them at the original time per pass and prefill cost. The break-even budget is the extra time each resulting pass could take before the original request time wins.
+
+### Try a prompt
+
+Once the weights and both draft fits are ready, [measure a single request](measure.py) with the same chat template and timer. This command runs locally on one GPU.
+
+```bash
+"$py" -m benchmarks.nvfp4.measure "${paths[@]}" --policies compact mask4 \
     --prompt "Which NBA team is based in Toronto?" --limit 2 --repeats 6
 ```
 
@@ -698,3 +723,34 @@ The [audit](comparison/audit.py) needs only Python and NumPy. It repeats the 10,
 .venv/bin/python -m benchmarks.nvfp4.comparison.audit "$work/samples.json"
 .venv/bin/python -m benchmarks.nvfp4.comparison.audit "$work/samples.json" --instructions 0.8
 ```
+
+### Explain a holdout speed difference
+
+Use exactly the policy and rival settings frozen before measuring fresh prompts. For example, these commands assume a `mask4` trial in `fresh.json` and the vLLM run with a shared NVFP4 head. Supply the two timed groups to the counter replay. The extra math prompts contribute to grading only. Keep the profile, replay and bandwidth measurements outside timed generation.
+
+```bash
+pick=mask4
+other=v_ds_15_512_fp8_noasync_head_nv4_shared
+for module in phases profile; do
+    "$py" -m "benchmarks.nvfp4.$module" "${paths[@]}" "$work/fresh.json" \
+        --policies "$pick" --fresh --out "$work/fresh-$module.json"
+done
+for module in recycling repair; do
+    "$py" -m "benchmarks.nvfp4.diagnostics.$module" "${paths[@]}" "$work/fresh.json" \
+        --policy "$pick" --fresh --out "$work/fresh-$module.json"
+done
+"$vp" -m benchmarks.nvfp4.comparison.rival_counts --path "$rival" \
+    --variant noasync --length 15 --topk 512 --lm-head nv4 --shared-head \
+    --out "$work/fresh-counts.json" "$work/competitors/$other".{fresh_instructions,fresh_math}.results.json
+"$py" -m benchmarks.nvfp4.diagnostics.drivers --study "$work/study.json" \
+    --phases "$work/fresh-phases.json" --profile "$work/fresh-profile.json" \
+    --out "$work/fresh-drivers.json" "$work/fresh-counts.json"
+"$py" -m benchmarks.nvfp4.bandwidth "${paths[@]}" --policy "$pick" --out "$work/read.json"
+"$py" -m benchmarks.nvfp4.diagnostics.reuse "${paths[@]}" \
+    --bandwidth "$work/read.json" --out "$work/reuse.json"
+"$py" -m benchmarks.nvfp4.diagnostics.budget --study "$work/study.json" \
+    --profile "$work/fresh-profile.json" --bandwidth "$work/read.json" \
+    --reuse "$work/reuse.json" --out "$work/fresh-budget.json"
+```
+
+[The timing decomposition](diagnostics/drivers.py) separates wall time per pass (including amortized prompt cost), decisions per pass and visible tokens per decision. [The cost model](diagnostics/budget.py) holds the recorded workload fixed while changing one assumption, such as the number of decisions per pass or the time to read the weights.

@@ -5,6 +5,7 @@ import json
 import math
 from pathlib import Path
 
+TABLES = ("token_table4", "mask4")
 COMPACT = (
     "packed4",
     "lean4",
@@ -22,7 +23,7 @@ COMPACT = (
     "parallel4",
     "fp8_bridge4",
     "prompt_graph4",
-    "token_table4",
+    *TABLES,
 )
 PROJECTIONS = ("qkv", "out", "gate_up", "down")
 
@@ -114,7 +115,7 @@ def precision_costs(trials, gb_s, goal, *, compact_bytes=None, precomputed_bytes
         if compact_bytes is None or not weights // 64 * 35 <= compact_bytes <= sizes["NVFP4"]:
             raise ValueError("Expected measured compact projection bytes")
         sizes["NVFP4_compact"] = compact_bytes
-        if "token_table4" in trials:
+        if any(k in trials for k in TABLES):
             if precomputed_bytes not in {6144 * 4096 // 64 * b for b in (35, 36)}:
                 raise ValueError("Expected the skipped first QKV weight size")
             sizes["NVFP4_table"] = compact_bytes - precomputed_bytes
@@ -139,7 +140,7 @@ def precision_costs(trials, gb_s, goal, *, compact_bytes=None, precomputed_bytes
         ("spine4", "NVFP4"),
         ("fixed4", "NVFP4"),
         ("adaptive4", "NVFP4"),
-        *((k, "NVFP4_table" if k == "token_table4" else "NVFP4_compact") for k in COMPACT),
+        *((k, "NVFP4_table" if k in TABLES else "NVFP4_compact") for k in COMPACT),
     ):
         if name not in trials:
             continue
@@ -175,19 +176,24 @@ if __name__ == "__main__":
     study, profile, read, reuse = [
         json.loads(p.read_bytes()) for p in (args.study, args.profile, args.bandwidth, args.reuse)
     ]
-    key = study["selection"]["candidate"]
+    cohort = profile.get("cohort", "primary")
+    if cohort not in ("primary", "fresh"):
+        raise ValueError("Unknown profile workload")
+    panel = study["fresh_panel" if cohort == "fresh" else "selection"]
+    key = panel["candidate"]
     if profile["trial_sha"] not in {s["sha256"] for s in study["sources"][key]}:
         raise ValueError("Profile must use the timed candidate")
     if read.get("policy", key) != key:
         raise ValueError("Bandwidth must use the selected verifier")
-    trial = study["timing"]["primary"][key]
+    trial = study["timing"][cohort][key]
     result = model(trial, profile["policies"][key]["mean_ms"], read, reuse)
+    result["cohort"] = cohort
     skipped = read["projection"]["qkv"].get("precomputed_bytes", 0)
     full = result["projection_timings"]["all"]["bytes"] + skipped
     result["precision"] = precision_costs(
-        study["timing"]["primary"],
+        study["timing"][cohort],
         read["read"]["gb_s"],
-        2 * max(study["selection"]["primary"]["competitors"].values()),
+        2 * max(panel[cohort]["competitors"].values()),
         compact_bytes=full if key in COMPACT else None,
         precomputed_bytes=skipped,
     )

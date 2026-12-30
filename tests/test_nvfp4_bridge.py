@@ -100,3 +100,29 @@ def test_fitted_weights_change_only_the_bridge_and_cached_receiver(tmp_path):
         save_file({**updates, **bad}, path)
         with pytest.raises(ValueError):
             d.corrected(p, path)
+
+
+def test_mask_fit_keeps_untrained_positions_and_other_drafts_unchanged():
+    from benchmarks.nvfp4.bridge.model import Proposer
+
+    assert POLICIES["mask4"] == dict(POLICIES["token_table4"], learn_masks=True)
+    base = torch.randn((31, 8), dtype=torch.bfloat16)
+    update = torch.zeros_like(base, dtype=torch.float32)
+    update[:15] = 1
+    net = SimpleNamespace(masking=base, delta={"masking": update})
+    out = Proposer.merged(net)["masking"]
+    assert out[:15].equal((base[:15].float() + 1.8).bfloat16())
+    assert out[15:].equal(base[15:])
+
+
+def test_mask_fit_requires_a_separate_checkpoint(tmp_path):
+    draft = Draft.__new__(Draft)
+    draft.bias = torch.zeros(3, dtype=torch.bfloat16)
+    path = tmp_path / "bridge.safetensors"
+    data = {"writes": draft.bias.clone(), "bias": draft.bias}
+    save_file(data, path)
+    with pytest.raises(ValueError):
+        draft.corrected(None, path, learn_masks=True)
+    save_file({**data, "masking": draft.bias.clone()}, path)
+    with pytest.raises(ValueError):
+        draft.corrected(None, path)

@@ -21,8 +21,9 @@ LENGTHS = {"instructions": (80, 146, 280, 365, 470, 560), "math": (155, 240)}
 PASSES = 8
 
 
-def windows(trial, inputs, policy):
-    for group in MIX:
+def windows(trial, inputs, policy, *, fresh=False):
+    for task in MIX:
+        group = f"fresh_{task}" if fresh else task
         batch = trial["groups"][group]
         if batch["input_sha"] != digest(inputs[group]):
             raise ValueError("Wrong profile inputs")
@@ -41,7 +42,7 @@ def windows(trial, inputs, policy):
                     candidates.append((index, step, pos, end))
                 pos += n
         seen = set()
-        for target in LENGTHS[group]:
+        for target in LENGTHS[task]:
             i, j, lo, hi = min(
                 (c for c in candidates if c[0] not in seen),
                 key=lambda c: abs((c[2] + c[3]) / 2 - target),
@@ -220,15 +221,19 @@ def profile(args):
     trial = json.loads(raw)
     if any(trial["policies"].get(k) != POLICIES[k] for k in args.policies):
         raise ValueError("Profile requires the timed configurations")
-    inputs = cases(args.fork, args.model)
+    inputs = cases(args.fork, args.model, remaining=args.fresh)
     base, weights = prepare_engine(args)
-    out = {"trial_sha": hashlib.sha256(raw).hexdigest(), "policies": {}}
+    out = {
+        "cohort": "fresh" if args.fresh else "primary",
+        "trial_sha": hashlib.sha256(raw).hexdigest(),
+        "policies": {},
+    }
     try:
         for name in args.policies:
             p = variant(base, weights, name, args.pctree)
             p.generate(REQUEST["ids"], 128)
             details = []
-            for g, c, r, j, lo, hi in windows(trial, inputs, name):
+            for g, c, r, j, lo, hi in windows(trial, inputs, name, fresh=args.fresh):
                 measured = profile_window(p, c, r, j)
                 details.append(
                     {
@@ -254,6 +259,7 @@ def profile(args):
 if __name__ == "__main__":
     cli = parser(__doc__)
     cli.add_argument("trial", type=Path)
+    cli.add_argument("--fresh", action="store_true", help="Use only the two timed holdout groups")
     cli.add_argument(
         "--policies",
         nargs="+",

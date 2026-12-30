@@ -112,7 +112,7 @@ def run(args):
     trial = json.loads(raw)
     if any(trial["policies"].get(k) != POLICIES[k] for k in args.policies):
         raise ValueError("Expected the timed policies")
-    inputs = cases(args.fork, args.model)
+    inputs = cases(args.fork, args.model, remaining=args.fresh)
     base, weights = prepare_engine(args, engine=Timed)
     results = {}
     try:
@@ -120,7 +120,7 @@ def run(args):
             p = variant(base, weights, name, args.pctree)
             p.generate(REQUEST["ids"], 128)
             stats, combined = {}, []
-            for g in MIX:
+            for g in ("fresh_instructions", "fresh_math") if args.fresh else MIX:
                 batch = trial["groups"][g]
                 if batch["input_sha"] != digest(inputs[g]):
                     raise ValueError("Changed replay prompts")
@@ -136,12 +136,17 @@ def run(args):
             del p
     finally:
         base.close()
-    out = {"trial_sha": hashlib.sha256(raw).hexdigest(), "policies": results}
+    out = {
+        "cohort": "fresh" if args.fresh else "primary",
+        "trial_sha": hashlib.sha256(raw).hexdigest(),
+        "policies": results,
+    }
     args.out.write_text(json.dumps(out, indent=2, allow_nan=False) + "\n")
 
 
 if __name__ == "__main__":
     cli = parser(__doc__)
     cli.add_argument("trial", type=Path)
+    cli.add_argument("--fresh", action="store_true", help="Use only the two timed holdout groups")
     cli.add_argument("--policies", nargs="+", choices=tuple(POLICIES), default=["compact", "both4"])
     run(cli.parse_args())

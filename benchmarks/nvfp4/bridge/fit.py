@@ -1,4 +1,4 @@
-"""Train only the draft write matrices and gate bias, then merge them before generation."""
+"""Train the draft bridge and optionally the mask embeddings offline."""
 
 import argparse
 import json
@@ -100,7 +100,7 @@ def fit(args):
         raise ValueError("Invalid schedule")
     torch.set_float32_matmul_precision("high")
     torch.manual_seed(5090)
-    net = Proposer(args.work, args.model)
+    net = Proposer(args.work, args.model, learn_masks=args.learn_masks)
     count, dev, train = datasets(args.data)
     baseline = validate(net, dev)
     print("before", baseline, flush=True)
@@ -134,6 +134,7 @@ def fit(args):
         "epochs": args.epochs,
         "rate": args.rate,
         "decay": args.decay,
+        "learn_masks": args.learn_masks,
         "initial": baseline,
         "development": log,
         "selected": selected,
@@ -154,4 +155,5 @@ if __name__ == "__main__":
     cli.add_argument("--rate", type=float, default=0.000025)
     cli.add_argument("--decay", type=float, default=0.06)
     cli.add_argument("--epochs", type=int, default=2)
+    cli.add_argument("--learn-masks", action="store_true")
     fit(cli.parse_args())

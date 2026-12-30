@@ -1,4 +1,4 @@
-"""Differentiate through five fixed DSpine layers. Only two bridge tensors can change."""
+"""Differentiate through five fixed DSpine layers. Fit the bridge and optional depth-specific mask rows."""
 
 import json
 from types import SimpleNamespace
@@ -15,7 +15,7 @@ from minillm.attention import angles, rotate
 
 from ..diagnostics.layout import row_major
 from ..matrix import Matrix, library
-from ..spine import HASHES
+from ..spine import DEPTH, HASHES
 
 
 def decode(matrix):
@@ -99,7 +99,7 @@ def layer_weights(raw, index, lib):
 
 
 class Proposer(nn.Module):
-    def __init__(self, work, model):
+    def __init__(self, work, model, *, learn_masks=False):
         super().__init__()
         verify_target(model)
         for file, sha in HASHES.items():
@@ -133,24 +133,30 @@ class Proposer(nn.Module):
         self.bias = bridge["gate.bias"]
         self.final = raw["norm.weight"].cuda()
         self.delta = nn.ParameterDict()
-        for key in ("writes", "bias"):
+        params = ["writes", "bias"]
+        if learn_masks:
+            self.masking = self.embed[self.mask].expand(DEPTH, -1)
+            params.append("masking")
+        for key in params:
             self.delta[key] = nn.Parameter(
                 torch.zeros_like(getattr(self, key), dtype=torch.float32)
             )
 
     def merged(self):
+        # Use a larger update for the mask embeddings. Unseen depths have
+        # zero gradient and retain the checkpoint's original mask vector.
         return {
-            key: (getattr(self, key).float() + value).to(BF) for key, value in self.delta.items()
+            key: (getattr(self, key).float() + value * (1.8 if key == "masking" else 1)).to(BF)
+            for key, value in self.delta.items()
         }
 
     def forward(self, batch):
         b, d = batch.positions.shape
-        ids = torch.full((b, d), self.mask, device="cuda", dtype=torch.long)
-        ids[:, 0] = batch.root
-        x = self.embed[ids]
+        params = self.merged()
+        masks = params.get("masking", self.embed[self.mask].expand(DEPTH, -1))
+        x = torch.cat([self.embed[batch.root, None], masks[None, : d - 1].expand(b, -1, -1)], dim=1)
         root = self.books[batch.root] * 32.0
         rot = [v[batch.positions] for v in self.rot]
-        params = self.merged()
         for i, layer in enumerate(self.layers):
             z = Product.apply(norm(x, layer.before), layer.qkv).to(BF)
             y = attention(z, layer, rot, batch, i)

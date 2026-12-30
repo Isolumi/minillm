@@ -114,6 +114,7 @@ POLICIES["parallel4"] = policy(POLICIES["recycle4"], parallel_prices=True)
 POLICIES["fp8_bridge4"] = policy(POLICIES["parallel4"], fp8_bridge=True)
 POLICIES["prompt_graph4"] = policy(POLICIES["fp8_bridge4"], prompt_graphs=[16, LAST])
 POLICIES["token_table4"] = policy(POLICIES["prompt_graph4"], first_qkv=True)
+POLICIES["mask4"] = policy(POLICIES["token_table4"], learn_masks=True)
 
 
 def uses_spine(name):
@@ -179,6 +180,11 @@ def prepare_engine(args, *, engine=Engine, draft=True):
                 )
                 if any(POLICIES[k].get("fp8_bridge") for k in args.policies):
                     p.depth.low_bridge = p.depth.corrected.fp8_bridge(p.depth)
+            if any(POLICIES[k].get("learn_masks") for k in args.policies):
+                fitted = p.depth.spine.corrected(
+                    p.depth, args.work / "masks.safetensors", learn_masks=True
+                )
+                p.depth.masked = fitted.fp8_bridge(p.depth)
             p.depth.priced = {
                 k: spine.Tree(
                     p.depth,
@@ -213,7 +219,9 @@ def configure(p, name, *, draft=True):
     p.use_buckets = "output_buckets" in cfg
     p.basis = p.bases.get(cfg.get("output_rank"))
     p.draft4 = draft and MODES[name][1]
-    if p.draft4 and cfg.get("fit_bridge"):
+    if p.draft4 and cfg.get("learn_masks"):
+        p.spine = copy.copy(p.masked)
+    elif p.draft4 and cfg.get("fit_bridge"):
         p.spine = copy.copy(p.low_bridge if cfg.get("fp8_bridge") else p.corrected)
     p.proposal = p.light if p.draft4 and "proposal_rank" in cfg and p.spine is None else None
     if p.deferred:
@@ -304,6 +312,8 @@ def run(args, *, inputs=None):
             extra["spine_basis_sha"] = p.depth.spine.signature
             if hasattr(p.depth, "corrected"):
                 extra["bridge_sha"] = p.depth.corrected.bridge_sha
+            if hasattr(p.depth, "masked"):
+                extra["masks_sha"] = p.depth.masked.bridge_sha
         if args.local:
             policies = {k: dict(v, calibrated=False) for k, v in POLICIES.items()}
         elif any(MODES[k][0] for k in args.policies):

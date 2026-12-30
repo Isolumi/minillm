@@ -338,7 +338,7 @@ def test_precision_costs_include_scale_bytes_and_charge_prompt_time():
         precision_costs(trials, 1600, 1000, compact_bytes=packed)
     result = precision_costs(trials, 1600, 1000, compact_bytes=packed, precomputed_bytes=skipped)
     for k in COMPACT:
-        if k != "token_table4":
+        if k not in ("token_table4", "mask4"):
             assert result["policies"][k] == result["policies"]["lean4"]
     assert result["policies"]["token_table4"]["projection_read_ms"] == pytest.approx(
         (packed - skipped) / 1.6e9
@@ -380,3 +380,25 @@ def test_shortlist_projection_uses_the_same_blas_shape(n, work):
     indices = (torch.arange(n, device="cuda") * 11 + 5) % 32
     actual = widths.Engine._shortlist_input(x[indices], features)
     assert torch.equal(actual, (x @ features)[indices])
+
+
+def test_profile_holdout_samples_only_the_two_timed_groups():
+    from benchmarks.forktree.data import digest
+    from benchmarks.nvfp4.profile import LENGTHS, windows
+
+    inputs = {}
+    groups = {}
+    for label, targets in LENGTHS.items():
+        name = f"fresh_{label}"
+        inputs[name] = [{"index": i, "prompt": [0] * t} for i, t in enumerate(targets)]
+        rows = [
+            {"index": i, "lookup_rounds": [False] * 12, "block_lengths": [1] * 12}
+            for i in range(len(targets))
+        ]
+        groups[name] = {"input_sha": digest(inputs[name]), "rows": {"trial": rows}}
+    groups["extra_math"] = {}
+    records = list(windows({"groups": groups}, inputs, "trial", fresh=True))
+    assert len(records) == len({(group, row["index"]) for group, row, *_ in records}) == 8
+    assert {row[0] for row in records} == {"fresh_math", "fresh_instructions"}
+    with pytest.raises(ValueError, match="same workload"):
+        drivers.report({}, {"cohort": "primary"}, {"cohort": "fresh"}, [])

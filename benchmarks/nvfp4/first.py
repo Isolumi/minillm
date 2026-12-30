@@ -46,13 +46,36 @@ def _token_qkv(I, E, M, Y, Q, N: tl.constexpr, TILE: tl.constexpr):
         tl.store(Q + row * 6144 + offset - 4096, z)
 
 
-def lookup(ids, embedding, table):
+@torch.inference_mode()
+def mask_rows(masks, qkv, weight):
+    """Fixed draft slots after the anchor have no token or prefix dependence."""
+    _require(masks, (WIDTH - 1, 4096), (BF,))
+    _require(weight, (4096,), (BF,))
+    if not torch.isfinite(masks).all() or (qkv.rows, qkv.n, qkv.k) != (WIDTH, 6144, 4096):
+        raise ValueError("Expected finite masks and the first draft QKV projection")
+    x = masks.new_zeros((1, WIDTH, 4096))
+    x[0, 1:].copy_(masks)
+    z, _ = qkv.streamed(parallel=True).norm(x, weight)
+    return x, z.to(BF)
+
+
+def lookup(ids, embedding, table, *, fixed=None):
     """Read both the residual and the unrotated QKV rows for a full tree."""
     n = embedding.size(0)
     _require(ids, (1, WIDTH), (torch.long, torch.int32))
     _require(embedding, (n, 4096), (FP,))
     _require(table, (n, 6144), (FP, BF))
-    x = table.new_empty((1, WIDTH, 4096))
-    z = table.new_empty((1, WIDTH, 6144))
-    _token_qkv[(WIDTH * 10,)](ids, embedding, table, x, z, n, 1024, num_warps=4)
+    if fixed is None:
+        x = table.new_empty((1, WIDTH, 4096))
+        z = table.new_empty((1, WIDTH, 6144))
+        rows = WIDTH
+    else:
+        # The DSpine graph only changes row zero. Attention reads the other
+        # 31 QKV rows and the first residual addition writes to a new tensor.
+        x, z = fixed
+        _require(table, (n, 6144), (BF,))
+        _require(x, (1, WIDTH, 4096), (BF,))
+        _require(z, (1, WIDTH, 6144), (BF,))
+        rows = 1
+    _token_qkv[(rows * 10,)](ids, embedding, table, x, z, n, 1024, num_warps=4)
     return x, z

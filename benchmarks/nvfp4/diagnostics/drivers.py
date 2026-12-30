@@ -115,8 +115,12 @@ def sensitivity(local, phases, profile):
 
 
 def report(study, phases, profile, counters):
-    candidate = study["selection"]["candidate"]
-    table = study["timing"]["primary"]
+    cohort = profile.get("cohort", "primary")
+    if cohort not in ("primary", "fresh") or cohort != phases.get("cohort", "primary"):
+        raise ValueError("Phase and kernel replays must cover the same workload")
+    panel = "fresh_panel" if cohort == "fresh" else "selection"
+    candidate = study[panel]["candidate"]
+    table = study["timing"][cohort]
     local = table[candidate]
     signatures = {r["sha256"] for r in study["sources"][candidate]}
     if phases["trial_sha"] != profile["trial_sha"] or profile["trial_sha"] not in signatures:
@@ -124,7 +128,8 @@ def report(study, phases, profile, counters):
     result = {
         "candidate": candidate,
         "profile_trial_sha": profile["trial_sha"],
-        "scope": "Primary workload, amortized wall time including prefill. Ratios multiply.",
+        "cohort": cohort,
+        "scope": f"{cohort.capitalize()} workload, amortized wall time including prefill. Ratios multiply.",
         "sensitivity_note": (
             "Estimates at fixed replies and pass counts. The last three rows are subsets of "
             "verify. The fractions use phase and kernel replays, not direct wall measurements."
@@ -146,7 +151,7 @@ def report(study, phases, profile, counters):
         ):
             raise ValueError("Wrong workload or source trial for the counters")
         result["comparisons"][name] = {
-            "primary": split(local, other, groups.values()),
+            cohort: split(local, other, groups.values()),
             **{
                 key: split(local["groups"][key], other["groups"][key], [value])
                 for key, value in groups.items()

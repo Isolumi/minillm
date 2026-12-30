@@ -1033,3 +1033,28 @@ def test_first_qkv_table_matches_independent_tree_with_repeats(lib, dtype):
         first.build(embeddings[:-1], mat, norm)
     with pytest.raises(ValueError, match="shape"):
         first.lookup(ids[:, :31], embeddings, table)
+
+
+@torch.inference_mode()
+def test_masked_draft_only_refreshes_the_anchor(lib):
+    from benchmarks.nvfp4 import first
+
+    torch.manual_seed(5090)
+    embed = torch.randn(64, 4096, device="cuda", dtype=torch.float16)
+    masks = torch.randn(31, 4096, device="cuda", dtype=torch.bfloat16)
+    norm = torch.randn(4096, device="cuda", dtype=masks.dtype)
+    mat = Matrix(lib, torch.randn(6144, 4096, device="cuda", dtype=embed.dtype) * 0.02, 32, 16)
+    table = first.build(embed, mat, norm)
+    fixed = first.mask_rows(masks, mat, norm)
+    projection = mat.streamed(parallel=True)
+    for anchor in (0, 63, 17, 0):
+        ids = torch.full((1, 32), 20, device="cuda", dtype=torch.long)
+        ids[0, 0] = anchor
+        x, z = first.lookup(ids, embed, table, fixed=fixed)
+        ref = torch.cat((embed[anchor : anchor + 1].to(masks.dtype), masks))[None]
+        expected, _ = projection.norm(ref, norm)
+        assert x.equal(ref)
+        assert z.equal(expected.to(masks.dtype))
+    masks[-1, -1] = torch.inf
+    with pytest.raises(ValueError, match="finite"):
+        first.mask_rows(masks, mat, norm)

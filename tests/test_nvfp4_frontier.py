@@ -108,3 +108,72 @@ def test_rejects_unextendable_miss(count, copy):
     bad = [(row,) * 3] + [(Pass((1,) * 4),) * 3] * (count - 1)
     with pytest.raises(ValueError, match="completed"):
         expected(bad, lambda *_: True, 1)
+
+
+def test_oracle_replaces_an_unused_leaf_when_path_already_ends_in_last_slot():
+    from benchmarks.nvfp4.diagnostics.repair import replace_leaf
+
+    nodes = [[7, 10, 20, 30, 40, 50], [-1, 0, 0, 2, 1, 3]]
+    # Output follows 7 -> 20 -> 30 -> 50. Remove 40, then attach 60.
+    tree, links = replace_leaf(nodes, [20, 30, 50, 60, 70], 4)
+    assert tree == [[7, 10, 20, 30, 50, 60], [0, 1, 1, 2, 3, 4], [1, 3, 5, 13, 29, 61]]
+    assert links == [-1, 0, 0, 2, 3, 4]
+    assert nodes[0][-2:] == [40, 50]
+    with pytest.raises(ValueError, match="already present"):
+        replace_leaf(nodes, [20, 30], 1)
+    with pytest.raises(ValueError, match="unused slot"):
+        replace_leaf(nodes, [20, 30, 50, 60], 4)
+
+
+def test_live_path_repair_price_counts_only_net_pass_savings():
+    from benchmarks.nvfp4.diagnostics.repair import price
+
+    result = price(
+        {
+            "observed": {"passes": 12, "decisions": 20},
+            "all": {"passes": 10, "decisions": 20, "repairs": 6},
+        },
+        5,
+        29,
+    )
+    assert result["observed"]["projected_speedup"] == 1
+    assert result["all"]["projected_speedup"] == pytest.approx(29 / 25)
+    assert result["all"]["break_even_us"] == pytest.approx(400)
+
+
+def test_repair_interval_conditions_on_prompt_mix():
+    from benchmarks.nvfp4.diagnostics.repair import price
+
+    counts = {
+        "observed": {"passes": 12, "decisions": 30},
+        "all": {"passes": 10, "decisions": 30},
+    }
+    # Each task has a single prompt, so stratified draws must preserve
+    # both prompts even though their individual gains are very different.
+    result = price(counts, 5, 29, strata=[[(3, 11, 4, 2)], [(2, 18, 8, 8)]])
+    assert result["observed"]["interval95"]["projected_speedup"] == [1.0, 1.0]
+    assert result["all"]["interval95"]["projected_speedup"] == pytest.approx([29 / 25] * 2)
+    assert result["all"]["interval95"]["break_even_us"] == pytest.approx([400] * 2)
+    with pytest.raises(ValueError, match="Incomplete"):
+        price(counts, 5, 29, strata=[[(5, 29, 12)]])
+
+
+def test_oracle_can_only_extend_across_listed_parents():
+    import torch
+
+    from benchmarks.nvfp4.diagnostics.repair import extend
+
+    class Search:
+        def miss(self, depth, parent, child, previous):
+            assert (parent, child, previous) == (10 + depth, 11 + depth, 7)
+            return None, torch.tensor([1, 4, 8, 0][depth])
+
+    nodes = [[10, 42, 43, 44, 45, 46], [-1, 0, 0, 1, 0, 0]]
+    remaining = list(range(10, 16))
+    for mode, size in [("listed", 2), ("top_four_run", 3), ("listed_run", 4)]:
+        (tree, links), length = extend(mode, 0, Search(), nodes, remaining[1:], 1, remaining, 7)
+        assert length == size
+        assert tree[0][-1] == 9 + size
+        assert tree[1][-1] == size - 1
+        assert all(p < i for i, p in enumerate(links))
+    assert extend("long", 0, Search(), nodes, remaining[1:], 1, remaining, 7) == (None, 1)

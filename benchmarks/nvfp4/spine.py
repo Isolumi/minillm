@@ -285,6 +285,7 @@ def _project_bridge(x, packed, one):
 
 class Draft:
     attention = staticmethod(draft)
+    fixed_inputs = None
     low_reads = None
 
     def __init__(self, p, raw, work, fit):
@@ -328,12 +329,15 @@ class Draft:
     def receiver_weights(self, p):
         return torch.cat([(b.to(BF) * p.final_norm) @ self.writes[4] for b in p.head.split(8192)])
 
-    def corrected(self, p, path):
+    def corrected(self, p, path, *, learn_masks=False):
         """Bind only the fitted draft weights. Keep the original draft intact for ablations."""
         values = load_file(path, device=str(self.bias.device))
-        if set(values) != {"writes", "bias"}:
-            raise ValueError("Expected only the DSpine write matrices and gate bias")
+        masks = values.pop("masking") if learn_masks and "masking" in values else None
+        if set(values) != {"writes", "bias"} or (learn_masks and masks is None):
+            raise ValueError("Expected only the requested DSpine bridge and mask tensors")
         draft = copy.copy(self)
+        if masks is not None:
+            draft.fixed_inputs = first.mask_rows(masks, p.draft_blocks[0].qkv, p.dlayers[0].before)
         for name, value in values.items():
             source = getattr(self, name)
             if value.shape != source.shape or value.dtype != BF or not torch.isfinite(value).all():
@@ -385,7 +389,7 @@ class Draft:
         pos = p.pos if positions is None else positions
         rot = [r.index_select(1, pos) for r in p.rot[BF]]
         if p.cached_inputs:
-            x, initial = first.lookup(p.buf, p.embedding, p.first_draft)
+            x, initial = first.lookup(p.buf, p.embedding, p.first_draft, fixed=self.fixed_inputs)
         else:
             x = F.embedding(p.buf, p.embedding).to(BF)
             initial = None
