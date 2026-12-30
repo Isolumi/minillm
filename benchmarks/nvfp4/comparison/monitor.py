@@ -30,6 +30,7 @@ FIELDS = {
 }
 FLAGS = ("power_cap", "hardware_thermal", "software_thermal")
 PERIOD = 200
+NVML_UNAVAILABLE = (AttributeError, OSError)
 
 
 def parse(lines):
@@ -71,7 +72,7 @@ def device_meter():
         energy = nv.nvmlDeviceGetTotalEnergyConsumption
         init = nv.nvmlInit_v2
         device_at = nv.nvmlDeviceGetHandleByIndex_v2
-    except AttributeError, OSError:
+    except NVML_UNAVAILABLE:
         yield lambda: None
         return
     if init():

@@ -1,6 +1,16 @@
+import ast
+from pathlib import Path
+
 import pytest
 
 from benchmarks.nvfp4.comparison.monitor import consumption
+
+
+def test_comparison_scripts_parse_in_the_python_312_rival_environments():
+    from benchmarks.nvfp4 import comparison
+
+    for source in Path(comparison.__file__).parent.glob("*.py"):
+        ast.parse(source.read_text(), str(source), feature_version=(3, 12))
 
 
 def test_interval_uses_gpu_energy_delta_and_excludes_stop():
