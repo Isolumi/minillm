@@ -426,3 +426,32 @@ def test_unseen_groups_match_the_frozen_split():
     ]:
         assert len(groups[key]) == size
         assert digest(groups[key]) == fingerprint
+
+
+def test_packed_lookup_preserves_overlap_order_and_rejects_unaligned_matches():
+    from benchmarks.forktree.engine import _packed_ends, lookup, prompt_index
+
+    repeated = [0] * 12
+    packed = prompt_index(repeated, packed=True)
+    assert list(_packed_ends(packed, [0] * 8)) == [8, 9, 10, 11]
+    # The four-byte encoding of 256 shifted by one byte can look like 1.
+    # Search neither consumes that false hit nor skips the next aligned one.
+    prompt = [256] * 10 + [1] * 8 + [17] + [1] * 8
+    key = [1] * 8
+    packed = prompt_index(prompt, packed=True)
+    assert list(_packed_ends(packed, key)) == [18]
+    assert lookup(packed, prompt, key) == [17] + key
+
+
+@pytest.mark.parametrize("size", [0, 7, 8, 9, 513, 8192])
+def test_packed_prompt_copies_match_reference(size):
+    from benchmarks.forktree.engine import lookup, prompt_index
+
+    rng = random.Random(5090)
+    tokens = [0, 1, 256, 65536, 128007, 151935, 8, 8, 6, 0, 808]
+    prompt = (tokens * 20 + rng.choices(tokens, k=size))[:size]
+    ref, compact = prompt_index(prompt), prompt_index(prompt, packed=True)
+    for _ in range(50):
+        end = rng.randint(0, size)
+        reply = [151934] + prompt[max(0, end - rng.randint(1, 48)) : end]
+        assert lookup(compact, prompt, reply) == lookup(ref, prompt, reply)

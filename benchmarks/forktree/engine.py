@@ -3,6 +3,7 @@
 import heapq
 import json
 import time
+from array import array
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -48,11 +49,28 @@ def prior_tree(root, rows):
     return [ids, depths, masks], children
 
 
-def prompt_index(tokens):
+def prompt_index(tokens, *, packed=False):
+    """Use one contiguous token buffer or the reference eight-gram dictionary."""
+    if packed:
+        return array("I", tokens).tobytes()
     result = defaultdict(list)
     for j in range(8, len(tokens)):
         result[tuple(tokens[j - 8 : j])].append(j)
     return result
+
+
+def _packed_ends(data, suffix):
+    # The last match must leave at least one token to copy. A byte match
+    # can straddle two IDs. Advance to the next token boundary even after
+    # a valid hit so repeated/overlapping matches keep their original order.
+    key = array("I", suffix)
+    width = key.itemsize
+    start = 0
+    while (pos := data.find(key, start, len(data) - width)) >= 0:
+        index, offset = divmod(pos, width)
+        if not offset:
+            yield index + len(suffix)
+        start = (index + 1) * width
 
 
 def lookup(table, prompt, reply):
@@ -61,7 +79,9 @@ def lookup(table, prompt, reply):
         return []
     best = (0, 0)
     guesses = []
-    for end in table.get(tuple(reply[-8:]), ()):
+    suffix = reply[-8:]
+    ends = _packed_ends(table, suffix) if isinstance(table, bytes) else table.get(tuple(suffix), ())
+    for end in ends:
         size = 8
         while size < min(len(reply), end) and reply[-size - 1] == prompt[end - size - 1]:
             size += 1
@@ -149,6 +169,8 @@ class Layer:
 
 class Prototype:
     """One resident target and drafter. Change search policy outside graph capture."""
+
+    packed_prompt = False
 
     def __init__(self, path, model, *, capacity=CONTEXT):
         if type(capacity) is not int or not CONTEXT <= capacity <= 32768 - WIDTH:
@@ -406,7 +428,7 @@ class Prototype:
         if self.device_search:
             self.search.reset(prompt, output[0], limit)
         lengths, copies = [], []
-        table = prompt_index(prompt)
+        table = prompt_index(prompt, packed=self.packed_prompt and len(prompt) >= 512)
         while len(output) < limit and output[-1] not in self.eos:
             guesses = lookup(table, prompt, output)
             children = None

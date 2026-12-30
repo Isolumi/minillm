@@ -56,6 +56,8 @@ class Engine(Prototype):
     graphs. Run one request at a time because the scratch buffers are shared.
     """
 
+    # Avoid thousands of short-lived tuples and lists per long prompt.
+    packed_prompt = True
     cached_inputs = False
     target4 = False
     draft4 = False
