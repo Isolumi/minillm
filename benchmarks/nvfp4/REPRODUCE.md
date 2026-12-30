@@ -787,6 +787,8 @@ python3 benchmarks/nvfp4/comparison/samples.py "$work/samples.json" --instructio
 
 The [audit](comparison/audit.py) needs only Python and NumPy. It repeats the 10,000 paired draws, selects the fastest runtime again in every draw and recomputes the interval for the time available per pass at 2×. A negative value means MiniLLM needs to save time or make more progress. Changing the request mix only affects timing. Grades and exact matches always include every held-out request for each task.
 
+The separate `hindsight` check gives the competitors an unrealistic advantage. They can switch engines for free after seeing the responses, once per workload or once per request. It finds the highest total tokens divided by total seconds, keeping each engine's output and time together. It repeats the calculation for correct answers per second, even allowing the choice to depend on the grade. These are upper bounds for selection from these exact runs. Only the comparison against a single fixed engine counts toward the headline goal.
+
 ```bash
 .venv/bin/python -m benchmarks.nvfp4.comparison.audit "$work/samples.json"
 .venv/bin/python -m benchmarks.nvfp4.comparison.audit "$work/samples.json" --instructions 0.8

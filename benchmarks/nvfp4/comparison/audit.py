@@ -10,6 +10,56 @@ from .paired import grade, interval, resample
 from .samples import compare
 
 
+def best_rate(count, ms):
+    """Upper bound if we can choose one rival per row after seeing every response."""
+    if (
+        count.ndim != 2
+        or not count.size
+        or count.shape != ms.shape
+        or not (np.isfinite(count).all() and np.isfinite(ms).all())
+        or (count < 0).any()
+        or (ms <= 0).any()
+    ):
+        raise ValueError("Expected aligned nonnegative counts and positive durations")
+    # A rate r is attainable iff sum_i max_j(count_ij - r * ms_ij) >= 0.
+    # Dinkelbach's update uses the *total* count and duration of the best
+    # assignment at r. Maximizing the rate in each row would bias the total.
+    rate = 0.0
+    for _ in range(100):
+        choice = np.arange(len(count)), (count - rate * ms).argmax(axis=1)
+        new = float(count[choice].sum() / ms[choice].sum())
+        if new <= rate:
+            return 1000 * rate
+        rate = new
+    raise RuntimeError("Rate search did not converge")
+
+
+def hindsight(samples, weights, rates):
+    """Stress the fixed-engine comparison with two zero-cost switching scenarios."""
+    families = [k for k in rates if k not in ("minillm", "reference")]
+    rows = []
+    for key, share in zip(samples["timed"], weights, strict=True):
+        if share:
+            data = samples["groups"][key]
+            # One row per request, with each engine's *own* count, grade and time.
+            fields = ("visible", "passed", "wall_ms")
+            tables = [np.column_stack([data["by_family"][k][s] for s in fields]) for k in families]
+            rows.append(np.stack(tables, axis=1) * (share / data["requests"]))
+    result = {}
+    for name, cases in (
+        ("per_workload", np.stack([table.sum(axis=0) for table in rows])),
+        ("per_request", np.concatenate(rows)),
+    ):
+        result[name] = {}
+        for i, metric in enumerate(("tokens_s", "correct_s")):
+            ceiling = best_rate(cases[:, :, i], cases[:, :, 2])
+            result[name][metric] = {
+                "rival_ceiling": ceiling,
+                "ratio": rates["minillm"][metric] / ceiling if ceiling else None,
+            }
+    return result
+
+
 def audit(samples, instructions=None):
     """Change the request mix for timing only. Keep the complete task denominators."""
     result = compare(samples, instructions)
@@ -18,6 +68,7 @@ def audit(samples, instructions=None):
     groups = samples["groups"]
     # Preserve all strata even at shares 0 and 1 so requests line up in sensitivity runs.
     weights = (share, 1 - share)
+    result["hindsight"] = hindsight(samples, weights, result["rates"])
 
     def draws(family, *fields):
         strata = []

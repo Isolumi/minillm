@@ -1,8 +1,10 @@
 import json
+from itertools import product
 
+import numpy as np
 import pytest
 
-from benchmarks.nvfp4.comparison.audit import audit
+from benchmarks.nvfp4.comparison.audit import audit, best_rate
 from benchmarks.nvfp4.comparison.paired import fastest
 from benchmarks.nvfp4.comparison.samples import compare, export
 
@@ -88,3 +90,24 @@ def test_public_columns_recover_the_race_with_a_changing_leader_and_a_cap_hit():
     only_instructions = audit(samples, 1)
     assert only_instructions["comparison"]["tokens_s"]["ratio_95"] == pytest.approx([1, 1])
     assert only_instructions["quality"] == result["quality"]
+    # A takes 2 ms for the instruction. For math, prefer A's 12 ms to
+    # B's 19 ms and B's 10 ms to A's 12 ms if the answers are known.
+    ceiling = result["hindsight"]
+    assert ceiling["per_request"]["tokens_s"]["rival_ceiling"] == pytest.approx(5000 / 24)
+    assert ceiling["per_workload"]["tokens_s"]["rival_ceiling"] == pytest.approx(5000 / 26)
+    assert only_instructions["hindsight"]["per_request"]["tokens_s"]["ratio"] == pytest.approx(1)
+
+
+def test_rate_bound_optimizes_the_ratio_of_sums_when_lengths_change():
+    count = np.array([[50, 1], [48, 67], [3, 4], [0, 0]])
+    ms = np.array([[100, 3], [20, 22], [10, 26], [5, 3]])
+    i = np.arange(len(ms))
+    brute = max(
+        1000 * count[i, j].sum() / ms[i, j].sum() for j in product(range(2), repeat=len(ms))
+    )
+    assert best_rate(count, ms) == pytest.approx(brute)
+    by_row = (count / ms).argmax(axis=1)
+    assert brute > 1000 * count[i, by_row].sum() / ms[i, by_row].sum()
+    assert best_rate(count * 0, ms) == 0
+    with pytest.raises(ValueError, match="durations"):
+        best_rate(count, ms * 0)
