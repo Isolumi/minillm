@@ -300,6 +300,63 @@ def test_kernel_variants_propagate_to_counter_and_timing_jobs(tmp_path, monkeypa
         "backend": "b12x",
         "counters": True,
     }
+    args.lm_head = "fp8"
+    assert rival.name_for(args) == "v_ds_15_512_fp8_noasync_b12x_head_fp8"
+    assert rival.selected(args, counters=True) == {**options, "lm_head": "fp8"}
+    args.shared_head = True
+    assert rival.name_for(args) == "v_ds_15_512_fp8_noasync_b12x_head_fp8_shared"
+    assert rival.selected(args, counters=True)["shared_head"]
+    args.precision = "nv4"
+    with pytest.raises(ValueError, match="FP8 draft"):
+        rival.selected(args)
+
+
+def test_mixed_head_export_preserves_body_and_source_shard(tmp_path):
+    import torch
+    from safetensors.torch import load_file, save_file
+
+    from benchmarks.nvfp4.comparison import quantize_head as h
+
+    source = tmp_path / "nv_kv16"
+    source.mkdir()
+    h.write(source / "config.json", {"quantization_config": {"ignore": ["lm_head"]}})
+    h.write(source / "hf_quant_config.json", {"quantization": {"exclude_modules": ["lm_head"]}})
+    weights = torch.arange(48, dtype=torch.bfloat16).view(6, 8)
+    body = torch.ones(4)
+    orig = {h.HEAD: weights, "model.norm.weight": body}
+    save_file(orig, source / "last.safetensors")
+    names = {f"projection.{i}.weight_scale_2": "first.safetensors" for i in range(252)}
+    names.update({k: "last.safetensors" for k in orig})
+    h.write(
+        source / h.INDEX,
+        {"weight_map": names, "metadata": {"total_size": 100 + h.size(orig)}},
+    )
+    ds = tmp_path / "flat_dspark"
+    ds.mkdir()
+    h.write(ds / "config.json", {"block_size": 15})
+    save_file(orig, ds / "model.safetensors")
+    with pytest.raises(ValueError, match="different draft head"):
+        h.share(tmp_path, weights + 1)
+    h.convert(torch.ones(2, 8), weights, tmp_path, path=tmp_path, modes=["fp8"], share_draft=True)
+    shared = tmp_path / "shared_dspark"
+    assert json.loads((shared / "config.json").read_bytes()) == {"block_size": 15}
+    draft = load_file(shared / "model.safetensors")
+    assert h.HEAD not in draft and torch.equal(draft["model.norm.weight"], body)
+    out = tmp_path / "nv_kv16_head_fp8"
+    cfg = json.loads((out / "config.json").read_bytes())["quantization_config"]
+    assert cfg["quantized_layers"]["lm_head"] == {"quant_algo": "FP8"}
+    assert cfg["quantized_layers"]["projection.0"]["quant_algo"] == "NVFP4"
+    exported = load_file(out / "last.safetensors")
+    manifest = json.loads((out / h.INDEX).read_bytes())
+    assert manifest["metadata"]["total_size"] == 100 + h.size(exported)
+    assert all(manifest["weight_map"][key] == "last.safetensors" for key in exported)
+    assert torch.equal(exported["model.norm.weight"], body)
+    assert exported[h.HEAD].dtype == torch.float8_e4m3fn
+    approx = exported[h.HEAD].float() * exported["lm_head.weight_scale"]
+    assert torch.allclose(approx, weights.float(), rtol=0.065)
+    assert torch.equal(load_file(source / "last.safetensors")[h.HEAD], weights)
+    with pytest.raises(ValueError, match="do not match"):
+        h.convert(torch.ones(2, 8), weights + 1, tmp_path, path=tmp_path, modes=["nv4"])
 
 
 def test_benchmark_race_reselects_fastest_in_paired_request_draws():
@@ -319,3 +376,41 @@ def test_failed_answers_still_take_time_in_answer_rate():
     a = [[result([2], 1), result([2], 7)]]
     rates = paired.relative(a, a, marks=[(1, 0), (0, 0)])["correct_per_second"]
     assert rates == {"candidate": 125, "baseline": 0, "ratio": None}
+
+
+def test_stock_vllm_trace_partitions_every_event_and_rejects_a_changed_layout():
+    from benchmarks.nvfp4.comparison.rival_trace import PASSES, split
+
+    mm = "_ZN7cutlass"
+    one = ["_prepare_pos_seq_lens_kernel"]
+    one += [mm, "flash_fwd_splitkv", mm, mm, mm] * 36
+    one += [mm, "_gather_draft_sampled_kernel", "_prepare_dflash_inputs_kernel"]
+    one += [mm] * 27
+    one += ["Memcpy DtoH", "update"]
+    windows = [(name, 0, 1000) for name in one * PASSES]
+    result = split(windows)
+    assert result["total"] == len(one)
+    assert result["draft_head"] == result["target_head"] == result["copies"] == 1
+    assert result["attention"] == result["gate_up"] == result["down"] == 36
+    with pytest.raises(ValueError, match="Unexpected matrix count"):
+        split(windows[:2] + windows[3:])
+
+
+def test_compiled_control_parallel_successors_are_a_greedy_chain():
+    import torch
+
+    from benchmarks.nvfp4.comparison.torchchain import D, transition
+
+    gen = torch.Generator().manual_seed(78)
+    root = torch.tensor([1])
+    left, right = torch.randn(2, 64, 4, generator=gen)
+    scores = torch.randn(D, 64, generator=gen)
+    for topk in (1, 8, 32, 64):
+        prev = root
+        seq = []
+        for row in scores:
+            values, ids = torch.topk(row, topk)
+            best = (values + (left[prev] * right[ids]).sum(-1)).argmax()
+            prev = ids[best]
+            seq.append(prev.item())
+        assert transition(root, scores, (left, right), topk).tolist() == seq

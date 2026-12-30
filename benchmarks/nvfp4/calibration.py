@@ -100,7 +100,7 @@ def fit(lib, x, weight):
 
 
 @torch.inference_mode()
-def calibrate(model, work, seq, *, head_only=False):
+def calibrate(model, work, seq, *, head_only=False, projection=fit_output):
     lib = C.CDLL(str((work / "feedback.so").resolve()))
     lib.feedback.argtypes = [C.c_void_p] * 6 + [C.c_int] * 5 + [C.c_float]
     dest = work / "calibration"
@@ -153,7 +153,7 @@ def calibrate(model, work, seq, *, head_only=False):
         save_file(result, path)
         hashes.append(hashlib.sha256(path.read_bytes()).hexdigest())
         print(f"Fitted layer {i + 1}/36", flush=True)
-    fit_output(norm(h, read("model.norm.weight")), read("lm_head.weight"), work)
+    projection(norm(h, read("model.norm.weight")), read("lm_head.weight"), work)
     if head_only:
         return
     manifest = {

@@ -21,6 +21,8 @@ def arguments(cli):
     cli.add_argument("--length", type=int, choices=range(1, 16), default=15)
     cli.add_argument("--topk", type=int, choices=(128, 256, 512, 1024), default=512)
     cli.add_argument("--precision", choices=("fp8", "nv4_body"), default="fp8")
+    cli.add_argument("--shared-head", action="store_true")
+    cli.add_argument("--lm-head", choices=("bf16", "fp8", "nv4"), default="bf16")
     cli.add_argument(
         "--backend",
         choices=(
@@ -46,10 +48,20 @@ def name_for(args):
     base = f"v_ds_{args.length}_{args.topk}_{args.precision}"
     if args.variant != "interactivity":
         base += f"_{args.variant}"
-    return base if args.backend == "auto" else f"{base}_{args.backend}"
+    if args.backend != "auto":
+        base += f"_{args.backend}"
+    if args.lm_head != "bf16":
+        base += f"_head_{args.lm_head}"
+    return f"{base}_shared" if args.shared_head else base
 
 
 def selected(args, **options):
+    if args.shared_head:
+        if args.precision != "fp8":
+            raise ValueError("Only the FP8 draft was exported without an output head")
+        options["shared_head"] = True
+    if args.lm_head != "bf16":
+        options["lm_head"] = args.lm_head
     return load(
         args.path.resolve(),
         args.length,
@@ -71,12 +83,16 @@ def load(
     limits=(32, 128, 512),
     variant="interactivity",
     backend="auto",
+    lm_head="bf16",
+    shared_head=False,
 ):
     os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"
     from vllm import LLM, SamplingParams
 
+    draft = "shared_dspark" if shared_head else "flat_dspark"
+    target = path / ("nv_kv16" if lm_head == "bf16" else f"nv_kv16_head_{lm_head}")
     settings = {
-        "model": str(path / "nv_kv16"),
+        "model": str(target),
         "dtype": "bfloat16",
         "kv_cache_dtype": "auto",
         "max_model_len": 1152,
@@ -90,7 +106,7 @@ def load(
         "performance_mode": "interactivity",
         "speculative_config": {
             "method": "dspark",
-            "model": str(path / ("flat_dspark" if precision == "fp8" else "spark4body")),
+            "model": str(path / (draft if precision == "fp8" else "spark4body")),
             "num_speculative_tokens": draft_length,
             "dspark_draft_topk": topk,
             "quantization": "fp8" if precision == "fp8" else "modelopt_fp4",
@@ -149,6 +165,10 @@ def load(
         draft_revision=DSREV,
         input_tokenizer_revision=REQUEST["revision"],
     )
+    if shared_head:
+        info["shared_head"] = True
+    if lm_head != "bf16":
+        info["head_export"] = json.loads((target / "head.json").read_bytes())
     return generate, info, model
 
 

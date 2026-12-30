@@ -109,6 +109,45 @@ done
 
 `b12x` requests the native SM120 implementation for W4A4 projections only. `b12x_all` requests it across precisions. Check the loaded kernels in the runtime log. An unsupported engine combination is a failed attempt and has no speed score. The pilot contains 12 development instructions and 18 development math questions. Only complete runs on the same test groups are eligible to set the comparison speed.
 
+### Profile a vLLM pass
+
+Use the original no-async measurements for the two replay commands. They turn on counters or profiling outside the speed trial. Both recheck returned tokens. The profiler requires the specific kernel ordering of the default BF16 output heads and the original attention backend.
+
+```bash
+dsrun=("$work/competitors"/v_ds_15_512_fp8_noasync.{instructions,math}.results.json)
+for module in rival_counts rival_trace; do
+    "$vp" -m "benchmarks.nvfp4.comparison.$module" --path "$rival" --variant noasync \
+        --out "$work/$module.json" "${dsrun[@]}"
+done
+```
+
+### Change the output head
+
+The default checkpoint leaves the output projection in BF16. [Export](comparison/quantize_head.py) two extra targets with identical NVIDIA body tensors. The FP8 version uses tensor scaling. The NVFP4 version uses the same 60 development prompts as our verifier. The exporter checks that the source output weights equal Qwen's original matrix. It also creates an optional draft with its duplicate output tensor omitted, but only if the two originals match exactly. This asks the runtime to share the target's projection. These are additional checkpoints run by stock vLLM. Keep the unmodified checkpoint as a separate control.
+
+```bash
+"$py" -m benchmarks.nvfp4.comparison.quantize_head "${paths[@]}" \
+    --path "$rival" --dev "$work/dev.json" --share-draft
+for head in fp8 nv4; do
+    "${v[@]}" --variant noasync --lm-head "$head" --out "$work/competitors"
+    "${v[@]}" --variant noasync --lm-head "$head" --shared-head --out "$work/competitors"
+done
+```
+
+### Compile a PyTorch control
+
+[torchchain.py](comparison/torchchain.py) uses the PyTorch, FlashInfer and Triton versions in the vLLM environment. This is a separate batch-one implementation. It compiles prompt and decode layers and the Markov transition with Inductor, uses FlashInfer packing and PyTorch scaled matrix multiplication, and captures decode in a CUDA graph. A chain uses 15 predictions and one known token. The target has NVIDIA NVFP4 body weights and a BF16 or FP8 head. The draft runs in FP8. Four development outputs are checked by contiguous, proposal-free replay. Prompt lengths are warmed before timing. The runner discards the trial if compilation occurs during measurement.
+
+```bash
+pt=("$vp" -m benchmarks.nvfp4.comparison.torchchain --path "$rival" \
+    --out "$work/competitors" --prompt)
+"${pt[@]}" --head bf16 --topk 256
+for k in 64 256 512; do "${pt[@]}" --head fp8 --topk "$k"; done
+for k in 256 512; do
+    "${pt[@]}" --head fp8 --topk "$k" --groups instructions math
+done
+```
+
 ## Other runtimes
 
 Each runtime runs on the same otherwise idle card in a separate Python 3.12 environment. Use the staged IDs and checkpoints from the vLLM section. All the [Python runners](comparison/rival.py) warm up before the measured requests, ask for greedy token IDs, disable prefix reuse and include the first token and the terminal decision in wall time. They leave out the terminal ID when counting visible tokens. Use a new output directory for each repeat.

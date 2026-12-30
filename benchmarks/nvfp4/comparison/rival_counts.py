@@ -33,6 +33,8 @@ def check_inputs(batch, cases, settings):
         "performance_mode",
         "linear_backend",
         "kernel_config",
+        "head_export",
+        "shared_head",
     ):
         if config.get(key) != settings.get(key):
             raise ValueError(f"Changed {key}")
