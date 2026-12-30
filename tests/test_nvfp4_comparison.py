@@ -108,6 +108,7 @@ def test_pass_budget_uses_visible_tokens_and_averages_ttft():
     assert budget["decisions_per_pass"] == 1.5
     assert budget["accepted_per_pass"] == 0.5
     assert budget["draft_pass_lengths"] == {1: 1}
+    assert budget["nonfinal"] is None
     assert budget["accepted_per_draft_pass"] == 0
     assert budget["ttft_fraction"] == 3 / 11
     assert budget["tokens_s_without_ttft"] == 375
@@ -121,6 +122,20 @@ def test_pass_budget_uses_visible_tokens_and_averages_ttft():
     assert paired.decode_budget([result([1])], 500) is None
     with pytest.raises(ValueError, match="path changed"):
         protocol.average([[row], [dict(row, block_lengths=[1, 2])]])
+
+
+def test_early_misses_exclude_the_last_pass_of_each_reply_and_prompt_copies():
+    rows = [
+        {"block_lengths": [1, 2, 1], "lookup_rounds": [False, False, False]},
+        {"block_lengths": [1, 4, 3], "lookup_rounds": [True, False, False]},
+        {"block_lengths": [], "lookup_rounds": []},
+    ]
+    assert paired.early_misses(rows) == {
+        "nonfinal_draft_passes": 3,
+        "none_accepted": 1,
+        "one_accepted": 1,
+        "median_accepted": 1,
+    }
 
 
 def test_rival_counters_sum_scalar_labels_and_ignore_position_vectors():

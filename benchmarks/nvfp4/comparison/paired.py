@@ -1,6 +1,7 @@
 """Throughput and task scores with paired, stratified whole-request resampling."""
 
 from collections import Counter
+from statistics import median
 
 import numpy as np
 
@@ -26,6 +27,24 @@ def timing(rows):
         "p95_ms": float(np.percentile([x["total_ms"] for x in rows], 95)),
         "at_limit": sum(x["terminal_id"] is None for x in rows),
         "repetitive": sum(map(repetitive, rows)),
+    }
+
+
+def early_misses(rows):
+    """Separate the end of a reply from failures near the root of a draft tree."""
+    accepted = [
+        n - 1
+        for row in rows
+        for n, copied in zip(row["block_lengths"][:-1], row["lookup_rounds"][:-1], strict=True)
+        if not copied
+    ]
+    if not accepted:
+        return None
+    return {
+        "nonfinal_draft_passes": len(accepted),
+        "none_accepted": accepted.count(0),
+        "one_accepted": accepted.count(1),
+        "median_accepted": median(accepted),
     }
 
 
@@ -62,6 +81,7 @@ def decode_budget(rows, goal_tokens_s):
         "ttft_fraction": ttft / (ttft + decode),
         "visible_tokens_per_request": visible / len(rows),
         "draft_pass_lengths": dict(sorted(proposed.items())),
+        "nonfinal": early_misses(rows),
         "accepted_per_draft_pass": (
             sum((n - 1) * count for n, count in proposed.items()) / proposed.total()
             if proposed
