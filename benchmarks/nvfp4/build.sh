@@ -17,3 +17,4 @@ compile diagnostics/tree tree -DPCTREE_SHORTLIST=512
 compile prices spine -DPCTREE_SHORTLIST=128 -DPCTREE_DEPTH=31
 compile diagnostics/tree tree_spine -DPCTREE_SHORTLIST=128 -DPCTREE_DEPTH=31
 compile diagnostics/levels levels
+compile diagnostics/shortlist shortlist

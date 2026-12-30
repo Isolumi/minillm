@@ -272,6 +272,19 @@ Once the weights and bridge are ready, [measure a single request](measure.py) wi
 
 Each policy gets a warmup. The timed runs rotate which policy goes first. The timer starts with formatted token IDs and ends when generation completes. Throughput counts visible tokens. An end token can take a pass and adds no visible text. Agreement compares the token IDs and stopping decision with the first policy. A two-token cap leaves at most one decode decision, so use a longer answer to measure draft acceptance.
 
+### Separate shortlist misses from ranking mistakes
+
+Run the [offline replay](diagnostics/shortlist.py) on a saved 32-slot trial. It verifies the emitted sequence, stop decision, pass boundaries and prompt lookups before comparing scenarios.
+
+```bash
+"$py" -m benchmarks.nvfp4.diagnostics.shortlist "${paths[@]}" --policy qkv4 \
+    --out "$work/shortlist.json" "$work/qkv.json"
+```
+
+First, let the planner consider the recorded next token whenever the 128 suggestions omit it. Keep the draft model's own score and every existing candidate. A missing candidate can still rank too low to enter the tree. Next, raise the score of the recorded parent and child pair by a fixed amount. The [probe](diagnostics/shortlist.cu) uses separate trees and repeats both tests for all three previous-pass states at each prefix. Each scenario follows the positions it would reach. The recorded answer never goes into live decoding.
+
+The projected speed ratio keeps each request's prefill time, answer and mean cost per pass fixed. This estimates how much better suggestions could be worth. Only a live run can tell us what a proposed change costs.
+
 ### Fit multiple policies in one process
 
 When two or more policies use compact scales, the benchmark [shares the packed scales and striped weights](matrix.py) for identical source tensors. Each policy keeps its own projection flags. The cache belongs to the experiment and goes away when its engine is released. A single-policy run skips the cache. To check sampling order or memory limits, compare the per-policy output tokens and block lengths against the same prompts run separately. Measure peak allocation with `torch.cuda.max_memory_allocated()` after warming all policies.
