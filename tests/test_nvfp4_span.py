@@ -149,5 +149,17 @@ def test_prompt_profile_counts_multi_kernel_products_once():
     assert data["other"] == 1
     assert data["attention"] == data["out"] == data["gate_up"] == 36
     assert data["first_token_and_features"] == 2
+
+    fused = []
+    times = []
+    for name in trace:
+        if name == "_normalize_pack" and fused[-1] == "_restore":
+            fused[-1] = "_restore_pack"
+            times[-1] += 1.0
+        else:
+            fused.append(name)
+            times.append(1.0)
+    assert fused.count("_restore_pack") == 71
+    assert group(fused, times) == data
     with pytest.raises(ValueError):
         group(trace[len(layer) :], [1.0] * (len(trace) - len(layer)))

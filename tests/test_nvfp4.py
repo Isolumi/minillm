@@ -363,6 +363,29 @@ def test_phases_include_copies_and_count_all_context_buckets():
     assert stats["by_context"]["128-255"]["passes"] == 1
 
 
+def test_prompt_graphs_reject_unsupported_lengths_before_allocating():
+    from benchmarks.nvfp4 import prefill
+
+    with pytest.raises(ValueError):
+        prefill.PromptGraphs(SimpleNamespace(prompt_gate=32), 15, 16)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_prompt_graphs_require_exact_length_and_read_the_current_input(monkeypatch):
+    from benchmarks.nvfp4 import prefill
+
+    def tiny(p, ids, *, fuse=False, packed=None):
+        return ids[0].sum() + (1000 if fuse else 0)
+
+    monkeypatch.setattr(prefill, "_prompt", tiny)
+    p = SimpleNamespace(prompt_gate=32)
+    p.prompt_graphs = prefill.PromptGraphs(p, 16, 17)
+    for count, token in [(16, 3), (17, 5), (16, 9), (18, 2), (15, 7)]:
+        expected = token * count + (1000 if count in (16, 17) else 0)
+        assert prefill.prefill(p, [token] * count) == expected
+    assert prefill.prefill(p, [1] * 16, packed={}) == 16
+
+
 @pytest.mark.parametrize("rows", [16, 57, 192])
 @torch.inference_mode()
 def test_prefill_restores_fp16_rounding_at_each_boundary(lib, rows):
@@ -379,7 +402,13 @@ def test_prefill_restores_fp16_rounding_at_each_boundary(lib, rows):
     assert torch.equal(values.view(torch.uint8), q.view(torch.uint8))
     assert torch.equal(scale, s)
     y = torch.randn((rows, 4096), device="cuda") * 240
-    assert torch.equal(prefill.restore(y, s, x), (y * s).half()[None] + x)
+    expected = (y * s).half()[None] + x
+    assert torch.equal(prefill.restore(y, s, x), expected)
+    residual, (quant, scales) = prefill.restore_pack(y, s, x, w)
+    values, factors = prefill.normalized(expected, w)
+    assert torch.equal(residual, expected)
+    assert torch.equal(quant.view(torch.uint8), values.view(torch.uint8))
+    assert torch.equal(scales, factors)
     y = torch.randn((rows, 24576), device="cuda") * 240
     gate, up = (y * s).half().chunk(2, dim=1)
     expected = torch.nn.functional.silu(gate) * up

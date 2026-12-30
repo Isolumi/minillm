@@ -27,6 +27,7 @@ from .matrix import Layouts, library
 from .output import BUCKETS as OUTPUT_BUCKETS
 from .output import KEEP as OUTPUT_KEEP
 from .output import RANK, TILED_RANK, load_output, load_proposal
+from .prefill import PromptGraphs
 from .prompt_plans import LAST, LONGEST, Plans
 from .search import BUCKETS, SHORTLIST, BucketSearch
 
@@ -111,6 +112,7 @@ POLICIES["extended4"] = policy(POLICIES["qkv4"], prompt_last=LONGEST)
 POLICIES["recycle4"] = policy(POLICIES["qkv4"], pair_bonus=3.0)
 POLICIES["parallel4"] = policy(POLICIES["recycle4"], parallel_prices=True)
 POLICIES["fp8_bridge4"] = policy(POLICIES["parallel4"], fp8_bridge=True)
+POLICIES["prompt_graph4"] = policy(POLICIES["fp8_bridge4"], prompt_graphs=[16, LAST])
 
 
 def uses_spine(name):
@@ -240,6 +242,7 @@ def configure(p, name, *, draft=True):
             p.feature4 = p.feature4.streamed()
             p.context4 = p.context4.streamed()
             p.draft_head4 = p.draft_head4.streamed()
+    p.prompt_graphs = PromptGraphs(p, *cfg["prompt_graphs"]) if cfg.get("prompt_graphs") else None
 
 
 def capture_spine(p, name):

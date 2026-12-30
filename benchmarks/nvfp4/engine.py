@@ -72,6 +72,7 @@ class Engine(Prototype):
     prompt_gate = 0
     plans = None
     prompt_plans = None
+    prompt_graphs = None
 
     def close(self):
         if self.plans is not None:

@@ -138,17 +138,71 @@ def first_token(p, x):
     return F.linear(last, p.head)[0].argmax()
 
 
-def prefill(p, prompt, *, packed=None):
-    n = len(prompt)
-    x = F.embedding(torch.tensor([prompt], device="cuda"), p.embedding)
+@triton.jit
+def _restore_pack(X, Scale, Residual, Y, W, Q, S):
+    row = tl.program_id(0)
+    j = tl.arange(0, 4096)
+    offset = row * 4096 + j
+    delta = (tl.load(X + offset) * tl.load(Scale + row)).to(tl.float16)
+    value = tl.load(Residual + offset) + delta
+    tl.store(Y + offset, value)
+
+    # Keep each row in registers. Split it into the same 32 stripes as
+    # _normalize_pack so the FP32 additions occur in the original order.
+    stripes = (tl.trans(tl.reshape(value.to(tl.float32), (32, 128))),)
+    for step in tl.static_range(5):
+        groups = ()
+        for i in tl.static_range(1 << step):
+            pair = tl.reshape(stripes[i], (128, 2, 16 >> step))
+            lo, hi = tl.split(tl.trans(pair, 0, 2, 1))
+            groups += (lo, hi)
+        stripes = groups
+    partial = tl.full((128,), 0.0, tl.float32)
+    for k in tl.static_range(32):
+        v = tl.reshape(stripes[k], (128,))
+        partial += v * v
+    ac, bd = tl.split(tl.reshape(partial, (32, 2, 2)))
+    a, c = tl.split(ac)
+    b, d = tl.split(bd)
+    inv = tl.rsqrt(tl.sum(((a + b) + c) + d, 0) * (1.0 / 4096) + 1.0e-6)
+    z = (value.to(tl.float32) * inv).to(tl.float16) * tl.load(W + j)
+    out = z.to(tl.float32)
+    scale = tl.maximum(tl.max(tl.abs(out), 0), 1.0e-8) * (1.0 / 448)
+    tl.store(S + row, scale)
+    tl.store(Q + offset, tl.div_rn(out, scale).to(tl.float8e4nv))
+
+
+def restore_pack(y, scale, residual, weight):
+    """Return the updated residual and the next projection's quantized input."""
+    n = len(y)
+    assert y.shape == (n, 4096) and scale.shape == (n, 1) and residual.shape == (1, n, 4096)
+    assert weight.shape == (4096,) and y.dtype == scale.dtype == torch.float32
+    assert weight.dtype == residual.dtype == FP
+    assert all(t.is_contiguous() for t in (y, scale, residual, weight))
+    x = torch.empty_like(residual)
+    q = torch.empty_like(y, dtype=torch.float8_e4m3fn)
+    s = torch.empty_like(scale)
+    _restore_pack[(n,)](y, scale, residual, x, weight, q, s, enable_fp_fusion=False, num_warps=8)
+    return x, (q, s)
+
+
+def _prompt(p, ids, *, packed=None, fuse=False):
+    if fuse and packed is not None:
+        raise ValueError("Fused prompt processing requires FP8 in all layers")
+    n = ids.size(1)
+    x = F.embedding(ids, p.embedding)
     pos = torch.arange(n, device="cuda")
     rot = [t[:, :n] for t in p.rot[FP]]
     hidden = []
+    pending = None
     for i, layer in enumerate(p.layers):
         if packed is not None and i in packed:
             x = packed[i](layer, x, pos, rot)
         else:
-            z, scale = project(p, layer.qkv, x, layer.before)
+            if pending is None:
+                z, scale = project(p, layer.qkv, x, layer.before)
+            else:
+                z, scale = product(p, layer.qkv, *pending)
             q = K.qkv(z[None], layer.norms, rot, pos, layer.cache, row_scale=scale)
             y = sdpa(
                 q,
@@ -156,13 +210,21 @@ def prefill(p, prompt, *, packed=None):
                 layer.cache.values[None, :n],
                 causal=n > 1,
             )
-            x = restore(*project(p, layer.out, y.flatten(2).contiguous()), x)
-            up = project(p, layer.gate_up, x, layer.after)
-            if p.prompt_gate:
-                x = restore(*product(p, layer.down, *gate_rows(*up, p.prompt_gate)), x)
+            out = project(p, layer.out, y.flatten(2).contiguous())
+            if fuse:
+                x, gate = restore_pack(*out, x, layer.after)
+                up = product(p, layer.gate_up, *gate)
             else:
-                gated = restore(*up, gate=True)
-                x = restore(*project(p, layer.down, gated), x)
+                x = restore(*out, x)
+                up = project(p, layer.gate_up, x, layer.after)
+            if p.prompt_gate:
+                down = product(p, layer.down, *gate_rows(*up, p.prompt_gate))
+            else:
+                down = project(p, layer.down, restore(*up, gate=True))
+            if fuse and i + 1 < len(p.layers):
+                x, pending = restore_pack(*down, x, p.layers[i + 1].before)
+            else:
+                x = restore(*down, x)
         if i in p.features:
             hidden.append(x)
     first = first_token(p, x)
@@ -175,4 +237,46 @@ def prefill(p, prompt, *, packed=None):
     p.lengths[1:].fill_(n + WIDTH)
     p.buf.fill_(p.mask)
     p.buf[0, :1].copy_(first[None])
-    return first.item()
+    return first
+
+
+class PromptGraphs:
+    """Pre-capture exact shapes. One request at a time, on the engine's existing KV cache."""
+
+    def __init__(self, p, first, last):
+        if first < 16 or first > last or not p.prompt_gate:
+            raise ValueError("Expected prompt lengths >= 16 and packed gate inputs")
+        self.by_length = {}
+        pool = None
+        stream = torch.cuda.Stream()
+        stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(stream):
+            self.ids = torch.zeros((1, last), device="cuda", dtype=torch.long)
+            for n in range(last, first - 1, -1):
+                ids = self.ids[:, :n]
+                _prompt(p, ids, fuse=True)
+                graph = torch.cuda.CUDAGraph()
+                with torch.cuda.graph(graph, pool=pool, stream=stream):
+                    token = _prompt(p, ids, fuse=True)
+                # Only one graph runs at a time. Read its token before the next replay.
+                if pool is None:
+                    pool = graph.pool()
+                self.by_length[n] = graph, token
+                graph.replay()
+        stream.synchronize()
+
+    def run(self, prompt):
+        n = len(prompt)
+        graph, token = self.by_length[n]
+        self.ids[0, :n].copy_(
+            torch.tensor(prompt, dtype=torch.long, device="cpu"), non_blocking=True
+        )
+        graph.replay()
+        return token.item()
+
+
+def prefill(p, prompt, *, packed=None):
+    graphs = p.prompt_graphs
+    if graphs is not None and packed is None and len(prompt) in graphs.by_length:
+        return graphs.run(prompt)
+    return _prompt(p, torch.tensor([prompt], device="cuda"), packed=packed).item()

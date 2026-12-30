@@ -305,12 +305,26 @@ Use the **same fit** in both runs. Compare pass counts and time per pass separat
 "${run[@]}" --suite reserve --policies fp8_bridge4 parallel4 --out "$work/read-write-reserve.json"
 ```
 
+### Capture prefill without padding
+
+`prompt_graph4` keeps the decoder and the draft fit from `fp8_bridge4`. It captures [one prefill graph per input length](prefill.py) from 16 through 192 tokens. Other lengths still take the ordinary FP8 path. The captured kernels combine each residual update with RMSNorm and packing for the next product. The final update has no next product. That removes 71 launches while keeping the reduction order and FP16 rounding boundaries. Padding to a few shared shapes changed some KV entries in the development trials.
+
+```bash
+"$py" -m benchmarks.nvfp4.check_prefill "${paths[@]}" --policy prompt_graph4 \
+    --out "$work/check-graphs.json"
+"${run[@]}" --suite mix --policies fp8_bridge4 prompt_graph4 --out "$work/graphs.json"
+"${run[@]}" --suite reserve --offset 1 --policies fp8_bridge4 prompt_graph4 \
+    --out "$work/graphs-reserve.json"
+```
+
+Check all stored KV values against the FP8 control, then compare first-token times, full replies, stop IDs and pass lengths across the two policies. Capture uses a shared memory pool and finishes before timing starts. Each request fills an empty logical cache. Graph outputs must be read before replaying another graph in the pool. Count setup time separately for workloads that restart the engine frequently.
+
 ### Try a prompt
 
 Once the weights and bridge are ready, [measure a single request](measure.py) with the same chat template and timer. This command runs locally on one GPU.
 
 ```bash
-"$py" -m benchmarks.nvfp4.measure "${paths[@]}" --policies compact qkv4 \
+"$py" -m benchmarks.nvfp4.measure "${paths[@]}" --policies compact prompt_graph4 \
     --prompt "Which NBA team is based in Toronto?" --limit 2 --repeats 6
 ```
 

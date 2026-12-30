@@ -18,6 +18,18 @@ def group(names, dt):
     """Use QKV, gate and residual kernel boundaries to include complete GEMMs."""
     if len(dt) != len(names) or names.count("_epilogue") != 36 or names.count("_gate_rows") != 36:
         raise ValueError("Expected a full trace with 36 layers")
+    if "_restore_pack" in names:
+        # One launch ends a projection and prepares the next one. Keep
+        # both boundaries in the trace and charge the duration only once.
+        events = list(zip(names, dt, strict=True))
+        names, dt = [], []
+        for name, elapsed in events:
+            if name == "_restore_pack":
+                names.extend(("_restore", "_normalize_pack"))
+                dt.extend((elapsed, 0.0))
+            else:
+                names.append(name)
+                dt.append(elapsed)
     totals = Counter()
     prev = -1
     for idx in (i for i, name in enumerate(names) if name == "_epilogue"):

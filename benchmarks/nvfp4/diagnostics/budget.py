@@ -21,6 +21,7 @@ COMPACT = (
     "recycle4",
     "parallel4",
     "fp8_bridge4",
+    "prompt_graph4",
 )
 PROJECTIONS = ("qkv", "out", "gate_up", "down")
 

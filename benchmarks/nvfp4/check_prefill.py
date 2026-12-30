@@ -8,19 +8,28 @@ import torch
 from benchmarks.forktree.benchmark import SUITES
 from benchmarks.forktree.data import cases, digest
 
-from .benchmark import POLICIES, configure, parser, prepare_engine
+from .benchmark import POLICIES, configure, parser, prepare_engine, uses_spine
 
 
 @torch.inference_mode()
 def run(args):
     args.policies = [args.policy]
     data = cases(args.fork, args.model, remaining=args.fresh)
-    p, _ = prepare_engine(args, draft=False)
+    # DSpine uses different draft feature weights and a different token buffer.
+    # Compare the actual draft KV written for this policy on both paths.
+    spine = uses_spine(args.policy)
+    base, _ = prepare_engine(args, draft=spine)
     try:
+        p = base.depth if spine else base
         baseline = copy.copy(p)
         configure(baseline, "fused4", draft=False)
         configure(p, args.policy, draft=False)
-        results = {"policy": args.policy, "plans": len(p.plans.handles), "groups": {}}
+        results = {
+            "policy": args.policy,
+            "draft": POLICIES[args.policy]["draft"],
+            "plans": len(p.plans.handles),
+            "groups": {},
+        }
         groups = (
             SUITES["fresh"] if args.fresh else (*SUITES["dev"], *SUITES["full"], *SUITES["reserve"])
         )
@@ -54,7 +63,7 @@ def run(args):
         if not p.reduced_first and any(row["changed_first"] for row in results["groups"].values()):
             raise ValueError("Dense first token changed")
     finally:
-        p.close()
+        base.close()
 
 
 if __name__ == "__main__":
