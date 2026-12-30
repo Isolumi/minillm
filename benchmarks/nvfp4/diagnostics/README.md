@@ -155,6 +155,16 @@ The extra reduction and buffer traffic can outweigh the savings for short contex
 
 The default sweep reserves 8,320 positions plus MiniLLM's 32 scratch slots. Add `--longest 16384` to all four commands for a larger run. The short-context comparison retains its original 1,152-position limit. Keep these results separate from the primary ratio. Prompt copying is useful on this synthetic task, and neither code lookup nor one warm launch represents general long-context quality.
 
+### Find the attention crossover
+
+```bash
+probe diagnostics.scaling scaling
+```
+
+[The four-way trial](scaling.py) keeps FP8 prefill for every run. It turns prefix splitting on and off independently in the five DSpine layers and the 36 Qwen layers. At each prompt length it rotates the four configurations across eight twelve-key queries. Changing only the draft must preserve every reply and stop ID.
+
+CUDA events measure every pass in a separate replay. For the first two eligible requests at each length, a second replay traces the first six passes without prompt copies. The target attention time covers the attention kernels. The normal kernel also packs its output, while split attention packs the output separately. Compare whole-pass times when deciding which to use. These diagnostic graphs carry timing events, so use the ordinary benchmarks for throughput.
+
 ## Which token ended the accepted path?
 
 Run the [confidence replay](confidence.py) on the two draft models with identical target weights. The replay walks each reply one causal chunk at a time. It checks the actual target decisions, then computes a full FP32-output vocabulary projection on the same hidden states. A probability here is the dense softmax probability of the token that won in the engine. The margin compares that token with its highest-scoring alternative. The offline pass neither samples tokens nor enters the timed comparison.
