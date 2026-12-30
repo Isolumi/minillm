@@ -41,6 +41,21 @@ def work():
     return Path(folder)
 
 
+def test_bridge_normalization_uses_float32_and_handles_empty_rows(work):
+    torch.manual_seed(5090)
+    x = torch.randn((32, 4096), device="cuda", dtype=torch.bfloat16)
+    x[0].zero_()
+    out = torch.empty_like(x)
+    scale = torch.empty((32,), device=x.device, dtype=torch.float32)
+    kernel = spine._unit[(32,)](x, out, scale, num_warps=8)
+    assert "f64" not in kernel.asm["ttir"]
+    expected = x.float().square().mean(-1).clamp_min(1.2e-38).sqrt()
+    torch.testing.assert_close(scale, expected, atol=0, rtol=1e-6)
+    torch.testing.assert_close(
+        out.float(), x.float() / (expected[:, None] + 1e-6), atol=0, rtol=0.005
+    )
+
+
 @pytest.mark.parametrize("start", (1, 119, 511))
 def test_draft_sees_prefix_and_only_earlier_rows_including_itself(work, start):
     torch.manual_seed(5090)

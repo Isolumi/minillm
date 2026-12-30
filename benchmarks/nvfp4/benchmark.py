@@ -80,6 +80,7 @@ POLICIES["spine4"] = policy(
     draft=spine.MODEL,
     revision=spine.REVISION,
     kind="spine",
+    bridge_rms_dtype="float32",
     draft_depth=spine.DEPTH,
     shortlist=spine.SHORTLIST,
     buckets=spine.BUCKETS,

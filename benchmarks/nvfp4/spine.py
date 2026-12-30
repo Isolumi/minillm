@@ -42,7 +42,9 @@ def _unit(x, y, rms):
     r = tl.program_id(0)
     ix = r * 4096 + tl.arange(0, 4096)
     v = tl.load(x + ix).to(tl.float32)
-    scale = tl.sqrt(tl.maximum(tl.sum(v * v, 0) / 4096.0, 1.0e-38))
+    # A subnormal Python literal (e.g. 1e-38) promotes this entire
+    # calculation to FP64 in Triton. Keep the lower bound normal in FP32.
+    scale = tl.sqrt(tl.maximum(tl.sum(v * v, 0) / 4096.0, 1.2e-38))
     tl.store(y + ix, v / (scale + 1.0e-6))
     tl.store(rms + r, scale)
 
