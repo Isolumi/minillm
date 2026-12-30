@@ -12,6 +12,7 @@ HERE = Path(__file__).resolve().parent
 REQUEST = json.loads((HERE.parents[1] / "baseline/request.json").read_bytes())
 NVREV = "ccd10a893cbca613259517c3efe08e151ddf2b8e"
 DSREV = "8429d5d3d08f094eaff98bc6f542c96df82bf0a9"
+SPINE_REV = "bdf1fb7373e72ef19139f66b4b259b9cac49bee6"
 EAGLE_REV = "1bd6def50bb39f63760358017b4ce070929a5fb7"
 EAGLE_FILES = {
     "config.json": "84870e0313ac492b78fd0d96de0f1e2958c230a32ca47d0295158f9d3c21981a",
@@ -25,11 +26,13 @@ REDUCED = (8192, 16384, 32768, 49152, 65536, 98304)
 def arguments(cli):
     cli.add_argument("--path", type=Path, required=True)
     cli.add_argument("--out", type=Path, required=True)
-    cli.add_argument("--length", type=int, choices=range(1, 16), default=15)
+    cli.add_argument("--length", type=int, choices=(*range(1, 16), 23, 31), default=15)
     cli.add_argument("--topk", type=int, choices=(128, 256, 512, 1024), default=512)
     cli.add_argument("--precision", choices=("fp8", "nv4_body"), default="fp8")
     cli.add_argument("--matched", action="store_true", help="Load MiniLLM's decoder weights")
-    cli.add_argument("--eagle3", action="store_true", help="Use Red Hat's Qwen3-8B EAGLE3 draft")
+    draft = cli.add_mutually_exclusive_group()
+    draft.add_argument("--eagle3", action="store_true", help="Use Red Hat's Qwen3-8B EAGLE3 draft")
+    draft.add_argument("--dspine", action="store_true", help="Use DSpine with its own BF16 head")
     cli.add_argument("--shared-head", action="store_true")
     cli.add_argument("--draft-vocab", type=int, choices=REDUCED)
     cli.add_argument(
@@ -77,6 +80,8 @@ def eagle_settings(directory, length):
 def name_for(args):
     if args.eagle3:
         base = f"v_eagle3_{args.length}"
+    elif args.dspine:
+        base = f"v_spine_{args.length + 1}k16_separate"
     else:
         base = f"v_ds_{args.length}_{args.topk}_{args.precision}"
     if args.variant != "interactivity":
@@ -95,7 +100,11 @@ def name_for(args):
 
 
 def selected(args, **options):
-    if args.eagle3:
+    if args.dspine and args.length not in (15, 23, 31):
+        raise ValueError("Use a DSpine draft with 15, 23 or 31 guesses")
+    if not args.dspine and args.length > 15:
+        raise ValueError("Only the extended DSpine configurations support more than 15 guesses")
+    if args.eagle3 or args.dspine:
         if (
             args.joint_ranking
             or args.draft_vocab
@@ -105,8 +114,8 @@ def selected(args, **options):
             or args.topk != 512
             or args.variant == "triton_adapt"
         ):
-            raise ValueError("EAGLE3 uses its own draft weights, vocabulary and output head")
-        options["eagle3"] = True
+            raise ValueError("EAGLE3 and DSpine use their own draft weights and output heads")
+        options["eagle3" if args.eagle3 else "dspine"] = True
     if args.joint_ranking:
         if not args.draft_vocab:
             raise ValueError("Joint ranking requires a reduced vocabulary")
@@ -155,6 +164,7 @@ def load(
     joint_ranking=False,
     matched=False,
     eagle3=False,
+    dspine=False,
     capacity=1152,
     trace=False,
 ):
@@ -173,6 +183,26 @@ def load(
     target = path / ("nv_kv16" if lm_head == "bf16" else f"nv_kv16_head_{lm_head}")
     if matched:
         target = target.with_name(target.name + "_matched")
+    if eagle3:
+        spec = eagle_settings(path / "eagle3", draft_length)
+        revision = EAGLE_REV
+    elif dspine:
+        # vLLM dispatches the DFlash loader by the draft's architecture.
+        spec = {
+            "method": "dflash",
+            "model": str(path / f"dspine_head_{draft_length + 1}"),
+            "num_speculative_tokens": draft_length,
+        }
+        revision = SPINE_REV
+    else:
+        spec = {
+            "method": "dspark",
+            "model": str(path / (draft if precision == "fp8" else "spark4body")),
+            "num_speculative_tokens": draft_length,
+            "dspark_draft_topk": topk,
+            "quantization": "fp8" if precision == "fp8" else "modelopt_fp4",
+        }
+        revision = DSREV
     settings = {
         "model": str(target),
         "dtype": "bfloat16",
@@ -186,15 +216,7 @@ def load(
         "seed": 0,
         "skip_tokenizer_init": True,
         "performance_mode": "interactivity",
-        "speculative_config": eagle_settings(path / "eagle3", draft_length)
-        if eagle3
-        else {
-            "method": "dspark",
-            "model": str(path / (draft if precision == "fp8" else "spark4body")),
-            "num_speculative_tokens": draft_length,
-            "dspark_draft_topk": topk,
-            "quantization": "fp8" if precision == "fp8" else "modelopt_fp4",
-        },
+        "speculative_config": spec,
     }
     if draft_head:
         settings["speculative_config"]["draft_lm_head_quantization"] = draft_head
@@ -258,11 +280,13 @@ def load(
         settings,
         source="nvidia/Qwen3-8B-NVFP4",
         checkpoint_revision=NVREV,
-        draft_revision=EAGLE_REV if eagle3 else DSREV,
+        draft_revision=revision,
         input_tokenizer_revision=REQUEST["revision"],
     )
     if draft_vocab:
         info["draft_vocabulary"] = selection
+    if dspine:
+        info["draft_has_bf16_head"] = True
     if matched:
         info["decoder"] = json.loads((target / "matched.json").read_bytes())
     if shared_head:

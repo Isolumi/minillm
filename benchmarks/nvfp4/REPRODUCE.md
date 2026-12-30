@@ -579,6 +579,26 @@ done
 
 For the DSpark comparison use `--length 15 --variant noasync --lm-head nv4 --shared-head` in both commands. The corresponding key is `v_ds_15_512_fp8_noasync_head_nv4_shared`. Count decisions returned after prefill per draft call and divide the original wall time by the same call count. The counter replay checks that the tokens and stop decision match the timed run.
 
+### Change the target head while keeping DSpine's vocabulary weights in BF16
+
+The [vLLM transition scorer](https://github.com/vllm-project/vllm/blob/v0.36.0/vllm/model_executor/models/qwen3_dspine.py) reads rows of the draft's vocabulary matrix to score successors. The [staging script](comparison/spine_head.py) gives that draft a separate copy of NVIDIA's BF16 output weights. This lets vLLM use a quantized head on the target. It requires the NVIDIA target and the head exports above. Reuse the DSpine directory for SGLang below.
+
+```bash
+.venv/bin/hf download tencent/Qwen3-8B-DSpine-b16 config.json model.safetensors \
+    --revision bdf1fb7373e72ef19139f66b4b259b9cac49bee6 --local-dir "$rival/dspine"
+"$py" -m benchmarks.nvfp4.comparison.spine_head --path "$rival"
+for length in 15 23 31; do
+    "${v[@]}" --dspine --length "$length" --variant noasync --lm-head nv4 \
+        --groups pilot_instructions pilot_math --out "$work/competitors"
+done
+"${v[@]}" --dspine --length 31 --variant noasync --lm-head fp8 \
+    --groups pilot_instructions pilot_math --out "$work/competitors"
+```
+
+The draft considers 16 successors at each step. The two longer configurations extrapolate beyond its trained block size. vLLM loads the native DSpine architecture through its DFlash interface. Check for `DSpineDraftModel` in the startup log.
+
+All three NVFP4 lengths returned identical replies and stops on the pilot. Their speeds were within 0.3% of each other. Repeat the loop with `--groups instructions math` to give each setting the full 320 requests.
+
 ### Reduce the draft vocabulary
 
 [Export smaller DSpark checkpoints](comparison/prune.py) for [vLLM’s Qwen3 implementation](https://github.com/vllm-project/vllm/blob/v0.36.0/vllm/model_executor/models/qwen3_dspark.py). A smaller projection reads fewer weights, but the draft can miss a useful successor. Rank rows by the norm of the Markov input vector and always include both stop IDs. This is the [same selection rule](../pctree/parallel.py) as MiniLLM. It uses no prompts.

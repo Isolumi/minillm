@@ -43,6 +43,7 @@ def check_inputs(batch, cases, settings):
         "kernel_config",
         "head_export",
         "shared_head",
+        "draft_has_bf16_head",
         "draft_vocabulary",
         "decoder",
     ):

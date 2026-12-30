@@ -380,6 +380,45 @@ def test_eagle3_counters_require_the_same_files_and_draft_settings(tmp_path, mon
         rival.eagle_settings(tmp_path, 3)
 
 
+def test_dspine_verifier_head_is_independent_of_draft_head(tmp_path, monkeypatch):
+    import argparse
+
+    from benchmarks.nvfp4.comparison.spine_head import configure
+
+    cfg = {
+        "num_hidden_layers": 5,
+        "block_size": 16,
+        "dflash_config": {"selected_prefix_last_write_refine": {"head_topk": 16}},
+    }
+    checkpoint = tmp_path / "config.json"
+    checkpoint.write_text(json.dumps(cfg))
+    parser = argparse.ArgumentParser()
+    rival.arguments(parser)
+    args = parser.parse_args(
+        ["--path", str(tmp_path), "--out", str(tmp_path), "--dspine", "--lm-head", "nv4"]
+    )
+    monkeypatch.setattr(rival, "load", lambda *args, **opts: opts)
+    for block in (16, 24, 32):
+        draft = configure(tmp_path, block)
+        assert draft["has_own_lm_head"] and draft["block_size"] == block
+        assert draft["code_bridge_second_pass"] == {
+            "mode": "serial_table",
+            "first_exact": 4,
+            "head_topk": 16,
+        }
+        assert json.loads(checkpoint.read_text()) == cfg
+        args.length = block - 1
+        assert rival.name_for(args) == f"v_spine_{block}k16_separate_head_nv4"
+        options = rival.selected(args)
+        assert options["dspine"] and options["lm_head"] == "nv4"
+    args.dspine = False
+    with pytest.raises(ValueError, match="extended"):
+        rival.selected(args)
+    args.dspine, args.length = True, 3
+    with pytest.raises(ValueError, match="15, 23 or 31"):
+        rival.selected(args)
+
+
 def test_kernel_variants_propagate_to_counter_and_timing_jobs(tmp_path, monkeypatch):
     import argparse
 
