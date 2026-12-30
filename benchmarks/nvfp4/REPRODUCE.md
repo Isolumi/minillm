@@ -203,6 +203,22 @@ echo "433c6cf7662d96d1dc16fe822925ca34abe37c50499615eedc7917975e87e11d  $rival/f
 "$work/sg/bin/python" "${server[@]}" sglang --path "$rival" --domino --out "$work/competitors"
 ```
 
+For DSpine, use a separate Python 3.12 environment with development headers. This run used [Tencent's SGLang plugin](https://github.com/Tencent/DSpine/tree/da98bf5396d4305a3b2c456ae23630db2edabd47), SGLang 1.0.0, sglang-kernel 0.4.11, PyTorch 2.14.1, Transformers 5.19.0 and FlashInfer 0.7.4. The plugin requires the BF16 Qwen3 draft. The target remains the NVIDIA NVFP4 checkpoint. The first JIT compilation and autotuning can take several minutes and happen before measurement.
+
+```bash
+sgsp="$work/sg-spine/bin/python"
+uv pip install --python "$sgsp" torch==2.14.1 sglang==1.0.0 sglang-kernel==0.4.11 \
+    transformers==5.19.0 flashinfer-python==0.7.4 \
+    'git+https://github.com/Tencent/DSpine.git@da98bf5396d4305a3b2c456ae23630db2edabd47'
+hf download tencent/Qwen3-8B-DSpine-b16 --revision bdf1fb7373e72ef19139f66b4b259b9cac49bee6 \
+    --include config.json model.safetensors --local-dir "$rival/dspine"
+echo "76414e36946fc8bf4b7875c1b0152b3a360830c9c4286872348cdd912623fd0f  $rival/dspine/model.safetensors" | sha256sum -c
+for length in 7 11 15; do
+    "$sgsp" "${server[@]}" sglang --path "$rival" --spine bf16 --length "$length" \
+        --out "$work/competitors" --groups instructions math
+done
+```
+
 The [TensorRT Edge-LLM control](comparison/edge.py) uses version 0.12.2 with TensorRT 11.5.0.63 on CUDA 13. Build against the original NVIDIA target metadata and the complete NVFP4 DSpark export from [quantize_draft.py](comparison/quantize_draft.py). The conversion environment had ModelOpt 0.45.0 and Transformers 5.17.0. The engine builder requires a chat template even though the benchmark supplies preformatted IDs.
 
 ```bash

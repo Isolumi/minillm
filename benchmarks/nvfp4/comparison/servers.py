@@ -1,4 +1,4 @@
-"""Run the SGLang and TensorRT-LLM DSpark controls in their own Python environments."""
+"""Run the SGLang and TensorRT-LLM speculative controls in their own Python environments."""
 
 import argparse
 import os
@@ -8,9 +8,11 @@ from pathlib import Path
 from benchmarks.nvfp4.comparison import rival
 
 DOMINO_REV = "9a2c3213cbe7b0718805aa92ab1e1404ee028a90"
+DSPINE_REV = "bdf1fb7373e72ef19139f66b4b259b9cac49bee6"
+DSPINE_PLUGIN = "da98bf5396d4305a3b2c456ae23630db2edabd47"
 
 
-def sglang(path, length, *, domino=False):
+def sglang(path, length, *, domino=False, spine=None):
     import sglang as sg
 
     settings = {
@@ -38,6 +40,14 @@ def sglang(path, length, *, domino=False):
             speculative_draft_model_path=str(path / "flat_domino"),
             speculative_draft_model_quantization="unquant",
         )
+    if spine:
+        settings.pop("speculative_dspark_block_size")
+        settings.update(
+            speculative_algorithm="DSPINE",
+            speculative_draft_model_path=str(path / "dspine"),
+            speculative_draft_model_quantization="unquant",
+            page_size=1,
+        )
     model = sg.Engine(**settings)
 
     def generate(prompt, limit):
@@ -61,9 +71,12 @@ def sglang(path, length, *, domino=False):
         )
         return reply["output_ids"], {k: meta[k] for k in keys if k in meta}
 
+    suffix = "" if length == 15 else f"_k{length + 1}"
+    if spine:
+        settings["plugin_revision"] = DSPINE_PLUGIN
+        return f"s_nv_kv16_spine_{spine}{suffix}", settings, generate, model
     if domino:
         return "s_nv_kv16_domino", settings, generate, model
-    suffix = "" if length == 15 else f"_k{length + 1}"
     return f"s_nv_kv16_dspark_quantdraft{suffix}", settings, generate, model
 
 
@@ -123,24 +136,31 @@ def tensorrt(path, length):
 
 
 def run(args):
-    if args.domino and (args.runtime != "sglang" or args.length != 15):
-        raise ValueError("Use a 15-position draft and SGLang for Domino")
+    if (args.domino or args.spine) and args.runtime != "sglang":
+        raise ValueError("Domino and DSpine require SGLang")
+    if args.domino and args.length != 15:
+        raise ValueError("Domino requires a 15-position draft")
     path = args.path.resolve()
     if args.runtime == "sglang":
-        name, settings, generate, model = sglang(path, args.length, domino=args.domino)
+        name, settings, generate, model = sglang(
+            path, args.length, domino=args.domino, spine=args.spine
+        )
     else:
         name, settings, generate, model = tensorrt(path, args.length)
     try:
         settings.update(
             source="nvidia/Qwen3-8B-NVFP4",
             checkpoint_revision=rival.NVREV,
-            draft_revision=DOMINO_REV if args.domino else rival.DSREV,
+            draft_revision=DSPINE_REV if args.spine else DOMINO_REV if args.domino else rival.DSREV,
             input_tokenizer_revision=rival.REQUEST["revision"],
         )
         environment = {
             "packages": {k: version(k) for k in (args.runtime, "torch", "transformers")},
             "trt_single_process": os.getenv("TLLM_WORKER_USE_SINGLE_PROCESS"),
         }
+        if args.spine:
+            for key in ("sglang-dspine", "flashinfer-python", "sglang-kernel"):
+                environment["packages"][key] = version(key)
         rival.record(args, name, generate, settings, environment)
     finally:
         model.shutdown()
@@ -153,5 +173,9 @@ if __name__ == "__main__":
     cli.add_argument("--out", type=Path, required=True)
     cli.add_argument("--groups", nargs="+", default=["instructions", "math"])
     cli.add_argument("--length", type=int, choices=(7, 11, 15), default=15)
-    cli.add_argument("--domino", action="store_true")
+    algorithm = cli.add_mutually_exclusive_group()
+    algorithm.add_argument("--domino", action="store_true")
+    algorithm.add_argument(
+        "--spine", choices=("bf16",), help="Tencent Qwen3 plugin with its supported BF16 draft"
+    )
     run(cli.parse_args())
