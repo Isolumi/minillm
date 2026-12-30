@@ -280,11 +280,16 @@ for head in fp8 nv4; do
         if [[ "$runtime" == sglang ]]; then runner="$work/sg-spine/bin/python"; fi
         cmd=("$runner" "${server[@]}" "$runtime" --path "$rival" \
              --lm-head "$head" --out "$work/competitors")
+        if [[ "$runtime" == tensorrt_llm && "$head" == fp8 ]]; then
+            cmd+=(--trt-fp8-cublas)
+        fi
         "${cmd[@]}" --groups pilot_instructions pilot_math &&
             "${cmd[@]}" --groups instructions math
     done
 done
 ```
+
+On this 5090 the default FP8 LM head in TensorRT-LLM 1.3.0 failed to launch `cudaCoreGemmV2` at small row counts. The explicit `--trt-fp8-cublas` workaround selects the runtime’s own `cublas_scaled_mm` path for that head. It uses a registration hook only during model construction. The embedding and the decoder stay unchanged. The output file name ends in `_fp8_cublas` and the manifest records the number of affected heads. We observed one. Keep this variant separate from the default TensorRT-LLM configuration.
 
 SGLang also supports Domino via its DFlash loader. The startup log should explicitly report the Domino rollout. This alternative uses the original BF16 draft weights.
 

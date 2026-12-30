@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+from contextlib import contextmanager
 from importlib.metadata import version
 from pathlib import Path
 
@@ -132,7 +133,28 @@ def sglang(path, length, *, domino=False, spine=None, head="bf16"):
     return f"s_nv_kv16_dspark_quantdraft{suffix}", settings, generate, model
 
 
-def tensorrt(path, length, *, head="bf16"):
+@contextmanager
+def cublas_head(lm_type, method):
+    """Select TRT-LLM's other FP8 GEMM only for the affected 151,936-way head."""
+    from torch.nn.modules.module import register_module_module_registration_hook
+
+    selected = set()
+
+    def configure(parent, name, module):
+        # Embedding inherits LMHead. Leave it and the rest of the model alone.
+        if (
+            type(module) is lm_type
+            and module.out_features == rival.VOCAB
+            and type(getattr(module, "quant_method", None)) is method
+        ):
+            module.enable_cuda_core = False
+            selected.add(id(module))
+
+    with register_module_module_registration_hook(configure):
+        yield selected
+
+
+def tensorrt(path, length, *, head="bf16", cublas=False):
     os.environ["TLLM_WORKER_USE_SINGLE_PROCESS"] = "1"
     from tensorrt_llm import LLM, SamplingParams
 
@@ -172,7 +194,19 @@ def tensorrt(path, length, *, head="bf16"):
         )
         for n in (32, 128, 512)
     }
-    model = LLM(**settings)
+    if cublas:
+        from tensorrt_llm._torch.modules.embedding import LMHead
+        from tensorrt_llm._torch.modules.linear import FP8QDQLinearMethod
+
+        with cublas_head(LMHead, FP8QDQLinearMethod) as changed:
+            model = LLM(**settings)
+        if not changed:
+            model.shutdown()
+            raise ValueError("Did not find the FP8 LM head")
+        settings["fp8_lm_head_backend"] = "cublas_scaled_mm"
+        settings["fp8_lm_head_count"] = len(changed)
+    else:
+        model = LLM(**settings)
 
     def generate(prompt, limit):
         result = model.generate(inputs=prompt, sampling_params=sampling[limit], use_tqdm=False)
@@ -188,6 +222,8 @@ def tensorrt(path, length, *, head="bf16"):
 
 
 def run(args):
+    if args.trt_fp8_cublas and (args.runtime != "tensorrt_llm" or args.lm_head != "fp8"):
+        raise ValueError("The cuBLAS override is specific to TensorRT-LLM with --lm-head fp8")
     if (args.domino or args.spine) and args.lm_head != "bf16":
         raise ValueError("These controls require the dense BF16 output projection")
     if (args.domino or args.spine) and args.runtime != "sglang":
@@ -200,10 +236,14 @@ def run(args):
             path, args.length, domino=args.domino, spine=args.spine, head=args.lm_head
         )
     else:
-        name, settings, generate, model = tensorrt(path, args.length, head=args.lm_head)
+        name, settings, generate, model = tensorrt(
+            path, args.length, head=args.lm_head, cublas=args.trt_fp8_cublas
+        )
     try:
         if args.lm_head != "bf16":
             name += "_head_" + args.lm_head
+            if args.trt_fp8_cublas:
+                name += "_cublas"
             target = checkpoint(path, args.lm_head)
             settings["head_export"] = json.loads((target / "head.json").read_bytes())
         settings.update(
@@ -231,6 +271,7 @@ if __name__ == "__main__":
     cli.add_argument("--out", type=Path, required=True)
     cli.add_argument("--groups", nargs="+", default=["instructions", "math"])
     cli.add_argument("--lm-head", choices=("bf16", "fp8", "nv4"), default="bf16")
+    cli.add_argument("--trt-fp8-cublas", action="store_true")
     cli.add_argument("--length", type=int, choices=(7, 11, 15), default=15)
     algorithm = cli.add_mutually_exclusive_group()
     algorithm.add_argument("--domino", action="store_true")

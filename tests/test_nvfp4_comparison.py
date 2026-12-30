@@ -830,3 +830,29 @@ def test_joint_vocabulary_includes_both_stops_and_a_large_successor(tmp_path):
         rival.selected(args)
     args.draft_vocab = 32768
     assert rival.name_for(args).endswith("_vocab_32768_joint")
+
+
+def test_trt_cublas_selection_only_applies_to_quantized_output_during_construction():
+    from torch import nn
+
+    from benchmarks.nvfp4.comparison import servers
+
+    class Method:
+        pass
+
+    class Head(nn.Module):
+        def __init__(self, width=rival.VOCAB, fn=Method):
+            super().__init__()
+            self.out_features, self.enable_cuda_core = width, True
+            self.quant_method = fn()
+
+    class Embedding(Head):
+        pass
+
+    m = nn.Module()
+    with servers.cublas_head(Head, Method) as selected:
+        m.output, m.embedding, m.lin, m.other = Head(), Embedding(), Head(512), Head(fn=object)
+    m.future = Head()
+    assert selected == {id(m.output)}
+    assert not m.output.enable_cuda_core
+    assert all(child.enable_cuda_core for child in (m.embedding, m.lin, m.other, m.future))
