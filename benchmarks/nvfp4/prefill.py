@@ -254,19 +254,26 @@ def _prompt(p, ids, *, packed=None, fuse=False, attention=None):
     return first
 
 
-def _upload(graph, stream):
-    """Move the executable to the device without running a throwaway prompt."""
-    if not hasattr(graph, "raw_cuda_graph_exec"):
-        graph.replay()
+def _prime_graphs(by_length, stream):
+    """Upload the captured graphs together and run the first one once."""
+    first, _ = next(iter(by_length.values()))
+    if not hasattr(first, "raw_cuda_graph_exec"):
+        for graph, _ in by_length.values():
+            graph.replay()
         return
     from cuda.bindings import runtime
 
-    (status,) = runtime.cudaGraphUpload(
-        runtime.cudaGraphExec_t(graph.raw_cuda_graph_exec()),
-        runtime.cudaStream_t(stream.cuda_stream),
-    )
-    if status != runtime.cudaError_t.cudaSuccess:
-        raise RuntimeError(f"Failed to upload prompt graph: {status}")
+    target = runtime.cudaStream_t(stream.cuda_stream)
+    for graph, _ in by_length.values():
+        handle = runtime.cudaGraphExec_t(graph.raw_cuda_graph_exec())
+        (status,) = runtime.cudaGraphUpload(handle, target)
+        if status != runtime.cudaError_t.cudaSuccess:
+            raise RuntimeError(f"Failed to upload prompt graph: {status}")
+
+    # On the 5090, even subsequent decode graphs took ~130 us longer per
+    # pass until the first uploaded prompt graph ran. Warming the uncaptured
+    # prompt or replaying other lengths did not recover that time.
+    first.replay()
 
 
 class PromptGraphs:
@@ -294,7 +301,9 @@ class PromptGraphs:
                 if pool is None:
                     pool = graph.pool()
                 self.by_length[n] = graph, token
-                _upload(graph, stream)
+            # The capture context synchronizes on entry. Queue the uploads
+            # after all captures so those synchronizations do not serialize them.
+            _prime_graphs(self.by_length, stream)
         stream.synchronize()
 
     def run(self, prompt):

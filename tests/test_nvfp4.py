@@ -381,21 +381,36 @@ def test_prompt_graphs_reject_unsupported_lengths_before_allocating():
         prefill.PromptGraphs(SimpleNamespace(prompt_gate=32), 15, 16)
 
 
+def test_prompt_graphs_replay_all_lengths_when_upload_is_unavailable():
+    from benchmarks.nvfp4 import prefill
+
+    calls = []
+    graphs = {n: (SimpleNamespace(replay=lambda n=n: calls.append(n)), None) for n in (18, 17, 16)}
+    prefill._prime_graphs(graphs, None)
+    assert calls == [18, 17, 16]
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 def test_prompt_graphs_require_exact_length_and_read_the_current_input(monkeypatch):
     from benchmarks.nvfp4 import prefill
 
     warmups = []
+    runs = torch.zeros(20, device="cuda", dtype=torch.int)
 
     def tiny(p, ids, *, fuse=False, packed=None, attention=None):
         if not torch.cuda.is_current_stream_capturing():
             warmups.append(ids.size(1))
+        runs[ids.size(1)].add_(1)
         return ids[0].sum() + (1000 if fuse else 0) + (10 if attention is not None else 0)
 
     monkeypatch.setattr(prefill, "_prompt", tiny)
     p = SimpleNamespace(prompt_gate=32)
     p.prompt_graphs = prefill.PromptGraphs(p, 16, 18)
     assert warmups == [18]
+    # Capture records work without executing it. The first graph must
+    # also run once before traffic, even if every graph was uploaded.
+    uploads = hasattr(torch.cuda.CUDAGraph, "raw_cuda_graph_exec")
+    assert runs[16:19].tolist() == ([0, 0, 2] if uploads else [1, 1, 2])
     for count, token in [(16, 3), (18, 5), (17, 9), (16, 4), (17, 6), (19, 2), (15, 7)]:
         expected = token * count + (1000 if 16 <= count <= 18 else 0)
         assert prefill.prefill(p, [token] * count) == expected

@@ -319,7 +319,9 @@ Use the **same fit** in both runs. Compare pass counts and time per pass separat
 
 Check all stored KV values against the FP8 control, then compare first-token times, full replies, stop IDs and pass lengths across the two policies. Each request fills an empty logical cache.
 
-Before timing, warm the largest length once. Capture each exact shape in descending order and [upload its CUDA graph](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__GRAPH.html) on the capture stream. A single request uses the shared memory pool at a time. Read its token before replaying another graph. The [setup measurements](diagnostics/README.md#memory-and-prefill) include this cost.
+Warm the largest input once and capture the exact shapes in descending order. Queue the [CUDA graph uploads](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__GRAPH.html) on the capture stream after all captures. Then replay the first uploaded graph once. The graphs share a memory pool, so run one at a time and read its token before replaying another graph. The [setup measurements](diagnostics/README.md#memory-and-prefill) include this cost.
+
+**Compare startup changes in separate processes.** On this RTX 5090, leaving the first uploaded prompt graph unexecuted added about 130 µs to each later decode pass, even for other prompt lengths. Running that graph once restored the faster timing across the process. Moving a different length to the front moved the effect with it. Interleaving both startup paths inside one process hid the difference.
 
 In each fused graph, layer 36 writes the full prompt KV cache. Only the final query reads that cache. Its output passes through the attention output projection, residual connections and MLP. The draft already has all its features from earlier layers. The full-row path remains the control. Check the first token as well as KV because a different reduction order could change a close decision.
 
