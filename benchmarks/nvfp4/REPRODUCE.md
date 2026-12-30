@@ -150,12 +150,18 @@ for offset in 0 1; do
     "${run[@]}" --suite mix --policies lean4 stripe4 ahead4 \
         --offset "$offset" --out "$work/ahead-$offset.json"
 done
+"$py" -m benchmarks.nvfp4.diagnostics.frontier "${paths[@]}" --policy ahead4 \
+    --out "$work/ahead-frontier.json" "$work/ahead-0.json"
 "$py" -m benchmarks.nvfp4.profile "${paths[@]}" --policies ahead4 \
     --out "$work/ahead-profile.json" -- "$work/ahead-0.json"
 "$py" -m benchmarks.nvfp4.bandwidth "${paths[@]}" --policy ahead4 --out "$work/ahead-bw.json"
 "$py" -m benchmarks.nvfp4.diagnostics.reuse "${paths[@]}" \
     --bandwidth "$work/ahead-bw.json" --out "$work/ahead-reuse.json"
 ```
+
+The [adaptive replay](diagnostics/frontier.py) records all three pricing choices after every output prefix. It checks the 32-slot timeline against each live pass, including prompt copies. For a missed continuation, it finds the correct child under the **matched parent** and asks whether 16 or 32 more slots would include it. An ID can also be missing from the 128 candidates or from the entire draft vocabulary.
+
+The `one_more` estimates ask what would happen if we recovered one additional token on a fraction of those misses. After each change, the replay follows the new prefix and chooses the pricing rule from the new pass length. It holds each request's mean time per pass fixed. The break-even column gives the extra time each new pass could cost before losing the gain. This is a budget for an experiment. Only live runs measure its actual speed.
 
 - `fused_draft4` combines the attention residual with RMSNorm, packs the output of SwiGLU directly into the down projection and adds the MLP residual when computing [DSpine's normalized features](spine.py). The residual stream still rounds to BF16 at the same points. The draft and target use different activation scale rules.
 - `packed4` also checks the [weight scale bytes](matrix.py) before graph capture. If the first two bits of **every** scale in a matrix are `01`, store only the other six. A pair of tiles takes 96 bytes of scale data in place of 128. The [load routine](scale_bits.cuh) restores the original E4M3 bits in registers. A single outlier keeps the entire matrix in the ordinary format. This changes neither the four-bit weights nor the values used by the tensor cores.
