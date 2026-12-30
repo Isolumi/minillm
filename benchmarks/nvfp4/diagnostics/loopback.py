@@ -18,11 +18,13 @@ import torch
 import uvicorn
 
 from benchmarks.forktree.data import cases
+from benchmarks.forktree.native import CONTEXT
 from minillm.runner import Runner
 
 from ..benchmark import POLICIES, capture_spine, configure, prepare_engine, spine_parser
 from ..comparison.protocol import STOPS, sequence, validate
-from .footprint import shrink
+from ..runtime import shrink
+from .footprint import mark
 from .frontend import reconstruct
 
 
@@ -180,11 +182,9 @@ def replay(args, client, server, runner):
     }
 
 
-@torch.inference_mode()
-def run(args):
-    if args.local or "minillm.server" in sys.modules or args.out.exists():
-        raise ValueError("Run separately with calibrated weights and a fresh output path")
-    args.policies = [args.policy]
+@contextmanager
+def prepared(args):
+    """Borrow the benchmark model for ablations on previous policies."""
     base, weights = prepare_engine(args)
     p = base.depth
     del base, weights
@@ -197,22 +197,92 @@ def run(args):
         # process uses an alternative runner when importing the server.
         with (
             patch.object(Runner, "from_pretrained", return_value=runner),
-            patch.dict(os.environ, MINILLM_MODEL_PATH=str(args.model)),
+            patch.dict(
+                os.environ,
+                MINILLM_MODEL_PATH=str(args.model),
+                MINILLM_BACKEND="minillm",
+            ),
         ):
             from minillm import server
-        with connection(server.app) as client:
-            if args.prompt is None:
-                data = replay(args, client, server, runner)
-            else:
-                request(client, server, runner, "What is one plus one?", 8)
-                data = request(client, server, runner, args.prompt, args.limit)
-                print(data["text"])
-        data["policy"] = args.policy
-        with args.out.open("x") as f:
-            json.dump(data, f, allow_nan=False, indent=2)
-            f.write("\n")
+        yield server, runner, {}
     finally:
         p.close()
+
+
+@contextmanager
+def deployed(args):
+    """Use the actual server loader. Only wrap its timing boundary."""
+    from ..runtime import POLICY, NVFP4Runner
+
+    if args.policy != POLICY:
+        raise ValueError(f"The NVFP4 server uses {POLICY}")
+    torch.cuda.reset_peak_memory_stats()
+    start = time.perf_counter()
+    with patch.dict(
+        os.environ,
+        MINILLM_MODEL_PATH=str(args.model),
+        MINILLM_BACKEND="nvfp4",
+        MINILLM_CONTEXT_LENGTH=str(CONTEXT),
+        MINILLM_FORK_WORK=str(args.fork),
+        MINILLM_PCTREE_WORK=str(args.pctree),
+        MINILLM_NVFP4_WORK=str(args.work),
+    ):
+        from minillm import server
+
+    runner = server.engine.runner
+    if not isinstance(runner, NVFP4Runner):
+        raise TypeError("Expected the deployed NVFP4 backend")
+    try:
+        torch.cuda.synchronize()
+        startup = time.perf_counter() - start
+        memory = mark()
+        generate = runner.generate_with_stats
+
+        def timed(prompt, limit):
+            start = time.perf_counter()
+            ids, info = generate(prompt, limit)
+            timed.last = (
+                prompt,
+                limit,
+                ids,
+                info,
+                (time.perf_counter() - start) * 1000,
+            )
+            return ids, info
+
+        with patch.object(runner, "generate_with_stats", timed):
+            yield (
+                server,
+                timed,
+                {
+                    "backend": "nvfp4",
+                    "server_load_seconds": startup,
+                    "memory_after_load": memory,
+                },
+            )
+    finally:
+        runner.close()
+
+
+@torch.inference_mode()
+def run(args):
+    if args.local or "minillm.server" in sys.modules or args.out.exists():
+        raise ValueError(
+            "Run separately with calibrated weights and a fresh output path"
+        )
+    args.policies = [args.policy]
+    loader = deployed if args.deployed else prepared
+    with loader(args) as (server, runner, stats), connection(server.app) as client:
+        if args.prompt is None:
+            data = replay(args, client, server, runner)
+        else:
+            request(client, server, runner, "What is one plus one?", 8)
+            data = request(client, server, runner, args.prompt, args.limit)
+            print(data["text"])
+    data.update(stats, policy=args.policy)
+    with args.out.open("x") as f:
+        json.dump(data, f, allow_nan=False, indent=2)
+        f.write("\n")
 
 
 if __name__ == "__main__":
@@ -221,5 +291,8 @@ if __name__ == "__main__":
     mode.add_argument("--trial", type=Path)
     mode.add_argument("--prompt")
     cli.add_argument("--limit", type=int, default=128)
+    cli.add_argument(
+        "--deployed", action="store_true", help="Use MINILLM_BACKEND=nvfp4"
+    )
     with torch.cuda.stream(torch.cuda.Stream()):
         run(cli.parse_args())

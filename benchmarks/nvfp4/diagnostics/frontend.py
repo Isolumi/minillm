@@ -92,7 +92,7 @@ def main(args):
         raise ValueError("Run the frontend diagnostic in its own process")
     with (
         patch.object(Runner, "from_pretrained", return_value=runner),
-        patch.dict(os.environ, MINILLM_MODEL_PATH=str(DEFAULT_MODEL)),
+        patch.dict(os.environ, MINILLM_MODEL_PATH=str(DEFAULT_MODEL), MINILLM_BACKEND="minillm"),
     ):
         from minillm import server
     data = cases(args.fork, DEFAULT_MODEL)

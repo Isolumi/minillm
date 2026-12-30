@@ -1,6 +1,6 @@
 # MiniLLM
 
-MiniLLM runs Qwen3-8B on a single RTX 5090. The HTTP API, [runnable guide examples](guide/README.md) and generation benchmark share one [greedy runner](minillm/runner.py) and [model implementation](minillm/model.py). The default engine uses FP16, PyTorch scaled dot-product attention and a contiguous KV cache per layer. Transformers loads the checkpoint and provides the independent verification pass.
+MiniLLM runs Qwen3-8B on a single RTX 5090. The default HTTP API, [runnable guide examples](guide/README.md) and generation benchmark share one [greedy runner](minillm/runner.py) and [model implementation](minillm/model.py). The default engine uses FP16, PyTorch scaled dot-product attention and a contiguous KV cache per layer. Transformers loads the checkpoint and provides the independent verification pass.
 
 See the [guide overview](docs/00-inference-guide.md) for the optimization roadmap.
 
@@ -25,9 +25,13 @@ The server listens at `http://127.0.0.1:8123`. Qwen’s chat template runs with 
 | `MINILLM_MODEL_NAME` | Directory name | Model ID accepted by the API |
 | `MINILLM_CONTEXT_LENGTH` | 4,096 for MiniLLM | Combined prompt and output budget. The server reserves 576 MiB of KV buffers at this setting. Stay within the checkpoint and GPU memory limits. |
 | `MINILLM_RMSNORM` | `triton` on SM120, `eager` elsewhere | Choose the normalization kernel for the MiniLLM runner. |
-| `MINILLM_BACKEND` | `minillm` | Select `transformers` for another compatible causal LM or a reference run. That backend uses the checkpoint context limit by default. |
+| `MINILLM_BACKEND` | `minillm` | Select `transformers` for a compatible causal LM or a reference run. Select `nvfp4` for the experimental RTX 5090 server below. |
 
 For the previous SmolLM2 setup, run `MINILLM_BACKEND=transformers MINILLM_MODEL_PATH=models/smollm2-1.7b-instruct .venv/bin/python main.py`.
+
+### Experimental RTX 5090 server
+
+Once the [native libraries, calibrated Qwen weights and DSpine draft](benchmarks/nvfp4/REPRODUCE.md#run-the-http-server) are ready, use `MINILLM_BACKEND=nvfp4 .venv/bin/python main.py`. This runs the same 32-slot speculative decoder as the `prompt_tiles4` benchmark. It accepts one request at a time, with up to 1,152 tokens for the prompt and output combined. Quantization and the reduced vocabulary projection can change which tokens Qwen selects. Use the default backend for the FP16 reference.
 
 ## Verify and measure
 

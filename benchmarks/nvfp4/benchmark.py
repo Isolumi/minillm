@@ -247,7 +247,8 @@ def stream_draft(p, cfg, layouts=None):
                 mat.stage_draft()
     p.feature4 = p.feature4.streamed()
     p.context4 = p.context4.streamed()
-    p.draft_head4 = p.draft_head4.streamed()
+    if p.draft_head4 is not None:
+        p.draft_head4 = p.draft_head4.streamed()
 
 
 def configure(p, name, *, draft=True, graph_factory=PromptGraphs):

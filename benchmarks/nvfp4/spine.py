@@ -515,7 +515,7 @@ class Draft:
         p.search.plan(p.buf, ids, scores, bias, p.tree, query=query)
 
 
-def install(base, work, *, fit=False):
+def install(base, work, *, fit=False, lib=None):
     path = work / "spine"
     for file, sha in HASHES.items():
         verify(path / file, sha)
@@ -530,7 +530,8 @@ def install(base, work, *, fit=False):
     p = copy.copy(base)
     p.install_backbone(raw, 16)
     p.buf = torch.full((1, WIDTH), p.mask, device="cuda", dtype=torch.long)
-    lib = base.feature4.lib
+    if lib is None:
+        lib = base.feature4.lib
     p.draft_blocks = []
     for i in range(5):
 

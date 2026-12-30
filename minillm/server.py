@@ -1,5 +1,6 @@
 import os
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from uuid import uuid4
 
@@ -9,7 +10,6 @@ from minillm.inference import (
     ContextLimitExceeded,
     InferenceEngine,
 )
-from minillm.tokenizer import DEFAULT_MODEL
 from minillm.responses import ResponseStore, StoredResponse
 from minillm.schemas import (
     CreateResponseRequest,
@@ -18,6 +18,7 @@ from minillm.schemas import (
     ResponseOutputText,
     ResponseUsage,
 )
+from minillm.tokenizer import DEFAULT_MODEL
 
 MODEL_PATH = os.environ.get("MINILLM_MODEL_PATH", str(DEFAULT_MODEL))
 BACKEND = os.environ.get("MINILLM_BACKEND", "minillm")
@@ -25,7 +26,16 @@ CAPACITY = os.environ.get("MINILLM_CONTEXT_LENGTH")
 MODEL_NAME = os.environ.get("MINILLM_MODEL_NAME", Path(MODEL_PATH).name)
 MODEL_CREATED = int(time.time())
 
-app = FastAPI()
+
+@asynccontextmanager
+async def lifespan(app):
+    try:
+        yield
+    finally:
+        engine.close()
+
+
+app = FastAPI(lifespan=lifespan)
 response_store = ResponseStore(max_responses=128)
 engine = InferenceEngine(
     MODEL_PATH, backend=BACKEND, capacity=int(CAPACITY) if CAPACITY is not None else None,

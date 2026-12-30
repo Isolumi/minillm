@@ -2,7 +2,7 @@
 
 **Speed up Qwen first.** The FP8 [DSpark + PCTree prototype](../pctree/) spends about four fifths of each decode pass verifying the proposed tokens. Reading the feed-forward weights and multiplying by them takes half the pass on its own. We changed the target and draft separately to check that the diagnosis predicted a real speedup.
 
-This is a batch-one, greedy Qwen3-8B experiment on one RTX 5090 with a 1,152-token context limit. The [HTTP server](../../minillm/runner.py) still runs the FP16 implementation. [Build, run and grade the experiments](REPRODUCE.md).
+This is a batch-one, greedy Qwen3-8B experiment on one RTX 5090 with a 1,152-token context limit. The [HTTP server](../../minillm/server.py) defaults to FP16. You can also [serve the experimental decoder](REPRODUCE.md#run-the-http-server). [Build, run and grade the experiments](REPRODUCE.md).
 
 ## Which change matters most?
 

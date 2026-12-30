@@ -17,6 +17,7 @@ from benchmarks.forktree.engine import REQUEST
 from ..benchmark import POLICIES, capture_spine, configure, prepare_engine, spine_parser
 from ..comparison.protocol import sequence, validate
 from ..prefill import PromptGraphs, _prompt
+from ..runtime import shrink
 
 
 def mark():
@@ -32,19 +33,6 @@ def mark():
         "device_free_bytes": free,
         "device_total_bytes": total,
     }
-
-
-def shrink(p):
-    # Only a fitted DSpine model with the reduced target output path
-    # and a tiled prompt path can run without the control weights.
-    if not (p.tiled and p.spine is not None and p.basis and p.target4 and p.draft4 and p.deferred):
-        raise ValueError("Expected the fitted DSpine configuration")
-    # The scoring path consults head4.lib. Its full-weight projection
-    # is unreachable once the reduced basis is installed.
-    p.head4 = p.basis[1]
-    p.draft_head4 = p.dhead = p.cross = None
-    for layer in p.dlayers:
-        layer.qkv = layer.out = layer.gate_up = layer.down = None
 
 
 def payback(seconds, total, timings):

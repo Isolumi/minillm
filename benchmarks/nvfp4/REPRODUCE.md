@@ -550,6 +550,26 @@ Once the weights and both draft fits are ready, [measure a single request](measu
 
 Each policy gets a warmup. The timed runs rotate which policy goes first. The timer starts with formatted token IDs and ends when generation completes. Throughput counts visible tokens. An end token can take a pass and adds no visible text. Agreement compares the token IDs and stopping decision with the first policy. A two-token cap leaves at most one decode decision, so use a longer answer to measure draft acceptance.
 
+### Run the HTTP server
+
+The [NVFP4 backend](runtime.py) runs `prompt_tiles4` in the existing Responses API. Prepare the artifacts above through [the short prefill check](#shorten-prefill-for-common-prompt-lengths). The server only reads local artifacts. It uses the pinned Qwen3-8B checkpoint, the DSpine checkpoint and the vocabulary selected from DSpark. It skips loading the DFlash and DSpark transformer layers. The prompt graphs and decoder share one cache, so use one process per GPU.
+
+```bash
+export MINILLM_FORK_WORK="$fork" MINILLM_PCTREE_WORK="$tree" MINILLM_NVFP4_WORK="$work"
+MINILLM_BACKEND=nvfp4 "$py" main.py
+```
+
+Use the [same request format](../../README.md#responses-api). The combined budget includes chat formatting and the requested output allowance. The default and maximum are both 1,152 tokens. Set `MINILLM_CONTEXT_LENGTH` lower to enforce a smaller limit. The API counts a stop token in completion usage. The benchmark reports visible tokens per second and excludes the stop from the numerator. Each request is greedy. The reduced output projection and four-bit weights can change replies from FP16.
+
+Stop the server before benchmarking. To test the real loader in an isolated process, run the following command with the `tiles.json` trial from the prefill check.
+
+```bash
+"$py" -m benchmarks.nvfp4.diagnostics.loopback "${paths[@]}" --deployed \
+    --policy prompt_tiles4 --trial "$work/tiles.json" --out "$work/http.json"
+```
+
+The test checks every prompt ID, generated token, stop and accepted path. It sends HTTP over a private Unix socket and includes request parsing, tokenization, generation and response decoding. The load timer covers the server import and model setup after the benchmark process has initialized CUDA. It excludes process startup and the first client request. Neither the server nor the benchmark requires a listening TCP port for this test.
+
 ### Separate shortlist misses from ranking mistakes
 
 Run the [offline replay](diagnostics/shortlist.py) on a saved 32-slot trial. It verifies the emitted sequence, stop decision, pass boundaries and prompt lookups before comparing scenarios.
