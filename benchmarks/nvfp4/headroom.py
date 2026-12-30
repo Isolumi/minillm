@@ -164,6 +164,15 @@ def audit(args):
             print(g, stats(results[g]), flush=True)
     finally:
         engine.close()
+    if getattr(args, "paths", None):
+        raw = {
+            "policy": policy,
+            "trial_sha": hashlib.sha256(blob).hexdigest(),
+            "prompt_lengths": {k: [len(r["prompt"]) for r in inputs[k]] for k in results},
+            "traces": {k: [trace for trace, _ in records] for k, records in results.items()},
+        }
+        with args.paths.open("x") as f:
+            json.dump(raw, f, separators=(",", ":"))
     results["mix"] = [entry for group in results.values() for entry in group]
     groups = {}
     for name, records in results.items():
@@ -203,6 +212,7 @@ if __name__ == "__main__":
         default="both4",
     )
     cli.add_argument("trial", type=Path)
+    cli.add_argument("--paths", type=Path, help="Save per-prefix slot indices for joint replay")
     cli.add_argument("--widths", type=Path, help="Optional output from diagnostics.widths")
     args = cli.parse_args()
     args.out.write_text(json.dumps(audit(args), indent=2) + "\n")

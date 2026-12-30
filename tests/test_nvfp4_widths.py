@@ -172,3 +172,44 @@ def test_large_tree_reserves_warmup_space_without_changing_timed_limits(tmp_path
         warmup_limit=96,
     )
     assert calls == [(1024, 96), (2, 512)]
+
+
+def test_joint_replay_charges_the_entire_path_and_forces_prompt_copy_width():
+    from benchmarks.nvfp4.diagnostics.routing import choose, walk
+
+    left = [([1], 0), ([], 0), ([], 0), ([], 2), ([], 0)]
+    right = [([], 0), ([32], 0), ([1], 0), ([], 2), ([], 0)]
+    prices = [{32: [1.0] * 5, 64: [1.1] * 5}, {32: [1.05] * 5, 64: [1.1] * 5}]
+    assert walk(left, 32) == [2, 1, 2]
+    assert walk(right, 32) == [1, 1, 2, 1]
+    assert walk(right, 64) == [1, 2, 2]
+    cost, counts = choose([left, right], prices, (32, 64))
+    assert cost == pytest.approx(3)
+    assert counts == {"quick4_32": 3}
+    # End the first pass where only the other proposer is strong.
+    right[2] = ([1, 32], 0)
+    cost, counts = choose([left, right], prices, (32, 64))
+    assert cost == pytest.approx(2.1)
+    assert counts == {"quick4_32": 1, "spine4_64": 1}
+    with pytest.raises(ValueError, match="Prompt-copy"):
+        choose([left, [([], 0)] * 5], prices, (32,))
+
+
+def test_draft_replay_keeps_the_observed_width_32_wall_time():
+    from benchmarks.nvfp4.diagnostics.routing import study
+
+    trace = [([1], 0), ([], 0), ([], 0)]
+    row = {
+        "index": 1,
+        "output_ids": [3, 2, 1],
+        "terminal_id": 151645,
+        "block_lengths": [2, 1],
+        "ttft_ms": 1.0,
+        "total_ms": 9.0,
+    }
+    record = ([trace, trace], [row, row], 1)
+    results = study([record], {32: [1.0, 2.0, 3.0, 4.0]})
+    assert results["tokens_s"]["oracle_joint"] == pytest.approx(3000 / 9)
+    assert results["oracle_decisions_per_pass"]["oracle_draft"] == 1.5
+    with pytest.raises(ValueError, match="identical"):
+        study([([trace, trace], [row, {**row, "terminal_id": 151643}], 1)], {32: [3.0] * 4})
