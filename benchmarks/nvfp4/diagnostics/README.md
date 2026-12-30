@@ -225,3 +225,13 @@ Compare `both-split` to `long-split` to isolate the proposal change. Check all r
 ### Check how sensitive the long-prompt result is to the examples
 
 Eight twelve-key queries give only eight independent observations at each length. To check another 64, add `--longest 8192 --extra-queries 64` to the `span stage`, `span run`, `span report` and `diagnostics.prefill4` commands. Use fresh result paths. For `span rival`, pass the new staged file and the same length. This tests just the twelve-key cases at the selected length and starts with new query seeds after the first eight. Keep all twelve positions together when resampling queries.
+
+## Could zeros save a weight read?
+
+```bash
+probe diagnostics.density density "$work/change-draft.json"
+```
+
+[Density](density.py) counts both signs of four-bit zero and the fraction of groups that already have at least two zeros per four weights. It also inspects the actual packed input to each down projection in the same 64 passes as the kernel profile.
+
+A column of the down projection is shared by all 32 rows. To skip a whole 64-channel tile exactly, every input activation in those channels has to be zero for every row. Compare that fraction with what one would see by looking only at the root or by knowing the accepted path in advance. The one-percent column of the report allows deleting groups up to one percent of the layer's total squared input norm. This is a measure of concentration. Any approximate pruning still needs speed and quality measurements.
