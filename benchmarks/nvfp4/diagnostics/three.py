@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import torch
 from safetensors.torch import load_file, save_file
 
-from benchmarks.forktree.benchmark import evaluate
+from benchmarks.forktree.benchmark import SUITES, evaluate
 from benchmarks.forktree.data import cases
 from benchmarks.forktree.diagnostics.causal import predictions
 from benchmarks.forktree.engine import FP, REQUEST
@@ -40,71 +40,106 @@ PLANS = {
 }
 
 
-def pair_tiles(bits, name, striped):
+def pair_tiles(bits, name, striped, *, size=512):
     """Match the gate/up or down column pair read by one thread block."""
-    if bits.dtype != torch.uint8 or not bits.is_contiguous():
-        raise ValueError("Expected contiguous E2M1 bytes")
-    if name == "gate_up" and bits.shape == (1536, 64, 512) and not striped:
-        return bits.view(2, -1, 512).transpose(0, 1)
-    if name == "down" and bits.shape == (256, 192, 512):
+    if size not in (64, 512) or bits.dtype != torch.uint8 or not bits.is_contiguous():
+        raise ValueError("Expected contiguous E2M1 or scale bytes")
+    if name == "gate_up" and bits.shape == (1536, 64, size) and not striped:
+        return bits.view(2, -1, size).transpose(0, 1)
+    if name == "down" and bits.shape == (256, 192, size):
         if striped:
-            return bits.view(-1, 2, 512)
-        return bits.view(128, 2, 192, 512).transpose(1, 2).reshape(-1, 2, 512)
+            return bits.view(-1, 2, size)
+        return bits.view(128, 2, 192, size).transpose(1, 2).reshape(-1, 2, size)
     raise ValueError("Expected a Qwen MLP projection")
 
 
-def unpack(packed):
-    """Invert the two load planes, including the negative-zero remapping."""
+def unpack(packed, *, tables=None):
+    """Invert the two load planes and reconstruct the calibrated E2M1 bytes."""
     lo = packed[:, :128].reshape(-1, 32, 2, 2, 4).transpose(1, 2)
     a, b = lo.unbind(3)
     c = packed[:, 128:].reshape(-1, 32, 2, 4).transpose(1, 2)
     d = ((a & 0x44) >> 2) | ((b & 0x44) >> 1) | ((c & 0x44) << 1)
     u = torch.stack((a, b, c, d), 3) & 0xBB
+    if tables is not None:
+        if tables.dtype != torch.uint8 or tables.shape != (packed.shape[0], 2, 64):
+            raise ValueError("Expected one table selector per group of 16 weights")
+        # Scale layout is row % 8, row // 8, group // 2, group % 2.
+        # Operand bytes interleave halves of the row and column groups.
+        alt = tables.reshape(-1, 8, 2, 2, 2).permute(0, 1, 4, 3, 2) >= 128
+        u = u.view(-1, 8, 2, 2, 2, 2, 4)
+        primary = u | (((u << 1) | ~(u << 2)) & 0x44)
+        correction = (~u & 0x11) * alt[:, :, :, None, :, :, None]
+        return (primary - correction).view(-1, 2, 512)
     minus_two = (u >> 1) & ~(u << 1) & ~(u << 2) & 0x44
     return (u | minus_two).view(-1, 2, 512)
 
 
-def pack(tiles):
+def pack(tiles, *, tables=None):
     """Keep three words of every four by using bit 2 of each E2M1 nibble."""
     if tiles.dtype != torch.uint8 or tiles.ndim != 3 or tiles.shape[1:] != (2, 512):
         raise ValueError("Expected pairs of 16 by 64 tiles")
-    a, b, c, d = tiles.reshape(-1, 2, 32, 4, 4).unbind(3)
+    values = tiles
+    if tables is not None:
+        # Primary magnitudes 4,1,6,7 and alternate 3,1,5,7 map to the
+        # same two-bit indices. The round trip rejects all other codes.
+        def encode(code):
+            return (code & 8) | (0, 1, 2, 0, 0, 2, 2, 3)[code & 7]
+
+        lut = torch.tensor(
+            [encode(i) | (encode(i >> 4) << 4) for i in range(256)],
+            device=tiles.device,
+            dtype=torch.uint8,
+        )
+        values = lut[tiles.int()]
+    a, b, c, d = values.reshape(-1, 2, 32, 4, 4).unbind(3)
     a = (a & 0xBB) | ((d & 0x11) << 2)
     b = (b & 0xBB) | ((d & 0x22) << 1)
     c = (c & 0xBB) | ((d & 0x88) >> 1)
     lo = torch.stack((a, b), 3).transpose(1, 2).reshape(-1, 128, 4)
     hi = c.transpose(1, 2).reshape(-1, 64, 4)
     packed = torch.cat((lo, hi), 1).contiguous()
-    if not torch.equal(unpack(packed), tiles):
+    if not torch.equal(unpack(packed, tables=tables), tiles):
         raise ValueError("Weight lies outside the eight calibrated E2M1 codes")
     return packed
 
 
-def native(work):
+def native(work, *, dual=False):
     lib = C.CDLL(str((work / "three.so").resolve()))
     p, i, f = C.c_void_p, C.c_int, C.c_float
-    lib.three_fit.argtypes = [p] * 6 + [i] * 5 + [f]
+    prefix = "dual" if dual else "three"
+    fit = getattr(lib, f"{prefix}_fit")
+    gate = getattr(lib, f"{prefix}_gate")
+    down = getattr(lib, f"{prefix}_down")
+    fit.argtypes = [p] * 6 + [i] * 5 + [f]
     lib.three_norm.argtypes = [i] + [p] * 7 + [f, p]
-    lib.three_gate.argtypes = [i] + [p] * 7 + [f, f]
-    lib.three_down.argtypes = [i] + [p] * 6 + [i, i, i, f]
-    return lib
+    gate.argtypes = [i] + [p] * 7 + [f, f]
+    down.argtypes = [i] + [p] * 6 + [i, i, i, f]
+    return SimpleNamespace(
+        three_fit=fit, three_norm=lib.three_norm, three_gate=gate, three_down=down
+    )
 
 
 def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def directory(work, dual):
+    return work / ("three-dual" if dual else "three")
+
+
 def refit(args, inputs):
     seq = calibration.samples(inputs, json.loads(args.dev.read_bytes()))
-    dest = args.work / "three"
+    dest = directory(args.work, args.dual)
+    solver = SimpleNamespace(feedback=native(args.work, dual=args.dual).three_fit)
     dest.mkdir(exist_ok=False)
-    solver = SimpleNamespace(feedback=native(args.work).three_fit)
     files = {}
 
     def observe(index, name, x, _positions, weight):
         if name not in MLP:
             return
-        bits, scales, scale = calibration.fit(solver, x, weight, max_code=1.5)
+        bits, scales, scale = calibration.fit(
+            solver, x, weight, max_code=6 if args.dual else 1.5
+        )
         path = dest / f"{index}.{name}.safetensors"
         save_file({"bits": bits.cpu(), "scales": scales.cpu(), "global": scale}, path)
         files[path.name] = sha(path)
@@ -120,36 +155,48 @@ def refit(args, inputs):
         "tokens": sum(map(len, seq)),
         "files": files,
     }
+    if args.dual:
+        manifest["dual"] = True
     (dest / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
 
-def load_matrix(source, path, name):
+def load_matrix(source, path, name, *, dual=False):
     data = load_file(path, device="cuda")
     pair = data["bits"], data["scales"]
     scale = data["global"].item()
     if (
         not source.adaptive
         or source.rows != 32
-        or scale != source.weight_scale * 4
+        or scale != source.weight_scale * (1 if dual else 4)
         or any(
             a.shape != b.shape or a.dtype != b.dtype for a, b in zip(pair, source.w, strict=True)
         )
     ):
         raise ValueError(f"Unexpected projection or range at {path.name}")
     m = source.streamed(parallel=name == "down")
+    flagged = None
     m.w = pair
     m.weight_scale = scale
-    m.compact_scales()
+    if dual:
+        flagged = pair[1]
+        positive = flagged & 127
+        if not bool(((positive > 0) & (positive < 127)).all()):
+            raise ValueError("Expected finite nonzero scales")
+        m.w = pair[0], positive
+    else:
+        m.compact_scales()
     if name == "down" and m.scale_bits == 6:
         m.stripe_down()
     m.prefetch_gate = name == "gate_up"
     m.stage_verifier()
-    return m
+    return m, flagged
 
 
-def compress(source, name, lib):
+def compress(source, name, lib, flagged=None):
     m = copy.copy(source)
-    m.w = pack(pair_tiles(m.w[0], name, m.striped)), m.w[1]
+    tables = pair_tiles(flagged, name, False, size=64) if flagged is not None else None
+    packed = pack(pair_tiles(m.w[0], name, m.striped), tables=tables)
+    m.w = packed, m.w[1] if flagged is None else flagged
     if name == "gate_up":
         m.lib = SimpleNamespace(
             gate_rms=m.lib.gate_rms, staged_norm=lib.three_norm, staged_gate=lib.three_gate
@@ -175,11 +222,15 @@ def check_layer(full, small, i):
         raise ValueError(f"Repacked MLP differs from its four-bit representation in layer {i}")
 
 
-def load_blocks(base, work):
-    lib = native(work)
-    path = work / "three"
+def load_blocks(base, work, *, dual=False):
+    lib = native(work, dual=dual)
+    path = directory(work, dual)
     manifest = json.loads((path / "manifest.json").read_bytes())
-    if manifest["samples"] != calibration.OUTPUT_SHA or manifest["revision"] != REQUEST["revision"]:
+    if (
+        manifest["samples"] != calibration.OUTPUT_SHA
+        or manifest["revision"] != REQUEST["revision"]
+        or manifest.get("dual", False) is not dual
+    ):
         raise ValueError("Incompatible three-bit calibration")
     blocks = []
     for i, block in enumerate(base.target_blocks):
@@ -188,9 +239,9 @@ def load_blocks(base, work):
             file = path / f"{i}.{name}.safetensors"
             if sha(file) != manifest["files"][file.name]:
                 raise ValueError(f"Checksum mismatch for {file.name}")
-            matrix = load_matrix(getattr(block, name), file, name)
+            matrix, flagged = load_matrix(getattr(block, name), file, name, dual=dual)
             full.append(matrix)
-            small.append(compress(matrix, name, lib))
+            small.append(compress(matrix, name, lib, flagged))
         check_layer(full, small, i)
         blocks.append(small)
     return blocks
@@ -218,10 +269,21 @@ def settings(plan, q):
     }
 
 
-def replay(args, inputs, base, blocks):
-    raw = json.loads(args.replay.read_bytes())
-    if raw["environment"]["three_fit_sha"] != sha(args.work / "three/manifest.json"):
-        raise ValueError("Expected the same fitted weights")
+def read_trial(path, work, dual):
+    raw = json.loads(path.read_bytes())
+    meta = raw["environment"]
+    if (
+        meta.get("dual_tables", False) is not dual
+        or meta["three_fit_sha"] != sha(directory(work, dual) / "manifest.json")
+        or meta["three_sha"] != sha(work / "three.so")
+    ):
+        raise ValueError("Expected the same three-bit implementation and fitted weights")
+    if set(raw["groups"]) != set(SUITES[raw["suite"]]):
+        raise ValueError("Incomplete three-bit trial")
+    return raw
+
+
+def replay(args, inputs, base, blocks, raw):
     control = copy.copy(base)
     bm.configure(control, CONTROL, draft=False)
     report = {}
@@ -247,7 +309,9 @@ def replay(args, inputs, base, blocks):
 @torch.inference_mode()
 def run(args):
     torch.manual_seed(5090)
-    inputs = cases(args.fork, args.model)
+    raw = read_trial(args.replay, args.work, args.dual) if args.replay else None
+    suite = raw["suite"] if raw else args.suite
+    inputs = cases(args.fork, args.model, remaining=suite == "fresh")
     if args.dev:
         verify_target(args.model)
         return refit(args, inputs)
@@ -260,9 +324,9 @@ def run(args):
     args.local = False
     base, weights = bm.prepare_engine(args, draft=not args.replay)
     try:
-        blocks = load_blocks(base, args.work)
-        if args.replay:
-            return replay(args, inputs, base, blocks)
+        blocks = load_blocks(base, args.work, dual=args.dual)
+        if raw:
+            return replay(args, inputs, base, blocks, raw)
         control = bm.variant(base, weights, CONTROL, args.pctree)
         runs = {CONTROL: control}
         for name in args.plans:
@@ -279,7 +343,8 @@ def run(args):
             extra_metadata={
                 "nvfp4_sha": bm.source_sha(),
                 "three_sha": sha(args.work / "three.so"),
-                "three_fit_sha": sha(args.work / "three/manifest.json"),
+                "three_fit_sha": sha(directory(args.work, args.dual) / "manifest.json"),
+                "dual_tables": args.dual,
             },
         )
     finally:
@@ -294,9 +359,13 @@ if __name__ == "__main__":
     )
     modes.add_argument("--replay", type=Path, help="Check every committed decision causally")
     cli.add_argument("--out", type=Path)
-    cli.add_argument("--suite", choices=("dev", "mix", "reserve"), default="mix")
+    cli.add_argument(
+        "--dual", action="store_true", help="Select one of two magnitude tables per group"
+    )
+    cli.add_argument("--suite", choices=("dev", "mix", "reserve", "fresh"), default="mix")
     cli.add_argument("--offset", type=int, default=0)
     choices = list(PLANS)[1:]
     cli.add_argument("--plans", nargs="+", choices=choices, default=choices)
+    args = cli.parse_args()
     with torch.cuda.stream(torch.cuda.Stream()):
-        run(cli.parse_args())
+        run(args)

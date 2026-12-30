@@ -4,7 +4,7 @@ The verifier spends most of its GPU time reading and applying Qwen's gate, up an
 
 There are two separate checks.
 
-1. **Change the weights.** Refit the selected matrices using the same 60 calibration prompts and continuations as the four-bit engine. Restrict each weight to one of eight levels between −2 and 1.5 in steps of 0.5, multiplied by its block scale. This changes the model. Measure throughput, task grades, agreement on fixed prefixes and exact replies separately.
+1. **Change the weights.** Refit the selected matrices using the same 60 calibration prompts and continuations as the four-bit engine. By default each weight uses one of eight levels between −2 and 1.5 in steps of 0.5, multiplied by its block scale. A second fit lets each group choose between two sets of eight levels. Both change the model. Measure throughput, task grades, agreement on fixed prefixes and exact replies separately.
 2. **Change the storage.** Remove one bit per weight and restore the eight levels in the GPU registers. The [loader](three.py) checks every repacked weight. Before timing, it also compares a complete MLP in each of the 36 layers against the same refit stored as ordinary FP4. The packed inputs, SwiGLU result, residual and output must all match bit for bit.
 
 ## Run it
@@ -23,6 +23,52 @@ done
 
 The benchmark rotates the run order for each prompt. It always includes `prompt_tiles4`, the four-bit control. Use `--plans kl12 all` to run only a subset alongside it. Replay scores the recorded sequences as linear causal chains, including the terminal decisions, and fails on a discrepancy. That checks the tree implementation against its own verifier. Compare with the original FP16 checkpoint separately for model quality.
 
+## Can each group choose its own eight values?
+
+The group scale is positive. Its unused sign bit can tell the loader which table to use for all 16 weights. Each weight still costs three bits, one for the sign and two for the magnitude index.
+
+| Scale sign bit | Index 0 | Index 1 | Index 2 | Index 3 |
+| --- | ---: | ---: | ---: | ---: |
+| 0 | 2 | 0.5 | 4 | 6 |
+| 1 | 1.5 | 0.5 | 3 | 6 |
+
+The [calibration kernel](../feedback.cu) tries 16 neighboring E4M3 scales with each table, including the error from earlier weights. It picks the lowest total squared error after applying the inverse activation factor. Ties favor the first table. The loader restores the FP4 magnitudes in registers, clears the selector from the scale and issues the same tensor core instructions. The selector requires keeping all eight scale bits. This rules out the six-bit scale layout used by some of the other matrices.
+
+Use `--dual` for **all three commands**, including replay. The two-table fit lives in `$work/three-dual`. The original fit lives in `$work/three`.
+
+```bash
+"${three[@]}" --dual --dev "$work/dev.json"
+for suite in mix reserve; do
+    file="$work/dual-$suite.json"
+    "${three[@]}" --dual --suite "$suite" --plans all kl36 --out "$file"
+    "${three[@]}" --dual --replay "$file" --out "$work/dual-$suite-check.json"
+done
+```
+
+For `all`, 5,435,817,984 weights take 2,038,431,744 bytes plus 339,738,624 scale bytes per pass. This is a payload calculation. It excludes activations, intermediate results, cache effects and the work of unpacking. In the actual calibration, 143,248,400 groups chose the second table.
+
+## Does the speedup preserve answers?
+
+In the initial 320 requests the two-table `all` plan ran at 1,708 visible tokens/s against 1,578 for the four-bit control. On the next 160 requests it ran at 1,615 against 1,495. That gain came with different answers. Across those 480 requests the three-bit model passed 404 tasks, the four-bit model passed 413 and the one-row FP16 reference passed 407. Only 20 three-bit responses matched FP16 exactly, including the stop token.
+
+To test a fixed choice again, run just `all` alongside the four-bit control. Swap which one starts each prompt in a second launch. Use the [independent grading environment](../REPRODUCE.md#grade-separately) and the corresponding FP16 trial.
+
+```bash
+suite=mix
+fp16="$work/fp16-full.json"
+for offset in 0 1; do
+    file="$work/paired-dual-$suite-$offset.json"
+    "${three[@]}" --dual --plans all --suite "$suite" --offset "$offset" --out "$file"
+done
+"${three[@]}" --dual --replay "$work/paired-dual-$suite-0.json" \
+    --out "$work/paired-dual-$suite-check.json"
+"$py" -m benchmarks.nvfp4.diagnostics.three_report --fork "$fork" --grader "$grade" \
+    --reference "$fp16" --out "$work/paired-dual-$suite-report.json" \
+    "$work/paired-dual-$suite-"{0,1}.json
+```
+
+For the separate held-out comparison, set `suite=fresh` and `fp16="$work/fp16-fresh.json"` before the loop. The [report](three_report.py) checks replies, stops, accepted lengths and prompt lookups before averaging times. It grades the additional math questions separately from throughput. The original four-bit decoder remains the primary candidate.
+
 ## Could we just pack the existing weights?
 
 Run the [code histogram](entropy.py) on the CPU with the **original four-bit** calibration.
@@ -31,7 +77,7 @@ Run the [code histogram](entropy.py) on the CPU with the **original four-bit** c
 "$py" -m benchmarks.nvfp4.diagnostics.entropy --work "$work" --out "$work/entropy.json"
 ```
 
-We counted 5,308,416 tiles in the MLP projections. Every tile used more than eight distinct values, even after merging positive and negative zero. Letting each group of 16 weights pick its own eight values covers 16.05% of groups, before accounting for the table itself. Only 90 of 339,738,624 groups already fit the fixed levels used by `three.cu`.
+We counted 5,308,416 tiles in the MLP projections. Every tile used more than eight distinct values, even after merging positive and negative zero. Letting each group of 16 weights pick its own eight values covers 16.05% of groups, before accounting for the table itself. Only 90 of 339,738,624 groups already fit the default fixed levels used by `three.cu`.
 
 The measured entropy was 3.846 bits per MLP weight after merging zeros, or 3.845 bits when coding adjacent pairs. At the latter rate the weight stream would shrink by 105 MB per pass. This estimate assumes independent pairs, free tables, free decoding and no alignment overhead. More complex dependencies could yield a different rate.
 

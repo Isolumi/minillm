@@ -1,7 +1,95 @@
+import copy
+import json
+
 import pytest
 import torch
 
-from benchmarks.nvfp4.diagnostics import three
+from benchmarks.forktree.data import digest
+from benchmarks.nvfp4.diagnostics import three, three_report
+
+
+def test_dual_comparison_keeps_prompt_cost_and_checks_paths_before_averaging():
+    prompts = {g: [{"index": 7, "prompt": [2]}] for g in three.SUITES["mix"]}
+    row = {
+        "index": 7,
+        "output_ids": [4, 5],
+        "terminal_id": 151645,
+        "total_ms": 6,
+        "ttft_ms": 1,
+        "block_lengths": [2],
+        "lookup_rounds": [0],
+    }
+    first = {
+        "environment": {
+            "three_fit_sha": "fit",
+            "three_sha": "kernel",
+            "nvfp4_sha": "model",
+            "dual_tables": True,
+            "model_revision": "qwen",
+        },
+        "suite": "mix",
+        "offset": 0,
+        "policies": dict.fromkeys(three_report.BOTH),
+        "groups": {
+            g: {
+                "input_sha": digest(batch),
+                "limit": 512,
+                "rows": {three.CONTROL: [row], "all": [dict(row, total_ms=2)]},
+            }
+            for g, batch in prompts.items()
+        },
+    }
+    ref = copy.deepcopy(first)
+    second = copy.deepcopy(first)
+    second["offset"] = 1
+    for g in prompts:
+        ref["groups"][g]["rows"] = {"reference": [row]}
+        second["groups"][g]["rows"]["all"][0]["total_ms"] = 4
+    data = three_report.collect([first, second], ref, prompts)
+    grades = {k: {g: [1] for g in prompts} for k in data}
+    score = three_report.compare(data, grades, list(prompts), timed=True)
+    assert score["relative"]["speedup"] == 2
+    assert score["all"]["agreement"]["identical_replies_and_stops"] == 2
+    assert "relative" not in three_report.compare(data, grades, list(prompts), timed=False)
+    with pytest.raises(ValueError, match="opposite offsets"):
+        three_report.collect([first, first], ref, prompts)
+    second["environment"]["three_fit_sha"] = "refit"
+    with pytest.raises(ValueError, match="same dual fit"):
+        three_report.collect([first, second], ref, prompts)
+    second["environment"]["three_fit_sha"] = "fit"
+    second["groups"]["math"]["rows"]["all"][0].update(block_lengths=[1, 1], lookup_rounds=[0, 0])
+    with pytest.raises(ValueError, match="Accepted path"):
+        three_report.collect([first, second], ref, prompts)
+
+
+@pytest.mark.parametrize("suite", ["dev", "mix", "reserve", "fresh"])
+def test_replay_uses_the_recorded_suite_and_fit(tmp_path, suite):
+    fit = tmp_path / "three-dual" / "manifest.json"
+    fit.parent.mkdir()
+    fit.write_text("fit")
+    native = tmp_path / "three.so"
+    native.write_bytes(b"kernel")
+    trial = tmp_path / "trial.json"
+    data = {
+        "suite": suite,
+        "groups": {group: {} for group in three.SUITES[suite]},
+        "environment": {
+            "three_fit_sha": three.sha(fit),
+            "three_sha": three.sha(native),
+            "dual_tables": True,
+        },
+    }
+    trial.write_text(json.dumps(data))
+    assert three.read_trial(trial, tmp_path, True) == data
+    with pytest.raises(ValueError, match="same three-bit"):
+        three.read_trial(trial, tmp_path, False)
+    trial.write_text(json.dumps({**data, "groups": {}}))
+    with pytest.raises(ValueError, match="Incomplete"):
+        three.read_trial(trial, tmp_path, True)
+    trial.write_text(json.dumps(data))
+    native.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="same three-bit"):
+        three.read_trial(trial, tmp_path, True)
 
 
 def test_three_bit_codes_eight_levels_all_pairs_and_lanes():
@@ -26,6 +114,33 @@ def test_three_bit_codes_eight_levels_all_pairs_and_lanes():
                 assert torch.equal(
                     packed[tile, 128 + lane * 2 + half], (c & 0xBB) | ((d & 0x88) >> 1)
                 )
+
+
+def test_alternate_tables_follow_the_scale_bytes_in_each_operand():
+    # Construct the CUDA calibration layout independently, one group at a time.
+    rng = torch.Generator().manual_seed(5090)
+    flags = torch.randint(2, (8, 64), generator=rng, dtype=torch.uint8)
+    tables = ((flags << 7) | 63).view(4, 2, 64)
+    codes = torch.tensor([[1, 4, 6, 7], [1, 3, 5, 7]], dtype=torch.uint8)
+    bits = torch.empty((8, 128, 4), dtype=torch.uint8)
+    for tile in range(8):
+        for row in range(16):
+            for group in range(4):
+                scale = row % 8 * 8 + row // 8 * 4 + group
+                offset = row % 8 * 16 + group % 2 * 8 + row // 8 + group // 2 * 2
+                magnitudes = codes[int(flags[tile, scale])]
+                signed = torch.cat((magnitudes, magnitudes | 8))
+                bits[tile, offset] = signed[::2] | (signed[1::2] << 4)
+                bits[tile, offset + 4] = signed[1::2] | (signed[::2] << 4)
+    tiles = bits.view(4, 2, 512)
+    packed = three.pack(tiles, tables=tables)
+    assert 4 * packed.nbytes == 3 * tiles.nbytes
+    assert torch.equal(three.unpack(packed, tables=tables), tiles)
+    tables[0, 0, 3] ^= 128
+    with pytest.raises(ValueError, match="eight"):
+        three.pack(tiles, tables=tables)
+    with pytest.raises(ValueError, match="selector"):
+        three.unpack(packed, tables=tables[:, :, :-1])
 
 
 @pytest.mark.parametrize("code", [4, 5, 6, 7, 8, 13, 14, 15])
