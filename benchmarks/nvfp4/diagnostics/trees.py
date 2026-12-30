@@ -220,7 +220,10 @@ def run(args):
 
 if __name__ == "__main__":
     cli = parser(__doc__)
-    supported = ["quick4", *(k for k in POLICIES if uses_spine(k))]
+    supported = [
+        "quick4",
+        *(k for k in POLICIES if uses_spine(k) and not POLICIES[k].get("compact_scales")),
+    ]
     cli.add_argument("--policy", choices=supported, default="quick4")
     cli.add_argument("--suite", choices=("dev", "mix"), default="mix")
     cli.add_argument("--offset", type=int, default=0)

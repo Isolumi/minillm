@@ -63,6 +63,40 @@ def _require(x, shape, types=(FP, BF)):
         raise ValueError("Packed projections require aligned contiguous inputs")
 
 
+def pack_six(scales, n, k):
+    """Store E4M3 bytes losslessly or keep the whole matrix in its original layout.
+
+    Each pair of tiles contains 16 groups of 8 bytes. The first four bytes
+    of a group keep their low six bits and take two bits from the other
+    four. One extra nibble per pair of bytes holds the remaining bits.
+    The CUDA kernel restores the constant 01 prefix of every scale.
+    """
+    if (
+        (n, k) not in COMMON
+        or scales.shape != (n // 16, k // 64, 64)
+        or scales.dtype != torch.uint8
+        or not scales.is_contiguous()
+    ):
+        raise ValueError("Expected tiled E4M3 bytes for a target projection")
+    lo, hi = torch.aminmax(scales)
+    if lo.item() < 64 or hi.item() >= 128:
+        return None
+    # Pair the tiles that a block reads together. A gate column
+    # accompanies the up column at the same feed-forward channel.
+    if n == 24576:
+        tiles = scales.view(2, n // 32, k // 64, 64).movedim(0, 2)
+    elif n == 6144:
+        tiles = scales.view(n // 16, k // 128, 2, 64)
+    else:
+        tiles = scales.view(n // 32, 2, k // 64, 64).transpose(1, 2)
+    first, second = (tiles - 64).reshape(-1, 2, 8, 2, 4).unbind(3)
+    words = first | (second << 6)
+    if n == 24576:
+        words = words.transpose(1, 2)
+    extra = (second[:, 0] >> 2) | ((second[:, 1] >> 2) << 4)
+    return torch.cat([words.reshape(-1, 16, 4), extra], dim=1).contiguous()
+
+
 class Matrix:
     """One resident matrix, its own activation scratch space and fixed tensor scales.
 
@@ -92,8 +126,13 @@ class Matrix:
                 t.zero_()
         check(lib.quantize(*pointers(weights, *self.w), self.n, self.k, 1 / self.weight_scale, 2))
 
+    scale_bits = 8
+    share_ancestors = False
+
     def streamed(self, *, parallel=False):
         """Change cache priority at capture time. The packed data and math stay identical."""
+        if self.scale_bits != 8:
+            raise ValueError("Build views from the original scale bytes")
         view = copy.copy(self)
         if parallel and (
             self.rows != 32 or (self.n, self.k) not in ((6144, 4096), (4096, 4096), (4096, 12288))
@@ -101,6 +140,17 @@ class Matrix:
             raise ValueError("Unsupported parallel reduction shape")
         view._multiply = self.lib.fast_project if parallel else self.lib.stream_project
         return view
+
+    def compact_scales(self):
+        """Recode just this 32-slot verifier view before graph capture."""
+        if self.rows != 32 or self.scale_bits != 8:
+            raise ValueError("Expected a 32-row matrix with full scale bytes")
+        packed = pack_six(self.w[1], self.n, self.k)
+        if packed is not None:
+            self.scale_bits = 6
+            self.w = self.w[0], packed
+            self._multiply = self.lib.six_project
+            self._multiply.argtypes = self.lib.project.argtypes
 
     def _project(self):
         out = torch.empty((1, self.padded, self.n), device="cuda", dtype=FP)
@@ -135,8 +185,8 @@ class Matrix:
         _require(weight, (self.k,), (x.dtype,))
         if residual is not None:
             _require(residual, x.shape, (FP,))
-            if x.dtype != FP:
-                raise ValueError("Residual addition is only used on the FP16 target")
+            if x.dtype == BF and self.adaptive:
+                raise ValueError("The BF16 draft uses unrefined activation scales")
         out = x if residual is None else torch.empty_like(x)
         check(
             self.lib.rms(
@@ -156,19 +206,33 @@ class Matrix:
     # The standalone width sweep binds a different, capacity-checked kernel.
     verifier_rows = 32
 
+    def gate_kernel(self, *, draft=False):
+        if draft and self.scale_bits != 8:
+            raise ValueError("The draft expects full E4M3 scale bytes")
+        if draft:
+            op = self.lib.draft_gate
+        elif self.scale_bits == 6:
+            op = self.lib.six_gate_up
+        else:
+            return self.lib.gate_up
+        op.argtypes = self.lib.gate_up.argtypes
+        return op
+
     def mlp(self, x, weight, residual, down):
-        """Compute the calibrated SwiGLU directly into the down projection's input."""
+        """Pack the SwiGLU result directly into the down projection input."""
+        draft = x.dtype == BF
         if (
             (self.rows, self.n, self.k) != (self.verifier_rows, 24576, 4096)
             or (down.rows, down.n, down.k) != (self.verifier_rows, 4096, 12288)
-            or not self.adaptive
-            or not down.adaptive
+            or draft == self.adaptive
+            or draft == down.adaptive
+            or (draft and self.rows != 32)
             or residual is None
         ):
-            raise ValueError("Fused MLP requires both calibrated target projections")
+            raise ValueError("Use calibrated FP16 target or unrefined BF16 draft projections")
         out = self._pack_normalized(x, weight, residual)
         check(
-            self.lib.gate_up(
+            self.gate_kernel(draft=draft)(
                 *pointers(*self.x, *self.w, *down.x),
                 1 / down.activation_scale,
                 self.weight_scale * self.activation_scale,
@@ -190,11 +254,13 @@ class Matrix:
         _require(tree, (3, self.rows), (torch.long,))
         if paths is not None:
             _require(paths, (self.rows, 32), (torch.int32,))
+        if self.share_ancestors and (not paired or self.rows != 32):
+            raise ValueError("Ancestor sharing requires the paired 32-slot verifier")
         check(
             self.lib.tree_pack(
                 *pointers(q, cache.keys, cache.values, pos, tree, paths, *self.x),
                 1 / self.activation_scale,
-                int(paired),
+                2 if self.share_ancestors else int(paired),
             )
         )
         return self._project()

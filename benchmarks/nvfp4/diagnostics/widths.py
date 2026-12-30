@@ -69,7 +69,7 @@ def resize(p, work, rows, *, cls=None):
     lib = bind(work, p.head4.lib, rows)
 
     def extend(matrix):
-        if matrix.rows != 32:
+        if matrix.rows != 32 or matrix.scale_bits != 8:
             raise ValueError("Expected the unmodified target projection")
         t = copy.copy(matrix)
         t.rows = t.padded = t.verifier_rows = rows

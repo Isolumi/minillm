@@ -1,6 +1,6 @@
 """Measure the cost of changing the verifier's weights with fixed CUDA graphs.
 
-Reusing one weight allocation across 36 projections is a cache diagnostic
+Reusing one weight allocation per layout across 36 projections is a cache diagnostic
 only. Its outputs are never accepted or fed to a later projection.
 """
 
@@ -16,7 +16,7 @@ import triton.language as tl
 from benchmarks.forktree.engine import REQUEST
 from benchmarks.forktree.native import check, pointers
 
-from .benchmark import parser, prepare_engine, variant
+from .benchmark import POLICIES, parser, prepare_engine, variant
 
 
 @triton.jit
@@ -65,18 +65,20 @@ def projections(layers, name):
     mats = [getattr(b, name) for b in layers]
     destinations = [b.down for b in layers]
     size = sum(t.nbytes for m in mats for t in m.w)
-    alias = []
+    # Never feed a compressed allocation to a byte-scale kernel.
+    alias, by_layout = [], {}
     for m in mats:
+        source = by_layout.setdefault(m.scale_bits, m)
         view = copy.copy(m)
-        view.w = mats[0].w
-        view.weight_scale = mats[0].weight_scale
+        view.w = source.w
+        view.weight_scale = source.weight_scale
         alias.append(view)
 
     def replay(sequence):
         for m, down in zip(sequence, destinations, strict=True):
             if name == "gate_up":
                 check(
-                    m.lib.gate_up(
+                    m.gate_kernel()(
                         *pointers(*m.x, *m.w, *down.x),
                         1 / down.activation_scale,
                         m.weight_scale * m.activation_scale,
@@ -85,28 +87,33 @@ def projections(layers, name):
             else:
                 m._project()
 
+    control = "one_address" if len(by_layout) == 1 else "one_per_layout"
     sample = times(
         {
             "distinct": lambda: replay(mats),
-            "one_address": lambda: replay(alias),
+            control: lambda: replay(alias),
         }
     )
     original = sample["distinct"]["median_ms"]
     return dict(
         sample,
         payload_bytes=size,
-        one_layer_bytes=size // len(layers),
+        scale_bits_per_layer=[m.scale_bits for m in mats],
+        control=control,
+        control_resident_bytes=sum(t.nbytes for m in by_layout.values() for t in m.w),
         effective_weight_gb_s=size / 1e6 / original,
-        time_drop_fraction=1 - sample["one_address"]["median_ms"] / original,
+        time_drop_fraction=1 - sample[control]["median_ms"] / original,
     )
 
 
 @torch.inference_mode()
 def measure(args):
-    args.policies = ["fused4"]
+    if args.out.exists() or args.local:
+        raise ValueError("Expected a fresh result path and calibrated target")
+    args.policies = [args.policy]
     engine, weights = prepare_engine(args)
     try:
-        m = variant(engine, weights, "fused4", args.pctree)
+        m = variant(engine, weights, args.policy, args.pctree)
         m.generate(REQUEST["ids"], 32)
         # A high-throughput read plus one checksum per 4096 bytes. Include
         # the scale traffic when calculating effective projection bandwidth.
@@ -115,6 +122,7 @@ def measure(args):
         sample = times({"read": lambda: _stream[(out.numel(),)](x, out, 1024, num_warps=4)})["read"]
         report = {
             "gpu": torch.cuda.get_device_name(),
+            "policy": args.policy,
             "read": dict(sample, bytes=x.nbytes, gb_s=x.nbytes / 1e6 / sample["median_ms"]),
             "projection": {},
         }
@@ -130,5 +138,9 @@ def measure(args):
 
 
 if __name__ == "__main__":
+    cli = parser(__doc__)
+    cli.add_argument(
+        "--policy", choices=[k for k, v in POLICIES.items() if v.get("fused_mlp")], default="fused4"
+    )
     with torch.cuda.stream(torch.cuda.Stream()):
-        measure(parser(__doc__).parse_args())
+        measure(cli.parse_args())

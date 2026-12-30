@@ -215,14 +215,15 @@ def test_draft_replay_keeps_the_observed_width_32_wall_time():
         study([([trace, trace], [row, {**row, "terminal_id": 151643}], 1)], {32: [3.0] * 4})
 
 
-def test_proposal_breakdown_counts_each_event_once():
+@pytest.mark.parametrize("projection", ["void product<32>", "void fused_mlp<32, false>"])
+def test_proposal_breakdown_counts_each_event_once(projection):
     from benchmarks.nvfp4.profile import draft_cost
 
     block = [
         "void distributed<16>",
         "_decode",
         "void distributed<16>",
-        "void product<32>",
+        projection,
         "void distributed<16>",
         "_unit",
         "gemm",
@@ -311,10 +312,21 @@ def test_precision_costs_include_scale_bytes_and_charge_prompt_time():
     p = data["policies"]["spine4"]
     assert p["ms_available_at_current_progress"] == 4
     assert p["decisions_per_pass_at_current_cost"] == 5
-    assert p["tokens_s_if_only_reading"] == pytest.approx(100 / (0.02 + p["projection_read_ms"] / 50))
+    assert p["tokens_s_if_only_reading"] == pytest.approx(
+        100 / (0.02 + p["projection_read_ms"] / 50)
+    )
     assert data["policies"]["halfspine"]["decisions_per_pass_if_only_reading"] > 10
     other = precision_costs(trials, 1600, 6000)
     assert other["policies"]["spine4"]["decisions_per_pass_if_only_reading"] is None
+    trials["lean4"] = trials["spine4"]
+    with pytest.raises(ValueError, match="compact"):
+        precision_costs(trials, 1600, 1000)
+    saved = 97_124_352
+    packed = data["bytes"]["NVFP4"] - saved
+    result = precision_costs(trials, 1600, 1000, compact_bytes=packed)
+    assert result["policies"]["lean4"]["projection_read_ms"] == pytest.approx(
+        p["projection_read_ms"] - saved / 1.6e9
+    )
 
 
 def test_forced_walks_compare_the_same_stops_and_visible_tokens_by_workload():

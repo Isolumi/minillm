@@ -130,17 +130,21 @@ __device__ float warp_sum(float x) {
 }
 
 template <bool Add, class T, bool Refine = false, bool Native = false>
-__global__ void normalize(const Block<T> *x, const Block<T> *residual, const Block<T> *weight,
+__global__ void normalize(const Block<T> *x, const Block<half> *residual, const Block<T> *weight,
                           Block<T> *sum, unsigned *bits, uint8_t *scales, float inv) {
     int row = blockIdx.x, c = threadIdx.x, idx = row * 256 + c;
-    Block<T> a = x[idx], w = weight[c], b;
+    Block<T> a = x[idx], w = weight[c];
+    Block<half> b;
     if constexpr (Add)
         b = residual[idx];
     float ss = 0;
 #pragma unroll
     for (int j = 0; j < 16; j++) {
-        if constexpr (Add)
-            a.values[j] = __hadd(a.values[j], b.values[j]);
+        if constexpr (Add) {
+            // The output projection returns FP16. Round before adding it
+            // to the BF16 draft stream, as in the separate operations.
+            a.values[j] = __hadd(a.values[j], T(float(b.values[j])));
+        }
         float v = float(a.values[j]);
         ss += v * v;
     }
@@ -197,9 +201,12 @@ extern "C" int rms(cudaStream_t stream, const void *x, const void *r, const void
                    unsigned *bits, uint8_t *scales, int m, float inv, int bf, int adaptive) {
     using FP = Block<half>;
     using BF = Block<__nv_bfloat16>;
-    if ((bf && r) || (adaptive && !r))
+    if (adaptive && (bf || !r))
         return -1;
-    if (bf)
+    if (bf && r)
+        normalize<true, __nv_bfloat16><<<m, 256, 0, stream>>>(
+            (const BF *)x, (const FP *)r, (const BF *)w, (BF *)sum, bits, scales, inv);
+    else if (bf)
         normalize<false, __nv_bfloat16><<<m, 256, 0, stream>>>(
             (const BF *)x, nullptr, (const BF *)w, nullptr, bits, scales, inv);
     else if (adaptive)
@@ -271,6 +278,9 @@ template <bool Stream> __device__ __forceinline__ uint2 read_scales(const uint2 
                  : "l"(p), "l"(stream_policy()));
     return v;
 }
+
+#include "scale_bits.cuh"
+
 // One CTA computes M rows by N columns, splitting K across Warps.
 // A 16-column weight tile provides two 8-column B fragments.
 template <int M, int N, int Warps, int Unroll, bool Stream, bool Pair, class Scales>
@@ -297,10 +307,12 @@ accumulate(const uint4 *__restrict__ x, const unsigned *__restrict__ sx,
             if constexpr (std::is_pointer_v<Scales>) {
                 auto p = reinterpret_cast<const uint2 *>(sw + pos * 16 + 2 * group);
                 bs[j] = read_scales<Stream>(p);
-            } else {
+            } else if constexpr (B == 1 || !std::is_same_v<Scales, PackedScales>) {
                 bs[j] = sw.read(pos, group);
             }
         }
+        if constexpr (B == 2 && std::is_same_v<Scales, PackedScales>)
+            sw.template read_pair<Pair>(bs, blockIdx.x * tiles + z, group);
 #pragma unroll
         for (int i = 0; i < A; i++) {
             int pos = i * tiles + z;
@@ -402,7 +414,7 @@ distributed_impl(const uint4 *__restrict__ x, const unsigned *__restrict__ sx,
         *reinterpret_cast<half2 *>(dst) = __floats2half2_rn(a.x * alpha, a.y * alpha);
         *reinterpret_cast<half2 *>(dst + 8 * n) = __floats2half2_rn(a.z * alpha, a.w * alpha);
     };
-    if constexpr (M <= 32) {
+    if constexpr (M <= 32 && !std::is_same_v<Scales, PackedScales>) {
         constexpr int chunks = fragments * 32 / Warps;
         if (lane < chunks) {
             int offset = warp * chunks + lane;
@@ -427,7 +439,7 @@ __global__ void distributed(const uint4 *__restrict__ x, const unsigned *__restr
 // Replace the M x 24576 intermediate with M x 16 gate/up pairs per
 // CTA. Each pair rounds to FP16 at the original GEMM boundary. Preserve
 // the SiLU and multiplication rounding points before NVFP4 encoding.
-template <int M, class Scales>
+template <int M, bool Refine = true, class Scales>
 __device__ __forceinline__ void
 fused_mlp_impl(const uint4 *__restrict__ x, const unsigned *__restrict__ sx,
                const uint4 *__restrict__ w, Scales sw, unsigned *bits, uint8_t *scales, float inv,
@@ -437,7 +449,8 @@ fused_mlp_impl(const uint4 *__restrict__ x, const unsigned *__restrict__ sx,
     static_assert(M >= 16 && M <= 64 && M % 16 == 0);
     constexpr int A = M / 16;
     float4 acc[A][2][2] = {};
-    constexpr int Unroll = M > 32 ? 2 : 4;
+    constexpr bool standard = M == 32 && !std::is_same_v<Scales, PackedScales>;
+    constexpr int Unroll = standard ? 4 : 2;
     accumulate<M, 32, 2, Unroll, true, true>(x, sx, w, sw, 4096, acc);
     __shared__ float4 parts[2][A][2][2][32];
 #pragma unroll
@@ -451,12 +464,12 @@ fused_mlp_impl(const uint4 *__restrict__ x, const unsigned *__restrict__ sx,
         float v = float(half(a * alpha));
         return __hmul(half(v / (1.f + __expf(-v))), half(b * alpha));
     };
-    // Keep the ordinary 32-slot mapping. For other widths, assigning
-    // one eight-channel half to each warp also balances odd tile counts.
+    // For the compact scales and wider tiles, each warp owns eight
+    // channels of every row. This also balances odd tile counts.
 #pragma unroll
     for (int fragment = 0; fragment < A; fragment++) {
-        int tile = M == 32 ? warp : fragment;
-        int r = M == 32 ? fragment : warp;
+        int tile = standard ? warp : fragment;
+        int r = standard ? fragment : warp;
         auto reduce = [&](int j) {
             auto a = parts[0][tile][j][r][lane], b = parts[1][tile][j][r][lane];
             return make_float4(a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w);
@@ -470,15 +483,15 @@ fused_mlp_impl(const uint4 *__restrict__ x, const unsigned *__restrict__ sx,
     __syncthreads();
     if (threadIdx.x < M) {
         auto a = *reinterpret_cast<Block<half> *>(buf[threadIdx.x]);
-        encode<false, true>(a, bits, scales, threadIdx.x, blockIdx.x, 12288, inv);
+        encode<false, Refine>(a, bits, scales, threadIdx.x, blockIdx.x, 12288, inv);
     }
 }
 
-template <int M>
+template <int M, bool Refine = true>
 __global__ void fused_mlp(const uint4 *__restrict__ x, const unsigned *__restrict__ sx,
                           const uint4 *__restrict__ w, const unsigned *__restrict__ sw,
                           unsigned *bits, uint8_t *scales, float inv, float alpha) {
-    fused_mlp_impl<M>(x, sx, w, sw, bits, scales, inv, alpha);
+    fused_mlp_impl<M, Refine>(x, sx, w, sw, bits, scales, inv, alpha);
 }
 
 extern "C" int gate_up(cudaStream_t s, const uint4 *x, const unsigned *sx, const uint4 *w,
@@ -487,6 +500,15 @@ extern "C" int gate_up(cudaStream_t s, const uint4 *x, const unsigned *sx, const
     if (!(inv > 0 && alpha > 0))
         return -1;
     fused_mlp<32><<<12288 / 16, 64, 0, s>>>(x, sx, w, sw, bits, scales, inv, alpha);
+    return cudaGetLastError();
+}
+
+extern "C" int draft_gate(cudaStream_t s, const uint4 *x, const unsigned *sx, const uint4 *w,
+                           const unsigned *sw, unsigned *bits, uint8_t *scales, float inv,
+                           float alpha) {
+    if (!(inv > 0 && alpha > 0))
+        return -1;
+    fused_mlp<32, false><<<12288 / 16, 64, 0, s>>>(x, sx, w, sw, bits, scales, inv, alpha);
     return cudaGetLastError();
 }
 
@@ -562,6 +584,44 @@ extern "C" int fast_project(cudaStream_t s, const uint4 *x, const unsigned *sx, 
         distributed<32, 12288, 2><<<n / 32, 256, 0, s>>>(x, sx, w, sw, y, n, alpha);
     else
         return -1;
+    return cudaGetLastError();
+}
+
+// Same MMA and reduction order as fast_project and gate_up. Only
+// the weights' scale loads and the work distribution change.
+template <int N, int K, int Unroll>
+__global__ void distributed_six(const uint4 *x, const unsigned *sx, const uint4 *w,
+                                PackedScales sw, half *y, int n, float alpha) {
+    distributed_impl<N, K, Unroll, 32>(x, sx, w, sw, y, n, alpha);
+}
+__global__ void fused_mlp_six(const uint4 *x, const unsigned *sx, const uint4 *w, PackedScales sw,
+                              unsigned *bits, uint8_t *scales, float inv, float alpha) {
+    fused_mlp_impl<32>(x, sx, w, sw, bits, scales, inv, alpha);
+}
+
+extern "C" int six_project(cudaStream_t s, const uint4 *x, const unsigned *sx, const uint4 *w,
+                           const unsigned *sw, half *y, int m, int n, int k, float alpha) {
+    if (!(alpha > 0) || m != 32)
+        return -1;
+    PackedScales z{sw};
+    if (n == 4096 && k == 4096)
+        distributed_six<32, 4096, 8><<<n / 32, 256, 0, s>>>(x, sx, w, z, y, n, alpha);
+    else if (n == 6144 && k == 4096)
+        distributed_six<16, 4096, 4><<<n / 16, 256, 0, s>>>(x, sx, w, z, y, n, alpha);
+    else if (n == 4096 && k == 12288)
+        distributed_six<32, 12288, 8><<<n / 32, 256, 0, s>>>(x, sx, w, z, y, n, alpha);
+    else
+        return -1;
+    return cudaGetLastError();
+}
+
+extern "C" int six_gate_up(cudaStream_t s, const uint4 *x, const unsigned *sx, const uint4 *w,
+                           const unsigned *sw, unsigned *bits, uint8_t *scales, float inv,
+                           float alpha) {
+    if (!(inv > 0 && alpha > 0))
+        return -1;
+    PackedScales z{sw};
+    fused_mlp_six<<<12288 / 16, 64, 0, s>>>(x, sx, w, z, bits, scales, inv, alpha);
     return cudaGetLastError();
 }
 

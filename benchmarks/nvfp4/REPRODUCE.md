@@ -137,6 +137,26 @@ done
 
 We selected the rules by replaying development drafts. Minimize estimated total decode time on the 60 fit prompts, using each request's original mean pass time and walking the new pass boundaries. The 20 other development prompts provide a first check. The live runs include the cost of making the choice. The width replay above uses the history-independent `spine4` control because a different width can change the previous commit length.
 
+### Keep the same token decisions and reduce work per pass
+
+Run these four configurations together. Compare each adjacent pair on the same requests. The planner, number of verification slots and calibrated weights are fixed. Check every emitted ID, stop ID, number of tokens committed per pass and prompt-copy decision.
+
+```bash
+for offset in 0 2; do
+    "${run[@]}" --suite mix --policies adaptive4 fused_draft4 packed4 lean4 \
+        --offset "$offset" --out "$work/lean-$offset.json"
+done
+"$py" -m benchmarks.nvfp4.bandwidth "${paths[@]}" --policy lean4 --out "$work/lean-bw.json"
+"$py" -m benchmarks.nvfp4.diagnostics.reuse "${paths[@]}" \
+    --bandwidth "$work/lean-bw.json" --out "$work/lean-reuse.json"
+```
+
+- `fused_draft4` combines the attention residual with RMSNorm, packs the output of SwiGLU directly into the down projection and adds the MLP residual when computing [DSpine's normalized features](spine.py). The residual stream still rounds to BF16 at the same points. The draft and target use different activation scale rules.
+- `packed4` also checks the [weight scale bytes](matrix.py) before graph capture. If the first two bits of **every** scale in a matrix are `01`, store only the other six. A pair of tiles takes 96 bytes of scale data in place of 128. The [load routine](scale_bits.cuh) restores the original E4M3 bits in registers. A single outlier keeps the entire matrix in the ordinary format. This changes neither the four-bit weights nor the values used by the tensor cores.
+- `lean4` also shares the [last attention tiles](verify.cuh) when the first node is an ancestor of the second. Both queries can read the longer path. A separate mask still stops the earlier query at its own position. Siblings take separate paths through the branch. The two nodes can also share the tiles in contiguous causal replay.
+
+The bandwidth diagnostic reports the storage of the weights and scales that each kernel reads. Some matrices can use the short form while others require full bytes. The address reuse control keeps one copy of each layout. The second command uses the same per-layer layouts when it varies physical page reuse under identical virtual addresses. Both are isolated tests. Only the interleaved runs measure request throughput.
+
 ### Measure the cost of storing scale factors
 
 The [MLP scale trial](diagnostics/scales.py) uses a separate copy of each eligible projection. It selects 16 E4M3 scale values per matrix using the histogram of the original fitted scales. A dynamic program minimizes error in the integer codes with extra weight on the upper end of the range. A matrix stays unchanged if its mean squared code error exceeds 0.8. The experiment reruns the original weight calibration over those 16 values on the same 60 development prompts.

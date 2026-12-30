@@ -5,10 +5,12 @@ identical virtual layouts. All compared outputs must be bit-equivalent.
 Synthetic data never contributes to a generated reply.
 """
 
+import copy
 import json
 import math
 from contextlib import ExitStack, contextmanager
 from functools import partial
+from pathlib import Path
 
 import torch
 from cuda.bindings import driver as d
@@ -76,15 +78,36 @@ def region(pattern, length, single):
             torch.cuda.synchronize()
 
 
-def sample(lib, name):
+def sample(lib, name, precision):
     n, k = SHAPES[name]
     m = Matrix(lib, torch.randn(n, k, device="cuda", dtype=torch.half), 32, 6.0)
     m = m.streamed(parallel=name != "gate_up")
     m.project(torch.randn(32, k, device="cuda", dtype=torch.half))
+    if len(precision) != LAYERS or set(precision) - {6, 8}:
+        raise ValueError("Expected one six or eight bit scale layout per layer")
     bits, scales = m.w
+    kernels = {8: m}
+    if 6 in precision:
+        six = copy.copy(m)
+        six.w = bits, torch.randint_like(scales, 64, 127)
+        six.compact_scales()
+        kernels[6] = six
+    launches = []
+    scale_bytes = 0
+    for depth in precision:
+        matrix = kernels[depth]
+        op = matrix.gate_kernel() if name == "gate_up" else matrix._multiply
+        launches.append((op, scale_bytes))
+        scale_bytes += matrix.w[1].nbytes
     step = 2 * MIB
     pb = bits.view(torch.uint8).reshape(-1)[:step]
-    ps = scales.view(torch.uint8).reshape(-1).repeat(math.ceil(step / scales.nbytes))[:step]
+    # A shared page is interpreted in both layouts on mixed runs. Limit
+    # the byte values so neither interpretation can produce NaN (0x7f).
+    if 6 in precision:
+        ps = torch.randint(80, 111, (step,), device="cuda", dtype=torch.uint8)
+        ps &= 0x7E
+    else:
+        ps = scales.view(torch.uint8).reshape(-1).repeat(math.ceil(step / scales.nbytes))[:step]
     if name == "gate_up":
         outputs = [_storage(32, 12288) for _ in range(LAYERS)]
     else:
@@ -94,10 +117,11 @@ def sample(lib, name):
         stream = torch.cuda.current_stream().cuda_stream
         a, b = (x.data_ptr() for x in m.x)
         for i, out in enumerate(outputs):
-            args = (stream, a, b, w + i * bits.nbytes, scale + i * scales.nbytes)
+            op, offset = launches[i]
+            args = (stream, a, b, w + i * bits.nbytes, scale + offset)
             if name == "gate_up":
                 check(
-                    lib.gate_up(
+                    op(
                         *args,
                         out[0].data_ptr(),
                         out[1].data_ptr(),
@@ -106,19 +130,15 @@ def sample(lib, name):
                     )
                 )
             else:
-                check(
-                    m._multiply(
-                        *args, out[0].data_ptr(), 32, n, k, m.weight_scale * m.activation_scale
-                    )
-                )
+                check(op(*args, out[0].data_ptr(), 32, n, k, m.weight_scale * m.activation_scale))
 
     with ExitStack() as stack:
 
-        def addr(p, t, shared):
-            return stack.enter_context(region(p, LAYERS * t.nbytes, shared))
+        def addresses(pattern, size):
+            return [stack.enter_context(region(pattern, size, flag)) for flag in (False, True)]
 
-        regular, small = addr(pb, bits, False), addr(pb, bits, True)
-        fulls, smalls = addr(ps, scales, False), addr(ps, scales, True)
+        regular, small = addresses(pb, LAYERS * bits.nbytes)
+        fulls, smalls = addresses(ps, scale_bytes)
         ops = {
             "full": partial(run, regular, fulls),
             "repeat_bits": partial(run, small, fulls),
@@ -143,7 +163,8 @@ def sample(lib, name):
         return {
             "timings": measured,
             "weight_bytes": bits.nbytes * LAYERS,
-            "scale_bytes": scales.nbytes * LAYERS,
+            "scale_bytes": scale_bytes,
+            "scale_bits_per_layer": precision,
             "shared_page_bytes": step,
             "identical_bytes": ref.numel(),
         }
@@ -153,10 +174,19 @@ def sample(lib, name):
 def main(args):
     torch.manual_seed(5090)
     lib = library(args.work)
-    measurements = {k: sample(lib, k) for k in SHAPES}
+    if args.out.exists():
+        raise FileExistsError(args.out)
+    if args.bandwidth:
+        source = json.loads(args.bandwidth.read_bytes())["projection"]
+        layouts = {k: source[k]["scale_bits_per_layer"] for k in SHAPES}
+    else:
+        layouts = {k: [8] * LAYERS for k in SHAPES}
+    measurements = {k: sample(lib, k, layouts[k]) for k in SHAPES}
     args.out.write_text(json.dumps(measurements, indent=2, allow_nan=False) + "\n")
 
 
 if __name__ == "__main__":
+    cli = parser(__doc__)
+    cli.add_argument("--bandwidth", type=Path, help="Match the verifier scale layout per layer")
     with torch.cuda.stream(torch.cuda.Stream()):
-        main(parser(__doc__).parse_args())
+        main(cli.parse_args())

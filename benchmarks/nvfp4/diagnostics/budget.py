@@ -17,7 +17,10 @@ def stream_times(profile, read, reuse):
     for k in PROJECTIONS:
         blob = reuse[k]
         size = blob["weight_bytes"] + blob["scale_bytes"]
-        if size != read["projection"][k]["payload_bytes"] or not blob["identical_bytes"]:
+        source = read["projection"][k]
+        if source.get("scale_bits_per_layer") != blob.get("scale_bits_per_layer"):
+            raise ValueError("Mismatched projection scale layouts")
+        if size != source["payload_bytes"] or not blob["identical_bytes"]:
             raise ValueError("Projection payload or output check differs")
         items[k] = {
             "bytes": size,
@@ -79,13 +82,17 @@ def model(trial, profile, read, reuse):
     }
 
 
-def precision_costs(trials, gb_s, goal):
+def precision_costs(trials, gb_s, goal, *, compact_bytes=None):
     """Price a single sweep of only the decoder matrices at three precisions."""
     if not (math.isfinite(gb_s) and gb_s > 0 and math.isfinite(goal) and goal > 0):
         raise ValueError("Invalid measured read rate or goal")
     # Per layer: QKV, output projection, gate and up, down.
     weights = 36 * 4096 * (6144 + 4096 + 2 * 12288 + 12288)
     sizes = {"FP16": weights * 2, "FP8": weights, "NVFP4": weights // 16 * 9}
+    if "lean4" in trials:
+        if compact_bytes is None or not weights // 64 * 35 <= compact_bytes <= sizes["NVFP4"]:
+            raise ValueError("Expected measured compact projection bytes")
+        sizes["NVFP4_compact"] = compact_bytes
     result = {
         "scope": (
             "Optimistic thought experiment. Stream the four decoder matrices per layer once at "
@@ -107,6 +114,7 @@ def precision_costs(trials, gb_s, goal):
         ("spine4", "NVFP4"),
         ("fixed4", "NVFP4"),
         ("adaptive4", "NVFP4"),
+        ("lean4", "NVFP4_compact"),
     ):
         if name not in trials:
             continue
@@ -145,14 +153,18 @@ if __name__ == "__main__":
     key = study["selection"]["candidate"]
     if profile["trial_sha"] not in {s["sha256"] for s in study["sources"][key]}:
         raise ValueError("Profile must use the timed candidate")
+    if read.get("policy", key) != key:
+        raise ValueError("Bandwidth must use the selected verifier")
     trial = study["timing"]["primary"][key]
     result = model(trial, profile["policies"][key]["mean_ms"], read, reuse)
     result["precision"] = precision_costs(
         study["timing"]["primary"],
         read["read"]["gb_s"],
         2 * max(study["selection"]["primary"]["competitors"].values()),
+        compact_bytes=result["projection_timings"]["all"]["bytes"] if key == "lean4" else None,
     )
-    if result["precision"]["bytes"]["NVFP4"] != result["projection_timings"]["all"]["bytes"]:
+    precision = result["precision"]["policies"][key]["precision"]
+    if result["precision"]["bytes"][precision] != result["projection_timings"]["all"]["bytes"]:
         raise ValueError("The projection payload does not match Qwen3-8B")
     with args.out.open("x") as dest:
         json.dump(result, dest, indent=2, allow_nan=False)

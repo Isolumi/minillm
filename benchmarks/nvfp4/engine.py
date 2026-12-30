@@ -62,6 +62,7 @@ class Engine(Prototype):
     basis = None
     tiled = False
     fused = False
+    fuse_draft = False
     proposal = None
     spine = None
     use_buckets = False

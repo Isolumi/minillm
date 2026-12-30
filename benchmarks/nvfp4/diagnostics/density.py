@@ -117,8 +117,9 @@ def run(args):
     base, weights = prepare_engine(args)
     try:
         p = variant(base, weights, args.policy, args.pctree)
+        # Inspect the original scale bytes before any lossless recoding.
         counts = {
-            key: weight_summary(getattr(b, key).w for b in p.target_blocks)
+            key: weight_summary(getattr(b, key).w for b in base.target_blocks)
             for key in ("gate_up", "down")
         }
         observations = []

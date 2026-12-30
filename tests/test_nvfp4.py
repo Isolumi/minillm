@@ -428,6 +428,9 @@ def test_tiled_attention_reads_only_visible_positions_and_preserves_branch_order
     full = torch.tensor(
         [[0] * 32, list(range(32)), [(2 << r) - 1 for r in range(32)]], device="cuda"
     )
+    shared = m.streamed(parallel=True)
+    shared.share_ancestors = True
+    chain = paths(full)
     for start in (0, 1, 15, 16, 63, 64, 189, CONTEXT):
         pos = idx + start
         key, value = sample(2, SPAN, 8, 128)
@@ -438,6 +441,9 @@ def test_tiled_attention_reads_only_visible_positions_and_preserves_branch_order
         single = [t.clone() for t in m.x]
         m.attend(q, cache, pos, tree, path, paired=True)
         for a, b in zip(single, m.x, strict=True):
+            assert torch.equal(a, b)
+        shared.attend(q, cache, pos, tree, path, paired=True)
+        for a, b in zip(single, shared.x, strict=True):
             assert torch.equal(a, b)
         packed = unpack(m.x, m.activation_scale)
         assert torch.isfinite(packed).all()
@@ -465,8 +471,14 @@ def test_tiled_attention_reads_only_visible_positions_and_preserves_branch_order
                 kv.append(t)
             qs = torch.zeros_like(q)
             qs[0, :n] = q[0, rows]
-            m.attend(qs, SimpleNamespace(keys=kv[0], values=kv[1]), pos, full, None, paired=True)
+            linear = SimpleNamespace(keys=kv[0], values=kv[1])
+            m.attend(qs, linear, pos, full, None, paired=True)
+            expected = [a.clone() for a in m.x]
             assert torch.equal(packed[rows], unpack(m.x, m.activation_scale)[:n])
+            for address in (None, chain):
+                shared.attend(qs, linear, pos, full, address, paired=True)
+                for a, b in zip(expected, shared.x, strict=True):
+                    assert torch.equal(a, b)
 
 
 @torch.inference_mode()
@@ -674,3 +686,116 @@ def test_prompt_row_layout_matches_the_decoder(lib, normalize, gate, refine):
     tuned = Product(encode, proj, peak=10728)
     assert tuned.scale == pytest.approx(1.5 * 10728 / (448 * 6))
     assert proj.activation_scale == packed.scale
+
+
+@pytest.mark.parametrize("n,k", [(4096, 4096), (6144, 4096), (4096, 12288), (24576, 4096)])
+def test_six_bit_layout_and_full_matrix_fallback(n, k):
+    from benchmarks.nvfp4.matrix import pack_six
+
+    gen = torch.Generator().manual_seed(5090)
+    shape = (n // 16, k // 64, 64)
+    x = torch.randint(64, 128, shape, dtype=torch.uint8, generator=gen)
+    before = x.clone()
+    y = pack_six(x, n, k)
+    assert y.nbytes * 4 == 3 * x.nbytes
+    assert torch.equal(x, before)
+    # Read tiles by their CTA addresses, including both ends and the
+    # gate/up split. Decode the two nibbles independently of CUDA.
+    for row in (0, 1, n // 32 - 1, n // 32, n // 16 - 1):
+        for col in (0, 1, k // 64 - 1):
+            if n == 24576:
+                pair = (row % (n // 32)) * (k // 64) + col
+                slot = row // (n // 32)
+                a = y[pair, slot:16:2]
+            else:
+                if n == 6144:
+                    pair = (row * (k // 64) + col) // 2
+                    slot = col % 2
+                else:
+                    pair = (row // 2) * (k // 64) + col
+                    slot = row % 2
+                a = y[pair, slot * 8 : (slot + 1) * 8]
+            b = (y[pair, 16:] >> (4 * slot)) & 15
+            decoded = torch.cat([64 + (a % 64), 64 + (a >> 6) + 4 * b], dim=1)
+            assert torch.equal(decoded.flatten(), x[row, col])
+    for code in (0, 63, 128, 255):
+        x[-1, -1, -1] = code
+        assert pack_six(x, n, k) is None
+    with pytest.raises(ValueError, match="tiled"):
+        pack_six(x.float(), n, k)
+
+
+@pytest.mark.parametrize("n,k", [(4096, 4096), (6144, 4096), (4096, 12288), (24576, 4096)])
+@torch.inference_mode()
+def test_six_bit_projections_keep_fp16_or_packed_outputs(lib, n, k):
+    torch.manual_seed(5090)
+
+    def sample(*shape):
+        return torch.randn(*shape, dtype=torch.float16, device="cuda")
+
+    m = Matrix(lib, sample(n, k) * 0.02, 32, 5.25).streamed(parallel=n != 24576)
+    # Exercise the full finite range including group, tile and plane boundaries.
+    m.w[1].random_(64, 127)
+    x = sample(32, k)
+    if n == 24576:
+        gain, residual = sample(k), sample(1, 32, k)
+        down = Matrix(lib, sample(4096, 12288) * 0.01, 32, 20.5)
+        m.adaptive = down.adaptive = True
+
+    def capture(view):
+        if n != 24576:
+            return [view.project(x)]
+        out, total = view.mlp(x[None], gain, residual, down)
+        return [out, total, *(part.clone() for part in down.x)]
+
+    base = capture(m)
+    packed = m.streamed(parallel=n != 24576)
+    packed.compact_scales()
+    assert packed.scale_bits == 6 and m.scale_bits == 8
+    assert packed.w[0].data_ptr() == m.w[0].data_ptr()
+    assert all(
+        torch.equal(a.view(torch.uint8), b.view(torch.uint8))
+        for a, b in zip(base, capture(packed), strict=True)
+    )
+    with pytest.raises(ValueError, match="original"):
+        packed.streamed()
+    m.w[1][-1, -1, -1] = 63
+    old = m.w
+    m.compact_scales()
+    assert m.w is old and m.scale_bits == 8
+
+
+@torch.inference_mode()
+def test_bf16_draft_fusions_keep_residual_and_activation_rounding(lib):
+    from benchmarks.nvfp4.spine import _unit
+
+    torch.manual_seed(5090)
+
+    def sample(*shape):
+        return torch.randn(*shape, dtype=torch.float16, device="cuda")
+
+    gate = Matrix(lib, sample(24576, 4096) * 0.02, 32, 5.25)
+    down = Matrix(lib, sample(4096, 12288) * 0.01, 32, 20.5).streamed(parallel=True)
+    x = sample(1, 32, 4096).bfloat16()
+    att = sample(1, 32, 4096)
+    x[0, 0].zero_()
+    att[0, 0].zero_()
+    gain = sample(4096).bfloat16()
+    total = x + att.bfloat16()
+    up, _ = gate.norm(total, gain)
+    reference = down.gate(up)
+    packed = [t.clone() for t in down.x]
+    for t in down.x:
+        t.fill_(0x55)
+    delta, y = gate.mlp(x, gain, att, down)
+    assert torch.equal(total, y)
+    assert torch.equal(delta, reference)
+    assert all(torch.equal(a, b) for a, b in zip(packed, down.x, strict=True))
+    updated = total + reference.bfloat16()
+    units = [torch.empty_like(total) for _ in range(2)]
+    scales = [torch.empty(32, device="cuda") for _ in range(2)]
+    _unit[(32,)](updated, units[0], scales[0], num_warps=8)
+    _unit[(32,)](y, units[1], scales[1], delta, num_warps=8)
+    assert torch.equal(updated, y)
+    assert torch.equal(units[0], units[1])
+    assert torch.equal(scales[0], scales[1])

@@ -95,6 +95,10 @@ for name, adaptive in (("fixed4", False), ("adaptive4", True)):
         previous_pass_cutoff=8 if adaptive else None,
     )
 
+POLICIES["fused_draft4"] = policy(POLICIES["adaptive4"], fuse_draft=True)
+POLICIES["packed4"] = policy(POLICIES["fused_draft4"], compact_scales=True)
+POLICIES["lean4"] = policy(POLICIES["packed4"], share_ancestors=True)
+
 
 def uses_spine(name):
     return POLICIES[name].get("kind") == "spine"
@@ -160,6 +164,7 @@ def configure(p, name, *, draft=True):
     p.deferred = cfg.get("defer_residual", False)
     p.prompt_plans = p.plans if cfg.get("prompt_plans") else None
     p.fused = cfg.get("fused_mlp", False)
+    p.fuse_draft = cfg.get("fuse_draft", False)
     p.tiled = "attention_warps" in cfg
     p.use_buckets = "output_buckets" in cfg
     p.basis = p.bases.get(cfg.get("output_rank"))
@@ -167,6 +172,12 @@ def configure(p, name, *, draft=True):
     p.proposal = p.light if p.draft4 and "proposal_rank" in cfg and p.spine is None else None
     if p.deferred:
         p.target_blocks = [b.streamed(parallel=p.fused) for b in p.target_blocks]
+        for block in p.target_blocks:
+            if cfg.get("share_ancestors"):
+                block.out.share_ancestors = True
+            if cfg.get("compact_scales"):
+                for mat in (block.qkv, block.out, block.gate_up, block.down):
+                    mat.compact_scales()
         p.head4 = p.head4.streamed()
         if p.basis is not None:
             features, head, digest = p.basis

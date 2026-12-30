@@ -38,10 +38,16 @@ RANK = 1536
 
 
 @triton.jit
-def _unit(x, y, rms):
+def _unit(x, y, rms, residual=None):
     r = tl.program_id(0)
     ix = r * 4096 + tl.arange(0, 4096)
     v = tl.load(x + ix).to(tl.float32)
+    if residual is not None:
+        # Round both the projection and the sum to BF16. The bridge
+        # needs the updated residual as well as the normalized vector.
+        delta = tl.load(residual + ix).to(tl.float32).to(tl.bfloat16)
+        v = (v + delta.to(tl.float32)).to(tl.bfloat16).to(tl.float32)
+        tl.store(x + ix, v)
     # A subnormal Python literal (e.g. 1e-38) promotes this entire
     # calculation to FP64 in Triton. Keep the lower bound normal in FP32.
     scale = tl.sqrt(tl.maximum(tl.sum(v * v, 0) / 4096.0, 1.2e-38))
@@ -244,11 +250,11 @@ class Draft:
             scale = basis["amax"].item()
         self.head = Matrix(p.feature4.lib, weight, WIDTH, scale).streamed()
 
-    def bridge(self, x, i, root):
+    def bridge(self, x, i, root, residual=None):
         a = x[0]
         unit = torch.empty_like(a)
         rms = torch.empty(WIDTH, device=a.device, dtype=torch.float32)
-        _unit[(WIDTH,)](a, unit, rms, num_warps=8)
+        _unit[(WIDTH,)](a, unit, rms, residual, num_warps=8)
         code = F.linear(unit, self.reads[i])
         _code[(WIDTH,)](code, self.code, root, num_warps=4)
         values = F.linear(code, self.packed)
@@ -267,10 +273,15 @@ class Draft:
             packed, _ = block.qkv.norm(x, layer.before)
             q = K.qkv(packed.to(BF), layer.norms, rot, pos, layer.cache)
             y = self.attention(q, layer.cache, pos, causal=True)
-            x = x + block.out.project(y.view(WIDTH, -1)).to(BF)
-            up, _ = block.gate_up.norm(x, layer.after)
-            x = x + block.down.gate(up).to(BF)
-            state, query = self.bridge(x, i, p.buf)
+            att = block.out.project(y.view(WIDTH, -1))
+            if p.fuse_draft:
+                delta, x = block.gate_up.mlp(x, layer.after, att, block.down)
+                state, query = self.bridge(x, i, p.buf, delta)
+            else:
+                x = x + att.to(BF)
+                up, _ = block.gate_up.norm(x, layer.after)
+                x = x + block.down.gate(up).to(BF)
+                state, query = self.bridge(x, i, p.buf)
         hidden = K.draft_norm(x, p.final_norm)[0]
         if self.features is None:
             self.activations = hidden[1:]

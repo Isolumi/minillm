@@ -56,7 +56,7 @@ __device__ __forceinline__ int physical(int logical, int n, int end, const int *
 // KV head. Use the remaining four columns for the next node when paired.
 // This halves the reads of the common prefix. At the branch point each
 // query still reads its own ancestors in its original reduction order.
-template <int Nodes, int M = 32>
+template <int Nodes, int M = 32, bool Ancestors = false>
 __global__ void attend(const half *__restrict__ q, const half *__restrict__ key,
                        const half *__restrict__ value, const ID *pos, const ID *tree,
                        const int *path, unsigned *bits, uint8_t *scales, float inv) {
@@ -69,6 +69,14 @@ __global__ void attend(const half *__restrict__ q, const half *__restrict__ key,
     auto length = [&](int r) { return n + (path ? int(tree[M + r]) : r) + 1; };
     int first = length(row), second = Nodes == 2 ? length(row + 1) : first;
     int extent = max(first, second);
+    // For an ancestor and a descendant the longer path contains both
+    // prefixes. The shorter node still masks everything past its own
+    // end. Topological order rules out the reverse relationship.
+    bool share = false;
+    if constexpr (Ancestors) {
+        static_assert(Nodes == 2);
+        share = !path || (first < second && path[32 * (row + 1) + first - n - 1] == row);
+    }
     int query = row + (Nodes == 2 ? g / 4 : 0);
     auto ks = reinterpret_cast<const uint4 *>(key + 128 * h);
     auto vs = reinterpret_cast<const uint4 *>(value + 128 * h);
@@ -86,8 +94,8 @@ __global__ void attend(const half *__restrict__ q, const half *__restrict__ key,
     // with a zero probability. Use row zero outside the visible sequence.
     auto load = [&](int base, int buf, const uint4 *src, int branch) {
         if (base < extent) {
-            int end = branch ? second : first;
-            const int *map = path ? path + 32 * (row + branch) : nullptr;
+            int end = branch || share ? second : first;
+            const int *map = path ? path + 32 * (row + (branch | int(share))) : nullptr;
 #pragma unroll
             for (int i = 0; i < 8; i++) {
                 int j = i * 2 + lane / 16, c = lane % 16;
@@ -101,10 +109,9 @@ __global__ void attend(const half *__restrict__ q, const half *__restrict__ key,
     load(16 * warp, 1, ks, 0);
 
     for (int base = 16 * warp, branch = 0; base < extent;) {
-        // Shared tiles take one iteration. A tile that contains even
-        // one branch position takes a separate iteration for each node.
-        // Only the corresponding four MMA columns update in each round.
-        bool split = Nodes == 2 && base + 16 > n;
+        // With separate paths, visit the branch tile for each node
+        // and update only its four MMA columns in that iteration.
+        bool split = Nodes == 2 && !share && base + 16 > n;
         int next_branch = split ? 1 - branch : 0;
         int next = next_branch ? base : base + W * 16;
         bool active = !split || branch == u / 2;
@@ -179,7 +186,10 @@ __global__ void attend(const half *__restrict__ q, const half *__restrict__ key,
             reinterpret_cast<float4 *>(tiles[warp][0])[(d * 8 + g) * pairs + u] = accum[d];
     }
     __syncthreads();
-    __shared__ __align__(16) half packed[512 * Nodes];
+    // The key buffers are free after wait_group 0 and the block
+    // barrier. Value buffers still hold the partial accumulators.
+    __shared__ __align__(16) half scratch[Ancestors ? 1 : 512 * Nodes];
+    auto packed = Ancestors ? reinterpret_cast<half *>(tiles[0][1]) : scratch;
     for (int ix = threadIdx.x; ix < 128 * Nodes; ix += W * 32) {
         int head = (ix % pairs) * 2, col = ix / (8 * pairs) * 16 + (ix / pairs) % 8;
         float ax = -1e30f, ay = -1e30f, sx = 0, sy = 0;
@@ -224,11 +234,16 @@ extern "C" int tree_pack(cudaStream_t stream, const half *q, const half *k, cons
                          uint8_t *scales, float inv, int paired) {
     if (!(inv > 0))
         return -1;
-    if (paired)
+    if (paired == 2)
+        verifier::attend<2, 32, true>
+            <<<128, 32 * verifier::W, 0, stream>>>(q, k, v, pos, tree, path, bits, scales, inv);
+    else if (paired == 1)
         verifier::attend<2>
             <<<128, 32 * verifier::W, 0, stream>>>(q, k, v, pos, tree, path, bits, scales, inv);
-    else
+    else if (!paired)
         verifier::attend<1>
             <<<256, 32 * verifier::W, 0, stream>>>(q, k, v, pos, tree, path, bits, scales, inv);
+    else
+        return -1;
     return cudaGetLastError();
 }
