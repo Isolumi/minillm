@@ -1,3 +1,4 @@
+import ctypes as C
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -50,6 +51,48 @@ def work():
     if not folder or not torch.cuda.is_available():
         pytest.skip("Set MINILLM_NVFP4_WORK to the SM120 build directory")
     return Path(folder)
+
+
+def test_pooling_changes_only_the_partition_of_128_draft_candidates():
+    from benchmarks.nvfp4.benchmark import POLICIES
+
+    base = POLICIES["mask4"]
+    assert POLICIES["pool4"] == dict(base, buckets=8)
+    assert base["buckets"] == 64 and base["shortlist"] == 128
+
+
+def test_pooled_selection_matches_a_stable_bf16_sort_even_when_many_survive(work):
+    torch.manual_seed(5090)
+    lib = C.CDLL(str(work / "spine.so"))
+    mapped = torch.randperm(98304, device="cuda")
+    logits = torch.randn((31, 98304), device="cuda", dtype=torch.float16)
+    # Round ties, signed zeros and all-negative rows must keep the first index.
+    logits[0].zero_()
+    logits[0, ::2].fill_(-0.0)
+    logits[1].uniform_(-50.0, -0.125)
+    logits[2, 0::3] = 65504
+    logits[3].uniform_(1.0, 1.003)
+    # Lower every score in one of the 16 partitions. More than 256 keys
+    # must survive per region, forcing the fallback to use all registers.
+    j = torch.arange(98304, device="cuda")
+    partition = (j // 2 + j // 64 % 8) % 16
+    logits[4].uniform_(0.0, 1.0)
+    logits[4, partition == 0] = -100
+
+    order = logits.bfloat16().view(31, 8, -1).argsort(dim=-1, descending=True, stable=True)
+    indices = order[:, :, :16] + 12288 * torch.arange(8, device="cuda")[None, :, None]
+    expected = mapped[indices.reshape(31, 128)]
+    ids = torch.empty_like(expected)
+    for _ in range(3):
+        ids.fill_(-1)
+        spine._pooled_ids(lib, logits, mapped, ids)
+        assert torch.equal(ids, expected)
+    with pytest.raises(ValueError):
+        spine._pooled_ids(lib, logits.bfloat16(), mapped, ids)
+    with pytest.raises(ValueError):
+        spine._pooled_ids(lib, logits, mapped[:-1], ids)
+    with pytest.raises(ValueError):
+        spine._pooled_ids(lib, logits, mapped, ids[:, :64])
 
 
 def test_bridge_normalization_uses_float32_and_handles_empty_rows(work):
@@ -331,7 +374,10 @@ def test_recycling_matches_parent_child_pairs_and_forgets_the_previous_request(
             planner.reset([1, 2], 5404, 512)
         planner.plan(root, ids, scores.cuda(), bias.cuda(), tree, query=query)
         expected = _scheduled_reference(
-            5404, scores.double(), bias.double(), bands[2 if previous == 9 else int(bool(previous))],
+            5404,
+            scores.double(),
+            bias.double(),
+            bands[2 if previous == 9 else int(bool(previous))],
             hints=hints if previous else (),
         )
         tokens, depths, parents, masks = zip(*expected, strict=True)

@@ -115,6 +115,7 @@ POLICIES["fp8_bridge4"] = policy(POLICIES["parallel4"], fp8_bridge=True)
 POLICIES["prompt_graph4"] = policy(POLICIES["fp8_bridge4"], prompt_graphs=[16, LAST])
 POLICIES["token_table4"] = policy(POLICIES["prompt_graph4"], first_qkv=True)
 POLICIES["mask4"] = policy(POLICIES["token_table4"], learn_masks=True)
+POLICIES["pool4"] = policy(POLICIES["mask4"], buckets=spine.POOLS)
 
 
 def uses_spine(name):
@@ -221,6 +222,7 @@ def configure(p, name, *, draft=True):
     p.draft4 = draft and MODES[name][1]
     if p.draft4 and cfg.get("learn_masks"):
         p.spine = copy.copy(p.masked)
+        p.spine.pooled = cfg["buckets"] == spine.POOLS
     elif p.draft4 and cfg.get("fit_bridge"):
         p.spine = copy.copy(p.low_bridge if cfg.get("fp8_bridge") else p.corrected)
     p.proposal = p.light if p.draft4 and "proposal_rank" in cfg and p.spine is None else None

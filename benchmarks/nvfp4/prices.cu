@@ -1,6 +1,8 @@
 // Keep the original planner and its diagnostic extension in the same library.
+#include <cuda_fp16.h>
 #include "../pctree/diagnostics/extend.cu"
 #include "prices.cuh"
+#include "pool.cuh"
 
 static_assert(W == 32 && M == 128 && D == 31 && BYTES <= 48 * 1024);
 

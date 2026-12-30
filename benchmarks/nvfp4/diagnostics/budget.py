@@ -5,7 +5,7 @@ import json
 import math
 from pathlib import Path
 
-TABLES = ("token_table4", "mask4")
+TABLES = ("token_table4", "mask4", "pool4")
 COMPACT = (
     "packed4",
     "lean4",

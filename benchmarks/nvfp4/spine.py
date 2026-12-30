@@ -25,7 +25,7 @@ from benchmarks.pctree.parallel import COMPACT
 from . import first
 from .attention import draft
 from .engine import Block
-from .matrix import Matrix
+from .matrix import Matrix, _require
 
 MODEL = "tencent/Qwen3-8B-DSpine-b16"
 REVISION = "bdf1fb7373e72ef19139f66b4b259b9cac49bee6"
@@ -35,6 +35,7 @@ HASHES = {
 }
 DEPTH = 31
 BUCKETS = 64
+POOLS = 8
 SHORTLIST = BUCKETS * 2
 RANK = 1536
 
@@ -158,6 +159,15 @@ def _proposal_ids(X, Map, Ids, Scores, G: tl.constexpr, PER: tl.constexpr, T: tl
         tl.store(Ids + group * PER + i, tl.load(Map + (group % G) * N + rank))
         tl.store(Scores + group * PER + i, tl.load(X + beg + rank))
         v = tl.where(j == rank, 0, v)
+
+
+def _pooled_ids(lib, logits, mapping, ids):
+    """Retain 16 IDs per region. Only the draft shortlist changes."""
+    _require(logits, (DEPTH, COMPACT), (FP,))
+    _require(mapping, (COMPACT,), (torch.long,))
+    _require(ids, (DEPTH, SHORTLIST), (torch.long,))
+    lib.pool_ids.argtypes = [C.c_void_p] * 4
+    check(lib.pool_ids(*pointers(logits, mapping, ids)))
 
 
 def prices(*, adaptive):
@@ -286,6 +296,7 @@ def _project_bridge(x, packed, one):
 class Draft:
     attention = staticmethod(draft)
     fixed_inputs = None
+    pooled = False
     low_reads = None
 
     def __init__(self, p, raw, work, fit):
@@ -416,16 +427,19 @@ class Draft:
         approximate = self.head.project(projected)[0, 1:]
         ids = torch.empty((DEPTH, SHORTLIST), device=x.device, dtype=torch.long)
         scores = torch.empty_like(ids, dtype=BF)
-        _proposal_ids[(DEPTH * BUCKETS,)](
-            approximate,
-            p.mapping,
-            ids,
-            scores,
-            BUCKETS,
-            2,
-            triton.next_power_of_2(COMPACT // BUCKETS),
-            num_warps=2,
-        )
+        if self.pooled:
+            _pooled_ids(self.search.plan_lib, approximate, p.mapping, ids)
+        else:
+            _proposal_ids[(DEPTH * BUCKETS,)](
+                approximate,
+                p.mapping,
+                ids,
+                scores,
+                BUCKETS,
+                2,
+                triton.next_power_of_2(COMPACT // BUCKETS),
+                num_warps=2,
+            )
         left = torch.empty((DEPTH, SHORTLIST, 512), device=x.device, dtype=BF)
         right = torch.empty_like(left)
         grid = (DEPTH * SHORTLIST,)

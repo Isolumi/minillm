@@ -216,7 +216,8 @@ def test_draft_replay_keeps_the_observed_width_32_wall_time():
 
 
 @pytest.mark.parametrize("projection", ["void product<32>", "void fused_mlp<32, false>"])
-def test_proposal_breakdown_counts_each_event_once(projection):
+@pytest.mark.parametrize("select", ["_proposal_ids", "shortlist::pool_candidates"])
+def test_proposal_breakdown_counts_each_event_once(projection, select):
     from benchmarks.nvfp4.profile import draft_cost
 
     block = [
@@ -239,7 +240,7 @@ def test_proposal_breakdown_counts_each_event_once(projection):
         "_norm",
         "gemm",
         "void product<32>",
-        "_proposal_ids",
+        select,
         "_edges",
         "_base_score",
         "bmm",
@@ -338,7 +339,9 @@ def test_precision_costs_include_scale_bytes_and_charge_prompt_time():
         precision_costs(trials, 1600, 1000, compact_bytes=packed)
     result = precision_costs(trials, 1600, 1000, compact_bytes=packed, precomputed_bytes=skipped)
     for k in COMPACT:
-        if k not in ("token_table4", "mask4"):
+        if POLICIES[k].get("first_qkv"):
+            assert result["policies"][k] == result["policies"]["token_table4"]
+        else:
             assert result["policies"][k] == result["policies"]["lean4"]
     assert result["policies"]["token_table4"]["projection_read_ms"] == pytest.approx(
         (packed - skipped) / 1.6e9

@@ -19,6 +19,7 @@ from .benchmark import CONTROL, POLICIES, parser, prepare_engine, variant
 # a distinct request with no prompt-copy pass in the prefix or the window.
 LENGTHS = {"instructions": (80, 146, 280, 365, 470, 560), "math": (155, 240)}
 PASSES = 8
+SHORTLIST_KERNELS = ("_shortlist", "_proposal_ids", "shortlist::pool_candidates")
 
 
 def windows(trial, inputs, policy, *, fresh=False):
@@ -53,7 +54,7 @@ def windows(trial, inputs, policy, *, fresh=False):
 
 def draft_cost(names, times, head, planner):
     """Partition the five-layer proposals. Keep older non-projected controls intact."""
-    if not any(n in ("_shortlist", "_proposal_ids") for n in names[head + 1 : planner]):
+    if not any(n.removeprefix("void ") in SHORTLIST_KERNELS for n in names[head + 1 : planner]):
         return {}
     projections = [
         i
@@ -78,7 +79,7 @@ def draft_cost(names, times, head, planner):
             status[i : j + 1] = ["bridges"] * (j + 1 - i)
     status[final : head + 1] = ["output"] * (head + 1 - final)
     for i in range(head + 1, start):
-        if names[i] in ("_shortlist", "_proposal_ids"):
+        if names[i].removeprefix("void ") in SHORTLIST_KERNELS:
             status[i] = "shortlist"
         elif names[i] in ("_dot_candidates", "_base_score"):
             status[i] = "rescore"

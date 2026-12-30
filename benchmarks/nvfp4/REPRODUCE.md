@@ -349,6 +349,27 @@ The draft starts each pass with one known token and 31 unknown positions. Normal
 
 Keep both fit files in the work directory. `mask4` uses the jointly fitted writes, bias and masks in `masks.safetensors`. The control uses `bridge.safetensors`. Compute first-layer QKV for the fixed masks once at load time and refresh only the known token's row each pass. Rotary positions and attention still run on every pass. Compare pass counts to isolate acceptance, then check latency and every output and stop ID.
 
+### Change the competition for draft slots
+
+DSpine uses a fast projection to propose IDs, then scores them again with the actual parent. A 128-candidate shortlist can miss a useful child if too many strong tokens fall in the same bucket. Keep the number of candidates, the tree size and every numerical choice in Qwen fixed. Compare two ways of dividing up the same ordered vocabulary.
+
+| Policy | Buckets | IDs per bucket | Total IDs per depth |
+| --- | ---: | ---: | ---: |
+| `mask4` | 64 | 2 | 128 |
+| `pool4` | 8 | 16 | 128 |
+
+The [CUDA selector](pool.cuh) finds the maximum in each of 16 disjoint partitions. At least 16 candidates score as highly as the lowest of those maxima. It can safely drop everything below that threshold. If more than 256 candidates survive, it selects directly from all 12,288 scores in the bucket. Both paths break BF16 ties by the original index. The procedure is exact **within each bucket**. This remains an approximate draft shortlist.
+
+```bash
+"${run[@]}" --suite mix --policies mask4 pool4 --out "$work/pools.json"
+"${run[@]}" --suite reserve --offset 1 --policies mask4 pool4 \
+    --out "$work/pools-reserve.json"
+"$py" -m benchmarks.nvfp4.profile "${paths[@]}" --policies pool4 mask4 \
+    --out "$work/pools-profile.json" -- "$work/pools.json"
+```
+
+Check the count of passes and time per pass independently. Verify identical replies and stops. Different proposals can change how many tokens the verifier accepts at a time.
+
 ### How often would correcting a missed token save a pass?
 
 [Replay each request](diagnostics/repair.py) and require the original planner to reproduce all accepted lengths, copy decisions, reply tokens and stops. For each eligible miss, an oracle can replace one unused leaf with the known next token. The real verifier checks this new tree and generation resumes from the new boundary, including the changed pair hints. A repair can save a pass, change the next draft or make no difference to total passes.
