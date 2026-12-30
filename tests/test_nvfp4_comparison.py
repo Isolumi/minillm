@@ -338,6 +338,48 @@ def test_external_prompts_do_not_move_model_paths(tmp_path):
     assert trial["rows"][0]["output_ids"] == [21]
 
 
+def test_eagle3_counters_require_the_same_files_and_draft_settings(tmp_path, monkeypatch):
+    import argparse
+    import hashlib
+
+    parser = argparse.ArgumentParser()
+    rival.arguments(parser)
+    args = parser.parse_args(
+        ["--path", str(tmp_path), "--out", str(tmp_path), "--eagle3", "--length", "3"]
+    )
+    assert rival.name_for(args) == "v_eagle3_3"
+    monkeypatch.setattr(rival, "load", lambda *args, **opts: opts)
+    assert rival.selected(args, counters=True)["eagle3"]
+    args.shared_head = True
+    with pytest.raises(ValueError, match="EAGLE3"):
+        rival.selected(args)
+
+    checkpoint = tmp_path / "model.safetensors"
+    checkpoint.write_bytes(b"abc")
+    monkeypatch.setattr(rival, "EAGLE_FILES", {checkpoint.name: hashlib.sha256(b"abc").hexdigest()})
+    spec = rival.eagle_settings(tmp_path, 3)
+    assert spec == {"method": "eagle3", "model": str(tmp_path), "num_speculative_tokens": 3}
+    settings = {
+        "input_tokenizer_revision": "tokenizer",
+        "checkpoint_revision": "target",
+        "draft_revision": rival.EAGLE_REV,
+        "speculative_config": spec,
+    }
+    trial = {"configuration": settings, "input_sha": hashlib.sha256(b"[]").hexdigest()}
+    rival_counts.check_inputs(trial, [], settings)
+    for key, changed in [
+        ("num_speculative_tokens", 5),
+        ("method", "dspark"),
+        ("quantization", "fp8"),
+    ]:
+        altered = dict(settings, speculative_config={**spec, key: changed})
+        with pytest.raises(ValueError, match=key):
+            rival_counts.check_inputs(trial, [], altered)
+    checkpoint.write_bytes(b"x")
+    with pytest.raises(ValueError, match="Changed EAGLE3"):
+        rival.eagle_settings(tmp_path, 3)
+
+
 def test_kernel_variants_propagate_to_counter_and_timing_jobs(tmp_path, monkeypatch):
     import argparse
 

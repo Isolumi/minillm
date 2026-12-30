@@ -12,6 +12,11 @@ HERE = Path(__file__).resolve().parent
 REQUEST = json.loads((HERE.parents[1] / "baseline/request.json").read_bytes())
 NVREV = "ccd10a893cbca613259517c3efe08e151ddf2b8e"
 DSREV = "8429d5d3d08f094eaff98bc6f542c96df82bf0a9"
+EAGLE_REV = "1bd6def50bb39f63760358017b4ce070929a5fb7"
+EAGLE_FILES = {
+    "config.json": "84870e0313ac492b78fd0d96de0f1e2958c230a32ca47d0295158f9d3c21981a",
+    "model.safetensors": "ca1fa9bba3eaa6a42848d6f7aede55ec0cc3a72e23381ee58afb8d594917a69a",
+}
 STOP = REQUEST["stop_ids"]
 VOCAB = 151936
 REDUCED = (8192, 16384, 32768, 49152, 65536, 98304)
@@ -24,6 +29,7 @@ def arguments(cli):
     cli.add_argument("--topk", type=int, choices=(128, 256, 512, 1024), default=512)
     cli.add_argument("--precision", choices=("fp8", "nv4_body"), default="fp8")
     cli.add_argument("--matched", action="store_true", help="Load MiniLLM's decoder weights")
+    cli.add_argument("--eagle3", action="store_true", help="Use Red Hat's Qwen3-8B EAGLE3 draft")
     cli.add_argument("--shared-head", action="store_true")
     cli.add_argument("--draft-vocab", type=int, choices=REDUCED)
     cli.add_argument(
@@ -60,8 +66,19 @@ def draft_suffix(size, joint):
     return f"{size}_joint" if joint else str(size)
 
 
+def eagle_settings(directory, length):
+    for file, expected in EAGLE_FILES.items():
+        with (directory / file).open("rb") as source:
+            if hashlib.file_digest(source, "sha256").hexdigest() != expected:
+                raise ValueError(f"Changed EAGLE3 {file}")
+    return {"method": "eagle3", "model": str(directory), "num_speculative_tokens": length}
+
+
 def name_for(args):
-    base = f"v_ds_{args.length}_{args.topk}_{args.precision}"
+    if args.eagle3:
+        base = f"v_eagle3_{args.length}"
+    else:
+        base = f"v_ds_{args.length}_{args.topk}_{args.precision}"
     if args.variant != "interactivity":
         base += f"_{args.variant}"
     if args.backend != "auto":
@@ -78,6 +95,18 @@ def name_for(args):
 
 
 def selected(args, **options):
+    if args.eagle3:
+        if (
+            args.joint_ranking
+            or args.draft_vocab
+            or args.draft_head
+            or args.shared_head
+            or args.precision != "fp8"
+            or args.topk != 512
+            or args.variant == "triton_adapt"
+        ):
+            raise ValueError("EAGLE3 uses its own draft weights, vocabulary and output head")
+        options["eagle3"] = True
     if args.joint_ranking:
         if not args.draft_vocab:
             raise ValueError("Joint ranking requires a reduced vocabulary")
@@ -125,6 +154,7 @@ def load(
     draft_vocab=None,
     joint_ranking=False,
     matched=False,
+    eagle3=False,
     capacity=1152,
     trace=False,
 ):
@@ -156,7 +186,9 @@ def load(
         "seed": 0,
         "skip_tokenizer_init": True,
         "performance_mode": "interactivity",
-        "speculative_config": {
+        "speculative_config": eagle_settings(path / "eagle3", draft_length)
+        if eagle3
+        else {
             "method": "dspark",
             "model": str(path / (draft if precision == "fp8" else "spark4body")),
             "num_speculative_tokens": draft_length,
@@ -226,7 +258,7 @@ def load(
         settings,
         source="nvidia/Qwen3-8B-NVFP4",
         checkpoint_revision=NVREV,
-        draft_revision=DSREV,
+        draft_revision=EAGLE_REV if eagle3 else DSREV,
         input_tokenizer_revision=REQUEST["revision"],
     )
     if draft_vocab:

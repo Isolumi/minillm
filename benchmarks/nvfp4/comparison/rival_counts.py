@@ -24,12 +24,17 @@ def check_inputs(batch, cases, settings):
     for key in ("input_tokenizer_revision", "checkpoint_revision", "draft_revision"):
         if config[key] != settings[key]:
             raise ValueError(f"Changed {key}")
-    for key in ("num_speculative_tokens", "dspark_draft_topk", "quantization", "method"):
-        if config["speculative_config"][key] != settings["speculative_config"][key]:
+    trial, replay = config["speculative_config"], settings["speculative_config"]
+    if trial.get("method") != replay["method"]:
+        raise ValueError("Changed method")
+    required = {"num_speculative_tokens"}
+    if replay["method"] == "dspark":
+        required.update(("dspark_draft_topk", "quantization"))
+    # Check every method-specific option. A relocated model can have the
+    # same checked revision and different absolute paths across launches.
+    for key in sorted((required | trial.keys() | replay.keys()) - {"model", "method"}):
+        if key not in trial or key not in replay or trial[key] != replay[key]:
             raise ValueError(f"Changed {key}")
-    key = "draft_lm_head_quantization"
-    if config["speculative_config"].get(key) != settings["speculative_config"].get(key):
-        raise ValueError(f"Changed {key}")
     for key in (
         "async_scheduling",
         "attention_backend",

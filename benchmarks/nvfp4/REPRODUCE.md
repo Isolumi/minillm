@@ -556,6 +556,25 @@ for precision in fp8 nvfp4; do
 done
 ```
 
+### Compare a sequential draft with DSpark
+
+Keep the NVFP4 target and output head, the scheduler and the 30 pilot prompts fixed. The [Red Hat EAGLE3 draft](https://huggingface.co/RedHatAI/Qwen3-8B-speculator.eagle3/tree/1bd6def50bb39f63760358017b4ce070929a5fb7) ships its own weights and output vocabulary. vLLM reads the checkpoint natively. The runner verifies both files before loading the model.
+
+```bash
+.venv/bin/hf download RedHatAI/Qwen3-8B-speculator.eagle3 config.json model.safetensors \
+    --revision 1bd6def50bb39f63760358017b4ce070929a5fb7 --local-dir "$rival/eagle3"
+for depth in 1 3 5 7; do
+    e=(--path "$rival" --eagle3 --length "$depth" --variant noasync --lm-head nv4)
+    "$vp" -m benchmarks.nvfp4.comparison.rival "${e[@]}" --out "$work/competitors" \
+        --groups pilot_instructions pilot_math
+    key="v_eagle3_${depth}_noasync_head_nv4"
+    "$vp" -m benchmarks.nvfp4.comparison.rival_counts "${e[@]}" \
+        --out "$work/counts-$key.json" "$work/competitors/$key".{pilot_instructions,pilot_math}.results.json
+done
+```
+
+For the DSpark comparison use `--length 15 --variant noasync --lm-head nv4 --shared-head` in both commands. The corresponding key is `v_ds_15_512_fp8_noasync_head_nv4_shared`. Count decisions returned after prefill per draft call and divide the original wall time by the same call count. The counter replay checks that the tokens and stop decision match the timed run.
+
 ### Reduce the draft vocabulary
 
 [Export smaller DSpark checkpoints](comparison/prune.py) for [vLLM’s Qwen3 implementation](https://github.com/vllm-project/vllm/blob/v0.36.0/vllm/model_executor/models/qwen3_dspark.py). A smaller projection reads fewer weights, but the draft can miss a useful successor. Rank rows by the norm of the Markov input vector and always include both stop IDs. This is the [same selection rule](../pctree/parallel.py) as MiniLLM. It uses no prompts.
