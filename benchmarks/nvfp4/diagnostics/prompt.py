@@ -12,6 +12,7 @@ from benchmarks.forktree.engine import REQUEST
 
 from ..benchmark import Engine, prepare_engine, spine_parser, variant
 from ..comparison.span import BUDGETS, LIMITS, inputs
+from ..profile import kernel_timeline
 
 
 def group(names, dt):
@@ -57,6 +58,23 @@ def group(names, dt):
     return totals
 
 
+def timeline(events):
+    """Account for time in start order, then group draft work with the head."""
+    layers = {stream for name, stream, _, _ in events if name == "_epilogue"}
+    if len(layers) != 1:
+        raise ValueError("Expected all prompt layers on one stream")
+    main = layers.pop()
+    kernels, overlap = kernel_timeline((name, start, end) for name, _, start, end in events)
+    # A captured prompt can launch the two draft projections on a second
+    # stream during the last two layers. Keep input copies before embedding.
+    start = next(i for i, (name, _) in enumerate(kernels) if name == "_epilogue")
+    indices = sorted(range(len(events)), key=lambda i: i > start and events[i][1] != main)
+    costs = group([kernels[i][0] for i in indices], [kernels[i][1] / 1000 for i in indices])
+    costs["overlap"] = overlap / 1000
+    costs["kernel_sum"] = costs["total"] + costs["overlap"]
+    return costs
+
+
 def window(p, prompt):
     first = p.prefill(prompt)
     wall = []
@@ -82,9 +100,16 @@ def window(p, prompt):
             key=lambda e: e.time_range.start,
         )
         xs.append(
-            group(
-                [e.name.split("(")[0] for e in events],
-                [e.time_range.elapsed_us() / 1000 for e in events],
+            timeline(
+                [
+                    (
+                        e.name.split("(")[0],
+                        e.device_resource_id,
+                        e.time_range.start,
+                        e.time_range.end,
+                    )
+                    for e in events
+                ]
             )
         )
     item = {k: statistics.mean(row[k] for row in xs) for k in xs[0]}

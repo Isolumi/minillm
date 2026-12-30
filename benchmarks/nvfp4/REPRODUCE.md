@@ -473,6 +473,24 @@ Compare against `draft_tiles4`. Require identical token IDs, stops, pass lengths
     "$work/concurrent.json" "$work/concurrent-reserve.json" --out "$work/concurrent-check.json"
 ```
 
+### Schedule the prompt and tune the packed projections
+
+`retimed4` starts building the draft KV as soon as Qwen produces the last required hidden state, after layer 34. The final two layers use separate KV planes. Both streams finish before the engine returns the first token. Only the exact-length prompt graphs use this overlap. Longer prompts keep the serial path.
+
+During decode, the verifier unrolls the compact QKV loop eight times and the draft runs it without unrolling. The draft also packs the four uncached QKV scale arrays when their values fit in six bits. The order of the dot products and the first gate weight load stay the same.
+
+Rebuild the [native kernels](build.sh) before comparing the two schedules. Check the prompt cache after overwriting every entry. Compare pass lengths, copy decisions, token IDs and stops on both suites. The [prompt profiler](diagnostics/prompt.py) charges concurrent GPU time once and reports the amount of overlap separately.
+
+```bash
+"$py" -m benchmarks.nvfp4.check_prefill "${paths[@]}" --policy retimed4 \
+    --out "$work/retimed-prompt.json"
+"${run[@]}" --suite mix --policies concurrent4 retimed4 --out "$work/retimed.json"
+"${run[@]}" --suite reserve --offset 1 --policies concurrent4 retimed4 \
+    --out "$work/retimed-reserve.json"
+"$py" -m benchmarks.nvfp4.causal "${paths[@]}" --policy retimed4 \
+    "$work/retimed.json" "$work/retimed-reserve.json" --out "$work/retimed-check.json"
+```
+
 ### How much do verifier precision and the shortlist each buy?
 
 The [verifier comparison](diagnostics/verifier.py) keeps the fitted `sender4` drafter, 32 slots and tree planner. Interleave two choices of decode weights (NVFP4 or FP8) with two ways to choose a token (rescore 256 candidates or multiply by the full FP16 head). Every run in the first command uses the same FP8 prefill and shortlisted first token. The program checks that each request starts with the same token across all four runs.

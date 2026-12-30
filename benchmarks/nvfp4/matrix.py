@@ -286,6 +286,14 @@ class Matrix:
         self.staged = True
         self.staged_draft = draft
 
+    def retime_qkv(self):
+        """Use the measured 32-row schedules when all scales fit in six bits."""
+        if not self.staged or self.n != 6144:
+            raise ValueError("Expected staged QKV")
+        if self.scale_bits == 6:
+            self.lib.tuned_qkv.argtypes = [C.c_int, *self.lib.project.argtypes]
+            self._multiply = partial(self.lib.tuned_qkv, int(self.staged_draft))
+
     def draft_context(self, *inputs):
         """Pack the five taps or their normalized projection for DSpine."""
         if self.rows != 32 or self.scale_bits != 8:

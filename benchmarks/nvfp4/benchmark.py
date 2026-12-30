@@ -122,6 +122,7 @@ POLICIES["sender4"] = policy(POLICIES["staged_draft4"], fused_messages=True)
 POLICIES["paired4"] = policy(POLICIES["sender4"], match_rows=True)
 POLICIES["draft_tiles4"] = policy(POLICIES["paired4"], pack_draft_attention=True)
 POLICIES["concurrent4"] = policy(POLICIES["draft_tiles4"], overlap_context=True)
+POLICIES["retimed4"] = policy(POLICIES["concurrent4"], retime_qkv=True, overlap_prompt=True)
 
 
 def uses_spine(name):
@@ -231,7 +232,11 @@ def stream_draft(p, cfg, layouts=None):
     if cfg.get("overlap_draft"):
         for index, block in enumerate(p.draft_blocks):
             if index:  # The first QKV is cached with the draft mask rows.
+                if cfg.get("retime_qkv"):
+                    block.qkv.compact_scales(layouts)
                 block.qkv.stage_draft()
+                if cfg.get("retime_qkv"):
+                    block.qkv.retime_qkv()
             for mat in (block.out, block.gate_up, block.down):
                 mat.stage_draft()
     p.feature4 = p.feature4.streamed()
@@ -258,6 +263,11 @@ def configure(p, name, *, draft=True, graph_factory=PromptGraphs):
     p.basis = p.bases.get(cfg.get("output_rank"))
     p.draft4 = draft and MODES[name][1]
     p.context_stream = torch.cuda.Stream() if p.draft4 and cfg.get("overlap_context") else None
+    # Prompt-only diagnostics skip the decode graph but still exercise the
+    # same prompt schedule, including the draft KV writes.
+    p.prompt_stream = None
+    if cfg.get("overlap_prompt"):
+        p.prompt_stream = p.context_stream if p.context_stream is not None else torch.cuda.Stream()
     if p.draft4 and cfg.get("learn_masks"):
         p.spine = copy.copy(p.masked)
         p.spine.pooled = cfg["buckets"] == spine.POOLS
@@ -286,6 +296,8 @@ def configure(p, name, *, draft=True, graph_factory=PromptGraphs):
             if cfg.get("overlap_verifier"):
                 for mat in (block.qkv, block.out, block.gate_up, block.down):
                     mat.stage_verifier()
+                if cfg.get("retime_qkv"):
+                    block.qkv.retime_qkv()
         p.head4 = p.head4.streamed()
         if p.basis is not None:
             features, head, digest = p.basis

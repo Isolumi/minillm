@@ -67,6 +67,7 @@ class Engine(Prototype):
     tiled = False
     match_rows = False
     context_stream = None
+    prompt_stream = None
     fused = False
     fuse_draft = False
     exclude_draft_stops = False

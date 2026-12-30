@@ -124,7 +124,7 @@ def test_report_cross_checks_the_two_optional_controls(tmp_path, monkeypatch):
 
 
 def test_prompt_profile_counts_multi_kernel_products_once():
-    from benchmarks.nvfp4.diagnostics.prompt import group
+    from benchmarks.nvfp4.diagnostics.prompt import group, timeline
 
     layer = [
         "_normalize_pack",
@@ -149,6 +149,16 @@ def test_prompt_profile_counts_multi_kernel_products_once():
     assert data["other"] == 1
     assert data["attention"] == data["out"] == data["gate_up"] == 36
     assert data["first_token_and_features"] == 2
+
+    events = [(name, 1, i * 1000, (i + 1) * 1000) for i, name in enumerate(trace[:-1])]
+    # A draft cache kernel overlaps the final QKV projection and ends
+    # halfway through its reduction. Charge that shared time once.
+    j = 1 + 35 * len(layer) + 1
+    events.insert(j + 1, ("draft_context", 2, j * 1000 + 500, j * 1000 + 1500))
+    costs = timeline(events)
+    assert costs["overlap"] == 1 and costs["kernel_sum"] == len(trace)
+    assert costs["total"] == len(trace) - 1
+    assert costs["qkv"] == 71.5 and costs["first_token_and_features"] == 1.5
 
     fused = []
     times = []

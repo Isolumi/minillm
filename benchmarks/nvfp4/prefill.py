@@ -208,6 +208,13 @@ def prompt_attention(layer, pos, rot, z, scale, attention, *, last=False):
     return y.flatten(2).contiguous()
 
 
+def _prompt_context(p, hidden, pos, n):
+    # The five draft layers share a KV allocation. Write all five in one launch.
+    features = F.linear(torch.cat(hidden, -1).to(BF), p.fc)
+    context = F.linear(K.draft_norm(features, p.hidden_norm), p.kv)
+    K.write_pair(context, p.knorm, [a[:, :n] for a in p.rot[BF]], pos, p.cache[-10:].view(BF))
+
+
 def _prompt(p, ids, *, packed=None, fuse=False, attention=None):
     attend = sdpa if attention is None else attention
     if fuse and packed is not None:
@@ -217,6 +224,7 @@ def _prompt(p, ids, *, packed=None, fuse=False, attention=None):
     pos = torch.arange(n, device="cuda")
     rot = [t[:, :n] for t in p.rot[FP]]
     hidden = []
+    side = p.prompt_stream if fuse else None
     pending = None
     for i, layer in enumerate(p.layers):
         if packed is not None and i in packed:
@@ -249,12 +257,17 @@ def _prompt(p, ids, *, packed=None, fuse=False, attention=None):
                 x = restore(*down, x)
         if i in p.features:
             hidden.append(x)
+            if side is not None and len(hidden) == len(p.features):
+                # After layer 34 the two remaining Qwen layers only need
+                # their own KV planes. Keep the taps alive until the join.
+                side.wait_stream(torch.cuda.current_stream())
+                with torch.cuda.stream(side):
+                    _prompt_context(p, hidden, pos, n)
     first = first_token(p, x)
-    # The five draft layers share a KV allocation. Write all five in one
-    # launch and leave the first ID on the GPU until the cache is ready.
-    features = F.linear(torch.cat(hidden, -1).to(BF), p.fc)
-    context = F.linear(K.draft_norm(features, p.hidden_norm), p.kv)
-    K.write_pair(context, p.knorm, [a[:, :n] for a in p.rot[BF]], pos, p.cache[-10:].view(BF))
+    if side is None:
+        _prompt_context(p, hidden, pos, n)
+    else:
+        torch.cuda.current_stream().wait_stream(side)
     p.pos.copy_(torch.arange(n, n + WIDTH, device="cuda"))
     p.lengths[1:].fill_(n + WIDTH)
     p.buf.fill_(p.mask)

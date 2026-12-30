@@ -86,6 +86,18 @@ extern "C" int staged_project(int compact, cudaStream_t s, const uint4 *x, const
     return -1;
 }
 
+// Preserve the reduction order while changing how far the compiler
+// unrolls the compact QKV loop in Qwen and in DSpine.
+extern "C" int tuned_qkv(int draft, cudaStream_t s, const uint4 *x, const unsigned *sx,
+                         const uint4 *w, const unsigned *sw, half *y, int m, int n, int k,
+                         float alpha) {
+    if (m != 32 || n != 6144 || k != 4096 || !(alpha > 0) || (draft != 0 && draft != 1))
+        return -1;
+    auto op = draft ? staged::product<16, 4096, 1, PackedScales>
+                    : staged::product<16, 4096, 8, PackedScales>;
+    return staged::launch(s, 384, 256, op, x, sx, w, PackedScales{sw}, y, n, alpha);
+}
+
 template <bool Refine>
 int launch_gate(int compact, cudaStream_t stream, const uint4 *x, const unsigned *sx, const uint4 *w,
                 const unsigned *sw, unsigned *bits, uint8_t *scales, float inv, float alpha) {

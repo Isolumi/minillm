@@ -15,6 +15,7 @@ TABLES = (
     "paired4",
     "draft_tiles4",
     "concurrent4",
+    "retimed4",
 )
 COMPACT = (
     "packed4",

@@ -17,6 +17,26 @@ def test_staged_policy_only_changes_the_verifier_schedule():
     assert POLICIES["staged_draft4"] == dict(POLICIES["staged4"], overlap_draft=True)
 
 
+def test_retimed_policy_preserves_tree_and_rejects_unsupported_schedules():
+    from benchmarks.nvfp4.benchmark import POLICIES
+
+    assert POLICIES["retimed4"] == dict(
+        POLICIES["concurrent4"], retime_qkv=True, overlap_prompt=True
+    )
+    m = Matrix.__new__(Matrix)
+    m.n = 6144
+    with pytest.raises(ValueError, match="staged QKV"):
+        m.retime_qkv()
+    m.staged = True
+    # Noncompact QKV keeps the standard schedule.
+    m._multiply = True
+    m.retime_qkv()
+    assert m._multiply is True
+    m.n = 4096
+    with pytest.raises(ValueError, match="staged QKV"):
+        m.retime_qkv()
+
+
 def test_reject_unsupported_staged_projection_before_launch():
     m = Matrix.__new__(Matrix)
     m.rows, m.n, m.k = 15, 4096, 12288
@@ -43,9 +63,9 @@ def lib():
     return library(Path(root))
 
 
-@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize("compact,retime", [(False, False), (True, False), (True, True)])
 @torch.inference_mode()
-def test_staged_layer_replaces_poisoned_inputs_on_replay(lib, compact):
+def test_staged_layer_replaces_poisoned_inputs_on_replay(lib, compact, retime):
     """Test a complete producer chain, including the next layer's normalization."""
     from benchmarks.forktree.engine import SPAN, Cache
     from benchmarks.forktree.kernels import paths
@@ -79,6 +99,8 @@ def test_staged_layer_replaces_poisoned_inputs_on_replay(lib, compact):
     staged = tuple(copy.copy(m) for m in serial)
     for m in staged:
         m.stage_verifier()
+    if retime:
+        staged[0].retime_qkv()
     assert all(not m.staged for m in serial)
 
     # Two branches sharing a root, with physical slots interleaved across branches.
@@ -137,9 +159,9 @@ def test_staged_layer_replaces_poisoned_inputs_on_replay(lib, compact):
     stream.synchronize()
 
 
-@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize("compact,retime", [(False, False), (True, False), (True, True)])
 @torch.inference_mode()
-def test_draft_reads_the_current_bf16_bridge_on_every_replay(lib, compact):
+def test_draft_reads_the_current_bf16_bridge_on_every_replay(lib, compact, retime):
     torch.manual_seed(5090)
 
     def sample(*shape):
@@ -157,9 +179,16 @@ def test_draft_reads_the_current_bf16_bridge_on_every_replay(lib, compact):
 
     serial = (matrix(6144, 4096), matrix(4096, 4096), matrix(24576, 4096), matrix(4096, 12288))
     serial[2].prefetch_gate = True
+    if retime:
+        serial[0].w[1].random_(87, 122)
     staged = tuple(copy.copy(m) for m in serial)
+    if retime:
+        staged[0].compact_scales()
+        assert staged[0].scale_bits == 6
     for m in staged:
         m.stage_draft()
+    if retime:
+        staged[0].retime_qkv()
     assert all(not m.staged for m in serial)
 
     before, after = sample(4096), sample(4096)
