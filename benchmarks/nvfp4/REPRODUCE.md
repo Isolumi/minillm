@@ -134,6 +134,23 @@ for head in fp8 nv4; do
 done
 ```
 
+### Swap decoder weights between runtimes
+
+[Export](comparison/matched.py) MiniLLM's 252 calibrated projections into the NVIDIA checkpoint layout. [Load](comparison/crossover.py) the original NVIDIA projections in MiniLLM as the reverse check. The converters preserve E2M1 codes and E4M3 group factors, including signed zeros. The exported global weight scales use the FP32 format of the checkpoint. QKV and gate/up matrices can share a scale in both directions.
+
+```bash
+for head in bf16 fp8 nv4; do
+    "$py" -m benchmarks.nvfp4.comparison.matched --work "$work" --path "$rival" --lm-head "$head"
+    "${v[@]}" --variant noasync --matched --lm-head "$head" --out "$work/competitors"
+done
+for policy in quick4 spine4; do
+    "$py" -m benchmarks.nvfp4.comparison.crossover "${paths[@]}" --path "$rival" \
+        --policy "$policy" --out "$work/swap-$policy.json"
+done
+```
+
+Each engine keeps its own prefill path, activation scaling, cache type, vocabulary head and drafting strategy. MiniLLM uses these matrices only for decode. vLLM uses them throughout. Check the two weight choices within each engine before drawing cross-engine conclusions. This controls the compressed decoder weights, while other numerical differences can change replies and pass counts.
+
 ### Compile a PyTorch control
 
 [torchchain.py](comparison/torchchain.py) uses the PyTorch, FlashInfer and Triton versions in the vLLM environment. This is a separate batch-one implementation. It compiles prompt and decode layers and the Markov transition with Inductor, uses FlashInfer packing and PyTorch scaled matrix multiplication, and captures decode in a CUDA graph. A chain uses 15 predictions and one known token. The target has NVIDIA NVFP4 body weights and a BF16 or FP8 head. The draft runs in FP8. Four development outputs are checked by contiguous, proposal-free replay. Prompt lengths are warmed before timing. The runner discards the trial if compilation occurs during measurement.

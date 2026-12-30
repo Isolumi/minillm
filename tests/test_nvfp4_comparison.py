@@ -306,6 +306,9 @@ def test_kernel_variants_propagate_to_counter_and_timing_jobs(tmp_path, monkeypa
     args.shared_head = True
     assert rival.name_for(args) == "v_ds_15_512_fp8_noasync_b12x_head_fp8_shared"
     assert rival.selected(args, counters=True)["shared_head"]
+    args.matched = True
+    assert rival.name_for(args) == "v_ds_15_512_fp8_noasync_b12x_head_fp8_matched_shared"
+    assert rival.selected(args, counters=True)["matched"]
     args.precision = "nv4"
     with pytest.raises(ValueError, match="FP8 draft"):
         rival.selected(args)
@@ -414,3 +417,69 @@ def test_compiled_control_parallel_successors_are_a_greedy_chain():
             prev = ids[best]
             seq.append(prev.item())
         assert transition(root, scores, (left, right), topk).tolist() == seq
+
+
+def test_sm120_layout_matches_every_fp4_and_scale_offset():
+    import torch
+
+    from benchmarks.nvfp4.diagnostics.layout import row_major
+
+    rng = torch.Generator().manual_seed(5090)
+    bits = torch.randint(256, (2, 3, 512), dtype=torch.uint8, generator=rng)
+    scales = torch.randint(126, (2, 3, 64), dtype=torch.uint8, generator=rng)
+    values, factors = row_major(bits, scales)
+    assert values.shape == (32, 96)
+    assert factors.shape == (32, 12)
+    assert factors.dtype == torch.float8_e4m3fn
+    # Independent scalar offsets from feedback.cu, including partial 128-row groups.
+    for row in range(32):
+        for g in range(12):
+            hi = row % 16 // 8
+            base = row % 8 * 16 + g % 2 * 8 + hi + (g % 4 // 2) * 2
+            a = bits[row // 16, g // 4].view(-1, 4)
+            expected = torch.cat((a[base], a[base + 4]))
+            assert torch.equal(values[row, g * 8 : g * 8 + 8], expected)
+            scale = scales[row // 16, g // 4, row % 8 * 8 + hi * 4 + g % 4]
+            assert factors.view(torch.uint8)[row, g] == scale
+    with pytest.raises(ValueError):
+        row_major(bits, scales[:, :-1])
+
+
+def test_matched_export_splits_packed_groups_without_requantizing(monkeypatch):
+    import torch
+
+    from benchmarks.nvfp4.comparison import matched
+
+    monkeypatch.setattr(matched, "GROUPS", {"qkv": (("self_attn.q", 16), ("self_attn.k", 16))})
+    bits = torch.stack([torch.full((1, 512), v, dtype=torch.uint8) for v in [0x23, 0x57]])
+    scales = torch.ones((2, 1, 64), dtype=torch.uint8)
+    data = {"qkv.bits": bits, "qkv.scales": scales, "qkv.global": torch.tensor(0.375)}
+    result = dict(matched.layer(data, 4))
+    assert len(result) == 6
+    for p, val in (("q", 0x23), ("k", 0x57)):
+        key = "model.layers.4.self_attn." + p + "_proj."
+        assert result[key + "weight"].eq(val).all()
+        assert result[key + "weight_scale"].view(torch.uint8).eq(1).all()
+        assert result[key + "weight_scale_2"] == 0.375
+        with pytest.raises(ValueError):
+            matched.replace(result, key + "weight", bits)
+
+
+def test_runtime_can_read_the_same_nvidia_packed_values(monkeypatch):
+    import torch
+
+    from benchmarks.nvfp4.comparison import crossover, matched
+
+    group = (("self_attn.q", 16), ("self_attn.k", 16))
+    monkeypatch.setattr(matched, "GROUPS", {"qkv": group})
+    rng = torch.Generator().manual_seed(5090)
+    bits = torch.randint(256, (2, 2, 512), dtype=torch.uint8, generator=rng)
+    scales = torch.randint(1, 127, (2, 2, 64), dtype=torch.uint8, generator=rng)
+    data = {"qkv.bits": bits, "qkv.scales": scales, "qkv.global": torch.tensor(0.375)}
+    result = dict(matched.layer(data, 0))
+    (actual, factors), scalar = crossover.packed(result.__getitem__, 0, group)
+    assert torch.equal(actual, bits) and torch.equal(factors, scales)
+    assert scalar == 0.375
+    result["model.layers.0.self_attn.k_proj.weight_scale_2"].mul_(2)
+    with pytest.raises(ValueError, match="different scales"):
+        crossover.packed(result.__getitem__, 0, group)

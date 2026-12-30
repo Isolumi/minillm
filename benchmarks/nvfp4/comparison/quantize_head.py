@@ -19,6 +19,7 @@ from benchmarks.forktree.prepare import verify_target
 
 from ..benchmark import parser
 from ..calibration import OUTPUT_SHA, calibrate, fit, samples
+from ..diagnostics.layout import row_major
 from .stage import write
 
 HEAD = "lm_head.weight"
@@ -38,14 +39,10 @@ def nv4(hidden, weight, work):
     lib = C.CDLL(str((work / "feedback.so").resolve()))
     lib.feedback.argtypes = [C.c_void_p] * 6 + [C.c_int] * 5 + [C.c_float]
     bits, factors, scale = fit(lib, hidden, weight)
-    r, c = bits.shape[:2]
-    # Convert our MMA tile layout to row-major pairs of FP4 values and
-    # row-major E4M3 scales, one scale for each group of 16 weights.
-    values = bits.view(r, c, 8, 4, 2, 2, 4).permute(0, 5, 2, 1, 4, 3, 6).reshape(r * 16, c * 32)
-    scales = factors.view(r, c, 8, 2, 4).permute(0, 3, 2, 1, 4).reshape(r * 16, c * 4)
+    values, scales = row_major(bits, factors)
     return {
         HEAD: values,
-        "lm_head.weight_scale": scales.view(torch.float8_e4m3fn),
+        "lm_head.weight_scale": scales,
         "lm_head.weight_scale_2": scale.float(),
         "lm_head.input_scale": hidden.abs().amax().float() / (448 * 6),
     }

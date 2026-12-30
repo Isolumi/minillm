@@ -13,17 +13,15 @@ from benchmarks.forktree.engine import REQUEST
 from benchmarks.nvfp4.bandwidth import times
 from benchmarks.nvfp4.benchmark import parser, prepare_engine, variant
 
+from .layout import row_major
+
 
 def repack(pair, scale):
     b, f = pair
     r, c = b.shape[:2]
-    values = (
-        b.view(r, c, 8, 4, 2, 2, 4)
-        .permute(0, 5, 2, 1, 4, 3, 6)
-        .reshape(r * 16, c * 32)
-        .view(torch.float4_e2m1fn_x2)
-    )
-    factors = f.view(r, c, 8, 2, 4).permute(0, 3, 2, 1, 4).reshape(r * 16, c, 4)
+    bits, raw = row_major(b, f)
+    values = bits.view(torch.float4_e2m1fn_x2)
+    factors = raw.view(torch.uint8).view(r * 16, c, 4)
     factors = F.pad(factors, (0, 0, 0, 0, 0, (-r * 16) % 128)).reshape(-1, 4, 32, c, 4)
     factors = factors.permute(0, 3, 2, 1, 4).contiguous().view(torch.float8_e4m3fn)
     return values, [factors.flatten(), torch.tensor(scale, dtype=torch.float, device=f.device)]

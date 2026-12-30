@@ -21,6 +21,7 @@ def arguments(cli):
     cli.add_argument("--length", type=int, choices=range(1, 16), default=15)
     cli.add_argument("--topk", type=int, choices=(128, 256, 512, 1024), default=512)
     cli.add_argument("--precision", choices=("fp8", "nv4_body"), default="fp8")
+    cli.add_argument("--matched", action="store_true", help="Load MiniLLM's decoder weights")
     cli.add_argument("--shared-head", action="store_true")
     cli.add_argument("--lm-head", choices=("bf16", "fp8", "nv4"), default="bf16")
     cli.add_argument(
@@ -52,6 +53,8 @@ def name_for(args):
         base += f"_{args.backend}"
     if args.lm_head != "bf16":
         base += f"_head_{args.lm_head}"
+    if args.matched:
+        base += "_matched"
     return f"{base}_shared" if args.shared_head else base
 
 
@@ -62,6 +65,8 @@ def selected(args, **options):
         options["shared_head"] = True
     if args.lm_head != "bf16":
         options["lm_head"] = args.lm_head
+    if args.matched:
+        options["matched"] = True
     return load(
         args.path.resolve(),
         args.length,
@@ -85,12 +90,15 @@ def load(
     backend="auto",
     lm_head="bf16",
     shared_head=False,
+    matched=False,
 ):
     os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"
     from vllm import LLM, SamplingParams
 
     draft = "shared_dspark" if shared_head else "flat_dspark"
     target = path / ("nv_kv16" if lm_head == "bf16" else f"nv_kv16_head_{lm_head}")
+    if matched:
+        target = target.with_name(target.name + "_matched")
     settings = {
         "model": str(target),
         "dtype": "bfloat16",
@@ -165,6 +173,8 @@ def load(
         draft_revision=DSREV,
         input_tokenizer_revision=REQUEST["revision"],
     )
+    if matched:
+        info["decoder"] = json.loads((target / "matched.json").read_bytes())
     if shared_head:
         info["shared_head"] = True
     if lm_head != "bf16":

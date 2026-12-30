@@ -35,6 +35,7 @@ def check_inputs(batch, cases, settings):
         "kernel_config",
         "head_export",
         "shared_head",
+        "decoder",
     ):
         if config.get(key) != settings.get(key):
             raise ValueError(f"Changed {key}")
