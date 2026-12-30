@@ -6,7 +6,7 @@
 // Solve one pre-ordered group of 16 input channels for all output rows.
 // W has already received the error feedback from every previous group.
 // R is upper triangular with R.T @ R = inverse(damped activation gram).
-template <int CAND, bool Table>
+template <int CAND, bool Table, bool Narrow = false>
 __device__ __forceinline__ void solve_group(float *w, const float *r, float *e, unsigned *out,
                                             uint8_t *scales, int n, int k, int start, int block,
                                             int offset, float inverse, uint4 table) {
@@ -21,7 +21,8 @@ __device__ __forceinline__ void solve_group(float *w, const float *r, float *e, 
         peak = fmaxf(peak, fabsf(x));
         a[j] = x;
     }
-    __nv_fp8_e4m3 s(fmaxf(peak * (inverse / 6.f), 1.f / 512));
+    constexpr float peak_code = Narrow ? 1.75f : 6.f;
+    __nv_fp8_e4m3 s(fmaxf(peak * (inverse / peak_code), 1.f / 512));
     if constexpr (Table)
         s.__x = reinterpret_cast<const unsigned char *>(&table)[id];
     else
@@ -34,7 +35,15 @@ __device__ __forceinline__ void solve_group(float *w, const float *r, float *e, 
 #pragma unroll
         for (int i = 0; i < j; i++)
             x -= err[i] * r[(start + i) * k + start + j];
-        __nv_fp4_e2m1 q(x * inv);
+        float scaled = x * inv;
+        if constexpr (Narrow)
+            scaled = fminf(1.5f, fmaxf(-2.f, scaled));
+        __nv_fp4_e2m1 q(scaled);
+        if constexpr (Narrow) {
+            // The three-bit format needs just one representation of zero.
+            if (q.__x == 8)
+                q.__x = 0;
+        }
         float d = (x - float(q) * scale) / r[(start + j) * k + start + j];
         err[j] = d;
         code[j / 8] |= unsigned(q.__x) << (4 * (j % 8));

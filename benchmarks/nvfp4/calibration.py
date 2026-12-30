@@ -72,13 +72,13 @@ def factor(x):
     raise ValueError("Failed to factor the damped activation Gram matrix")
 
 
-def fit(lib, x, weight):
+def fit(lib, x, weight, *, max_code=6):
     """Search scales for groups of 16, delaying the trailing update by 256 columns."""
     n, k = weight.shape
     step = 256
     if n % 16 or k % step or x.shape[1] != k or weight.dtype != FP:
         raise ValueError("Unexpected weight or calibration shape")
-    scale = weight.abs().amax().item() / (448 * 6)
+    scale = weight.abs().amax().item() / (448 * max_code)
     r = factor(x)
     packed = _storage(n, k)
     a = weight.float().contiguous()

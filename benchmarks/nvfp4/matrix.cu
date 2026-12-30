@@ -133,15 +133,19 @@ __device__ float warp_sum(float x) {
 // input normalization. There are 32 row blocks and two 24 MiB weight planes.
 // This only changes when cache lines are requested. The product still loads
 // the original weights and works even if the hardware ignores the hint.
-__device__ __forceinline__ void prefetch_gate(const char *data) {
+template <bool Paired = false> __device__ __forceinline__ void prefetch_gate(const char *data) {
     constexpr int bytes = 16384;
+    // The three-bit experiment interleaves the two projections, 48 KiB
+    // per column group. Both hints land in that single group.
+    constexpr int stride = Paired ? 49152 : 32768;
+    constexpr int offset = Paired ? bytes : 12288 * 4096 / 2;
     if (threadIdx.x < 4) {
         int column = blockIdx.x + threadIdx.x * 32;
-        const char *p = data + column * 32768;
+        const char *p = data + column * stride;
         asm volatile("cp.async.bulk.prefetch.L2.global [%0], %1;" : : "l"(p), "r"(bytes));
         asm volatile("cp.async.bulk.prefetch.L2.global [%0], %1;"
                      :
-                     : "l"(p + 12288 * 4096 / 2), "r"(bytes));
+                     : "l"(p + offset), "r"(bytes));
     }
 }
 
@@ -166,7 +170,7 @@ __device__ __forceinline__ void prefetch_qkv(const char *scales) {
     }
 }
 
-enum class Prefetch { None, Gate, QKV };
+enum class Prefetch { None, Gate, QKV, PairedGate };
 
 template <bool Add, class T, bool Refine = false, bool Native = false,
           Prefetch Next = Prefetch::None, bool Staged = false>
@@ -177,6 +181,8 @@ __global__ void normalize(const Block<T> *x, const Block<half> *residual, const 
         prefetch_qkv(weights);
     else if constexpr (Next == Prefetch::Gate)
         prefetch_gate(weights);
+    else if constexpr (Next == Prefetch::PairedGate)
+        prefetch_gate<true>(weights);
     int row = blockIdx.x, c = threadIdx.x, idx = row * 256 + c;
     // A draft QKV reads the preceding bridge output directly. With
     // a residual, only that residual comes from the preceding product.
@@ -363,6 +369,10 @@ struct StripedDown {
     const unsigned *data;
 };
 
+// Formats that pack two 16-column tiles together supply their own
+// weight/scale loader. The accumulation and reduction stay identical.
+struct PairedTiles {};
+
 // One CTA computes M rows by N columns, splitting K across Warps.
 // A 16-column weight tile provides two 8-column B fragments.
 // The preceding grid writes x and sx. Avoid read-only restrict loads of
@@ -377,7 +387,10 @@ accumulate(const uint4 *x, const unsigned *sx, const uint4 *__restrict__ w, Scal
     int group = lane / 4, sub = lane % 4;
     int tiles = k / 64;
     auto fetch = [&](int z, uint4 (&bv)[B], uint2 (&bs)[B]) {
-        if constexpr (std::is_same_v<Scales, StripedDown>) {
+        if constexpr (std::is_base_of_v<PairedTiles, Scales>) {
+            static_assert(B == 2);
+            sw.template fetch<Pair>(w, tiles, z, lane, bv, bs);
+        } else if constexpr (std::is_same_v<Scales, StripedDown>) {
             // All 128 column blocks advance through K together. Store the
             // next 16 pairs of 16x64 tiles for each block in a single stripe.
             static_assert(B == 2 && !Pair);
