@@ -29,6 +29,7 @@ from .output import KEEP as OUTPUT_KEEP
 from .output import RANK, TILED_RANK, load_output, load_proposal
 from .prefill import PromptGraphs
 from .prompt_plans import LAST, LONGEST, Plans
+from .prompt_tiles import Tiles
 from .search import BUCKETS, SHORTLIST, BucketSearch
 
 HERE = Path(__file__).resolve().parent
@@ -123,6 +124,7 @@ POLICIES["paired4"] = policy(POLICIES["sender4"], match_rows=True)
 POLICIES["draft_tiles4"] = policy(POLICIES["paired4"], pack_draft_attention=True)
 POLICIES["concurrent4"] = policy(POLICIES["draft_tiles4"], overlap_context=True)
 POLICIES["retimed4"] = policy(POLICIES["concurrent4"], retime_qkv=True, overlap_prompt=True)
+POLICIES["prompt_tiles4"] = policy(POLICIES["retimed4"], prompt_tiles=True)
 
 
 def uses_spine(name):
@@ -179,6 +181,8 @@ def prepare_engine(args, *, engine=Engine, draft=True):
         if any(POLICIES[k].get("prompt_plans") for k in args.policies):
             last = max(POLICIES[k].get("prompt_last", LAST) for k in args.policies)
             p.plans = Plans(p.products, p.layers[0], last=last)
+            if any(POLICIES[k].get("prompt_tiles") for k in args.policies):
+                p.prompt_tiles = Tiles(p.plans, p.layers)
         if draft and any(uses_spine(k) for k in args.policies):
             p.depth = spine.install(p, args.work)
             if tables:
@@ -253,6 +257,8 @@ def configure(p, name, *, draft=True, graph_factory=PromptGraphs):
     p.prompt_gate = cfg.get("prompt_gate", 0)
     p.deferred = cfg.get("defer_residual", False)
     p.prompt_plans = p.plans if cfg.get("prompt_plans") else None
+    if cfg.get("prompt_tiles"):
+        p.prompt_plans = p.prompt_tiles
     p.prompt_last = cfg.get("prompt_last", LAST)
     p.fused = cfg.get("fused_mlp", False)
     p.fuse_draft = cfg.get("fuse_draft", False)
@@ -346,6 +352,9 @@ def run(args, *, inputs=None):
         extra = {}
         if p.plans is not None:
             extra["prompt_plans"] = len(p.plans.handles)
+        if hasattr(p, "prompt_tiles"):
+            extra["prompt_tiles_sha"] = p.prompt_tiles.signature
+            extra["prompt_tiles"] = len(p.prompt_tiles.selected)
         if p.bases:
             extra["basis_sha"] = next(iter(p.bases.values()))[2]
         if any(MODES[k][1] for k in args.policies):

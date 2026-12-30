@@ -491,6 +491,29 @@ Rebuild the [native kernels](build.sh) before comparing the two schedules. Check
     "$work/retimed.json" "$work/retimed-reserve.json" --out "$work/retimed-check.json"
 ```
 
+### Shorten prefill for common prompt lengths
+
+`prompt_tiles4` changes only three FP8 prompt projections. A 32-row Triton tile
+can save time on a 64-token prompt and cost time at 48. Use the
+[measured ranges](prompt_tiles.py) for each projection. Before capturing the
+CUDA graphs, check three Qwen layers at each exact length. A failed FP32
+comparison falls back to the original cuBLAS plan. The trial records the
+number of selected shapes and a hash of that dispatch table.
+
+The probes cannot prove equality for every input. Compare the first token and
+all prompt KV entries, then check complete requests with the same verifier.
+Measure time to first token separately from whole-request throughput.
+
+```bash
+"$py" -m benchmarks.nvfp4.check_prefill "${paths[@]}" --policy prompt_tiles4 \
+    --out "$work/tiles-prompt.json"
+"${run[@]}" --suite mix --policies retimed4 prompt_tiles4 --out "$work/tiles.json"
+"${run[@]}" --suite reserve --offset 1 --policies retimed4 prompt_tiles4 \
+    --out "$work/tiles-reserve.json"
+"$py" -m benchmarks.nvfp4.causal "${paths[@]}" --policy prompt_tiles4 \
+    "$work/tiles.json" "$work/tiles-reserve.json" --out "$work/tiles-check.json"
+```
+
 ### How much do verifier precision and the shortlist each buy?
 
 The [verifier comparison](diagnostics/verifier.py) keeps the fitted `sender4` drafter, 32 slots and tree planner. Interleave two choices of decode weights (NVFP4 or FP8) with two ways to choose a token (rescore 256 candidates or multiply by the full FP16 head). Every run in the first command uses the same FP8 prefill and shortlisted first token. The program checks that each request starts with the same token across all four runs.
