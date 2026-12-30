@@ -78,6 +78,53 @@ def expected(table, eligible, probability):
     return cost[0][0]
 
 
+def calls_remaining(steps, *, give_back=0, choose_prices=False):
+    """Best possible pass count for every (prefix, previous length class).
+
+    A row of steps contains the three measured 32-slot pass lengths. In the
+    ordinary replay we use exactly one. In hindsight we can also ask how much
+    freedom there is to choose another schedule or restart *earlier* along the
+    verified path. A restart still has to make at least one token of progress.
+    """
+    if type(give_back) is not int or not 0 <= give_back < WIDTH:
+        raise ValueError("Cannot give back an entire pass")
+    n = len(steps)
+    cost = [[0] * len(HISTORY) for _ in range(n + 1)]
+    for i in reversed(range(n)):
+        row = steps[i]
+        if len(row) != len(HISTORY) or any(
+            type(s) is not int or not 1 <= s <= min(n - i, WIDTH) for s in row
+        ):
+            raise ValueError("Expected three valid pass lengths per prefix")
+        for h, s in enumerate(row):
+            cost[i][h] = 1 + min(
+                cost[i + t][state(t)] for t in range(max(1, s - give_back), s + 1)
+            )
+        if choose_prices:
+            cost[i] = [min(cost[i])] * len(HISTORY)
+    return cost
+
+
+def restart_effects(table):
+    """Change one boundary at a time. The replay thereafter is unmodified."""
+    steps = [[p.decisions() for p in row] for row in table]
+    cost = calls_remaining(steps)
+    counts = Counter()
+    i = 0
+    for p in walk(table):
+        n = p.decisions()
+        i += n
+        if p.rank is None:
+            continue
+        if n == WIDTH or i == len(table) or p.copied:
+            raise ValueError("Cannot extend a completed path")
+        saved = cost[i][state(n)] - cost[i + 1][state(n + 1)]
+        counts["eligible"] += 1
+        counts["fewer" if saved > 0 else "more" if saved < 0 else "same"] += 1
+        counts["net_saved"] += saved
+    return counts
+
+
 class Observe(spine.Tree):
     def __init__(self, engine, work, costs):
         super().__init__(engine, work, costs=costs)
@@ -298,6 +345,17 @@ def summarize(examples):
             "break_even_us_per_pass": 1000 * (total - first - elapsed) / steps,
         }
 
+    changes = Counter()
+    for table, _ in items:
+        changes.update(restart_effects(table))
+
+    def hindsight(**kwargs):
+        def remaining(table):
+            steps = [[p.decisions() for p in row] for row in table]
+            return calls_remaining(steps, **kwargs)[0][0]
+
+        return price(remaining)
+
     return {
         "requests": len(examples),
         "passes": passes,
@@ -308,6 +366,13 @@ def summarize(examples):
         "progress_histogram": dict(sorted(progress.items())),
         "outcomes": dict(events),
         "miss_ranks": dict(sorted(ranks.items())),
+        "one_boundary": dict(changes),
+        "hindsight": {
+            "restart_one_earlier": hindsight(give_back=1),
+            "restart_any_earlier": hindsight(give_back=WIDTH - 1),
+            "choose_prices": hindsight(choose_prices=True),
+            "both": hindsight(give_back=WIDTH - 1, choose_prices=True),
+        },
         "width": {w: price(lambda t, w=w: sum(1 for _ in walk(t, w))) for w in WIDTHS},
         "one_more": {
             label: {
@@ -374,7 +439,11 @@ def run(args):
             "include the known root. The 32-slot row is measured. Other widths and hypothetical "
             "repairs keep each request's mean decode cost per pass, prefill time and output fixed. "
             "An eligible repair adds one correct draft token with the stated probability, "
-            "then follows the resulting prefix and history. These scenarios overlap."
+            "then follows the resulting prefix and history. The one_boundary counts change "
+            "only one eligible miss at a time. Hindsight minimizes calls by allowing an "
+            "earlier restart within the verified path, free choice among the three pricing "
+            "tables, or both. It knows future replies and cannot be used to generate them. "
+            "These scenarios overlap."
         ),
         "groups": groups,
     }

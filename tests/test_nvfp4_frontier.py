@@ -3,10 +3,12 @@ import torch
 
 from benchmarks.nvfp4.diagnostics.frontier import (
     Pass,
+    calls_remaining,
     conditional_ranks,
     expected,
     outcomes,
     path,
+    restart_effects,
     state,
     summarize,
     walk,
@@ -15,6 +17,39 @@ from benchmarks.nvfp4.diagnostics.frontier import (
 
 def test_previous_pass_selects_cost_table():
     assert [state(n) for n in (0, 1, 8, 9, 32)] == [0, 1, 1, 2, 2]
+
+
+def test_finishing_one_decision_later_can_miss_a_long_continuation():
+    def scenario(steps):
+        return [
+            (Pass((s,) * 4, rank=2 if i == 0 else None),) * 3
+            for i, s in enumerate(steps)
+        ]
+
+    assert restart_effects(scenario([1, 4, 1, 1, 1])) == {
+        "eligible": 1,
+        "more": 1,
+        "net_saved": -2,
+    }
+    assert restart_effects(scenario([1, 2, 1]))["same"] == 1
+    assert restart_effects(scenario([1, 1, 1]))["fewer"] == 1
+    assert not restart_effects([])
+
+
+def test_restart_hindsight_recomputes_the_next_history_and_can_leave_a_token():
+    steps = [[1, 1, 1] for _ in range(12)]
+    steps[0] = [9, 9, 10]
+    steps[8] = [1, 4, 1]
+    assert calls_remaining(steps)[0][0] == 4
+    assert calls_remaining(steps, give_back=1)[0][0] == 2
+    assert calls_remaining(steps, choose_prices=True)[0][0] == 3
+    assert calls_remaining(steps, give_back=31, choose_prices=True)[0][0] == 2
+    assert calls_remaining([]) == [[0, 0, 0]]
+    for row in ([1, 1], [1, 0, 1], [1, 1, 2]):
+        with pytest.raises(ValueError, match="pass lengths"):
+            calls_remaining([row])
+    with pytest.raises(ValueError, match="entire pass"):
+        calls_remaining(steps, give_back=32)
 
 
 def test_a_saved_token_can_change_both_prefix_and_history():
@@ -94,6 +129,8 @@ def test_estimate_keeps_first_token_and_empty_paths():
     result = summarize([(row, table), (first_stop, [])])
     assert result["width"][32]["speedup"] == 1
     assert result["outcomes"] == {"next_16_slots": 1, "stop_or_limit": 1}
+    assert result["one_boundary"] == {"eligible": 1, "fewer": 1, "net_saved": 1}
+    assert result["hindsight"]["both"]["passes"] == 2
     saved = result["one_more"]["any_miss"][1]
     assert saved["tokens_s"] == pytest.approx(2000 / 7)
     assert saved["break_even_us_per_pass"] == 4000
