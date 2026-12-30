@@ -987,6 +987,8 @@ python -m benchmarks.nvfp4.comparison.edge --engine "$work/quick32" \
 
 The [llama.cpp control](comparison/llama.md) uses a pinned C++ build and passes the same prompt IDs through its server context.
 
+The [flyx control](comparison/flyx.md) uses its native CUDA session and reads the terminal token directly. Compare the automatic round controller with fixed chains and draft trees. The adapter rejects prefix reuse and records the active draft precision.
+
 ### ExLlamaV3
 
 The [EXL3 runner](comparison/exl.py) uses [ExLlamaV3 1.7.6](https://github.com/turboderp-org/exllamav3/releases/tag/v1.7.6) with PyTorch 2.13.0 and the existing DFlash checkpoint. Use a separate environment with the matching release wheel. The 3.0 and 4.0 bits-per-weight exports both use a six-bit output head. The runner checks their exact weights, configuration and tokenizer. It passes token IDs directly to a greedy job, resets the page table before every request and rejects cached tokens. Physical cache capacity rounds up to whole pages with room for the final speculative pass. The logical request limit stays at 1,152.
