@@ -608,3 +608,39 @@ def test_rerank_by_correct_answers_and_check_identical_output_subset():
     identical = paired.relative(own, fast)["identical_replies_and_stops"]
     assert identical["requests"] == 1
     assert identical["speedup"] == 1
+
+
+def test_transfer_can_change_the_winner_and_reject_incomplete_groups(monkeypatch):
+    from benchmarks.nvfp4.comparison import transfer
+
+    local = [result([2, 3], 1)]
+    controls = {"selected": [result([2], 2)], "faster": [result([2], 1)]}
+    rows = {"local": local, "reference": local, **controls}
+    args = SimpleNamespace(
+        policy="local",
+        against="selected",
+        local_runs=["live"],
+        external_runs=["out"],
+        fp16_runs=["ref"],
+        control=[["faster", "other"]],
+    )
+    inputs = {"transfer": []}
+
+    def collect(key, paths, data):
+        return ({"transfer": rows[key]} if key != "missing" else {}), paths
+
+    monkeypatch.setattr(transfer, "collect", collect)
+    data, paths = transfer.entrants(args, inputs)
+    assert paths["faster"] == ["other"]
+    summary = transfer.summarize(
+        {k: v["transfer"] for k, v in data.items()}, [[0]], args.policy, args.against
+    )
+    assert summary["comparison"]["speedup"] == 4
+    assert summary["fastest"]["speedup"] == 2
+    assert summary["fastest"]["fastest"] == "faster"
+    args.control = [["missing", "dir"]]
+    with pytest.raises(ValueError, match="Missing transfer"):
+        transfer.entrants(args, inputs)
+    args.control = [["selected", "another"]]
+    with pytest.raises(ValueError, match="duplicate"):
+        transfer.entrants(args, inputs)

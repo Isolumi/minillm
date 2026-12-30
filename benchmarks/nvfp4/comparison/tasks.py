@@ -16,8 +16,7 @@ from minillm.tokenizer import encode, tokenizer
 
 from ..benchmark import MODES, parser
 from . import paired
-from .protocol import collect
-from .transfer import measure
+from .transfer import entrants, measure
 
 DATA = {
     "humaneval": (
@@ -143,14 +142,8 @@ def grade_qa(cases, answers):
 
 
 def report(args, inputs, tok):
-    data, evidence = {}, {}
     own, other = args.policy, args.against
-    for key, paths in [
-        (own, args.local_runs),
-        (other, args.external_runs),
-        ("reference", args.fp16_runs),
-    ]:
-        data[key], evidence[key] = collect(key, paths, inputs)
+    data, evidence = entrants(args, inputs)
     summary = {}
     for group, items in inputs.items():
         original = read(args.data, group)
@@ -172,7 +165,16 @@ def report(args, inputs, tok):
             }
             for k, batch in rows.items()
         }
+        controls = [k for k in rows if k not in (own, "reference")]
+
+        def graded(name, rows=rows, marks=marks):
+            return [[dict(r, passed=m) for r, m in zip(rows[name], marks[name], strict=True)]]
+
         summary[group] = {
+            "fastest": paired.fastest([rows[own]], {k: [rows[k]] for k in controls}),
+            "fastest_correct": paired.fastest(
+                graded(own), {k: graded(k) for k in controls}, measure="correct"
+            ),
             "input_sha": digest(items),
             "results": results,
             "comparison": paired.relative(
@@ -191,6 +193,9 @@ if __name__ == "__main__":
     cli.add_argument("--against")
     for opt in ("local-runs", "external-runs", "fp16-runs"):
         cli.add_argument("--" + opt, nargs="+", type=Path)
+    cli.add_argument(
+        "--control", action="append", nargs="+", default=[], help="Additional name and result paths"
+    )
     cli.add_argument("--judge", type=Path)
     cli.add_argument("--guest", type=Path)
     args = cli.parse_args()

@@ -43,3 +43,9 @@ CUDA_VISIBLE_DEVICES='' "${tasks[@]}" report --policy quick4 --against "$baselin
     --fp16-runs "$work/tasks-fp16.json" --judge "$judge" --guest "$extra/cpython" \
     --out "$work/tasks-report.json"
 ```
+
+## Compare several frozen runtimes
+
+Use the same exported prompt IDs, greedy stops and 512-token cap with every runtime. For both the tasks and SPEED-Bench reports, add one `--control ENGINE DATA_DIRECTORY` per extra runtime. Engine names must match their recorded trials. Replace the directory with a list of raw files to select individual runs.
+
+Each report keeps the named vLLM comparison and independently ranks all supplied alternatives on that workload. It recomputes the fastest runtime in each paired resample. On HumanEval and SQuAD it repeats the ranking with correct replies per second. The FP16 reference provides the task and exact-reply controls. These workloads remain separate from the instruction and math speed test.

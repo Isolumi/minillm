@@ -70,8 +70,10 @@ def summarize(rows, groups, name, rival):
     for k, records in rows.items():
         current = [r for g in split(records) for r in g]
         outputs[k] = {**paired.timing(current), **paired.exact(current, ref)}
+    contenders = {k: split(v) for k, v in rows.items() if k not in {name, "reference"}}
     return {
         "results": outputs,
+        "fastest": paired.fastest(own, contenders),
         "comparison": paired.relative(own, other),
         "decode": paired.decode_budget(
             [r for group in own for r in group], 2 * outputs[rival]["tokens_s"]
@@ -79,19 +81,27 @@ def summarize(rows, groups, name, rival):
     }
 
 
-def report(args, samples, excluded):
-    rivals = {}
-    evidence = {}
-    for key, files in [
+def entrants(args, inputs):
+    """Grade all requested engines on precisely the same inputs, including short replies."""
+    data, evidence = {}, {}
+    sources = [
         (args.policy, args.local_runs),
         (args.against, args.external_runs),
         ("reference", args.fp16_runs),
-    ]:
-        if not files:
-            raise ValueError(f"Missing input runs for {key}")
-        groups, proof = collect(key, files, {GROUP: samples})
-        rivals[key] = groups[GROUP]
-        evidence[key] = proof
+        *((entry[0], entry[1:]) for entry in args.control),
+    ]
+    for key, files in sources:
+        if key in data or not files:
+            raise ValueError(f"Missing or duplicate input trials for {key}")
+        data[key], evidence[key] = collect(key, files, inputs)
+        if set(data[key]) != set(inputs):
+            raise ValueError(f"Missing transfer group for {key}")
+    return data, evidence
+
+
+def report(args, samples, excluded):
+    data, evidence = entrants(args, {GROUP: samples})
+    rivals = {name: groups[GROUP] for name, groups in data.items()}
     split = {}
     for i, row in enumerate(samples):
         split.setdefault(row["category"], []).append(i)
@@ -154,6 +164,9 @@ if __name__ == "__main__":
     cli.add_argument("--local-runs", nargs="+", type=Path)
     cli.add_argument("--external-runs", nargs="+", type=Path)
     cli.add_argument("--fp16-runs", nargs="+", type=Path)
+    cli.add_argument(
+        "--control", action="append", nargs="+", default=[], help="Additional name and result paths"
+    )
     options = cli.parse_args()
     if options.mode != "export" and not options.policy:
         cli.error("Specify --policy for measurements and comparisons")
