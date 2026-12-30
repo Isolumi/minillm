@@ -912,3 +912,30 @@ def test_swap_checks_every_tensor_before_mutating_the_captured_state(tmp_path, m
 
     row = {"index": 5, "output_ids": [42], "terminal_id": 7}
     assert matches([row], [{**row, "terminal_id": None}]) == {"first": 1, "replies": 0}
+
+
+def test_twice_fastest_slack_is_paired_and_charges_stops():
+    row = {**result([8, 9], 2), "ttft_ms": 1.0, "block_lengths": [2]}
+    a = [[result([8, 9], 2), result([8, 9], 6)]]
+    b = [[result([8, 9], 6), result([8, 9], 2)]]
+    race = paired.fastest([[row, row]], {"a": a, "b": b})
+    budget = race["twice_fastest"]
+    assert budget["target_tokens_s"] == 1000
+    assert budget["required_pass_ms"] == budget["pass_ms"] == 1
+    assert budget["required_decisions_per_pass"] == budget["decisions_per_pass"] == 2
+    assert budget["slack_us_per_pass"] == 0
+    assert budget["slack_us_per_pass_95"] == [-1000, 0]
+    assert 4500 < budget["draws_exhausted_by_first_token"] < 5500
+
+
+def test_twice_fastest_budget_distinguishes_missing_data_and_impossible_goals():
+    row = {**result([8], 3), "ttft_ms": 2.0, "block_lengths": [1]}
+    controls = {"c": [[result([8], 2)]]}
+    budget = paired.fastest([[row]], controls)["twice_fastest"]
+    assert budget["required_pass_ms"] is None
+    assert budget["required_decisions_per_pass"] is None
+    assert budget["slack_us_per_pass"] == -2000
+    assert budget["draws_exhausted_by_first_token"] == 10000
+    assert "twice_fastest" not in paired.fastest(controls["c"], controls)
+    first = {**result([8], 1, None), "ttft_ms": 1.0, "block_lengths": []}
+    assert "twice_fastest" not in paired.fastest([[first]], controls)

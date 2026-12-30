@@ -413,6 +413,8 @@ The [paired report](comparison/report.py) accepts a policy name followed by one 
 
 Use `--race` with a candidate followed by the complete list of primary comparison engines to repeat the selection in every resample. This accounts for uncertainty over which configuration won the initial trials. On a separate held-out workload keep the chosen configuration fixed. The ratio of correct replies per second charges the wall time of all requests including failures. It counts a reply once if it passes the task checker, regardless of length.
 
+The `twice_fastest` entry solves for 2× the leading throughput while keeping the candidate's actual replies, stops and first-token time. One estimate changes only the average time per pass. The other changes only the average number of decisions per pass. Positive `slack_us_per_pass` is how much time we can still spend. Negative values give the saving we need. In each resample the deadline moves with the fastest competitor on those same prompts. If first-token time alone consumes the entire budget, improving decode cannot reach it.
+
 The `request_costs` table groups the same prompts for all engines by the visible length of the FP16 reference answer. Each group uses its own fastest configuration. Check how often MiniLLM cut wall time, how often it delivered twice the token rate, and what fraction of the time went into the first token. A fast token rate can still mean a longer wait if the reply grew. Calls with empty competitor replies count toward elapsed time and have no per-request rate ratio.
 
 ### Compare the fastest settings on new prompts

@@ -118,6 +118,47 @@ def interval(values):
     return np.percentile(values, [2.5, 97.5]).tolist()
 
 
+def twice_budget(local, fastest_s, winners_s):
+    """Hold observed replies and first-token times fixed in each paired draw."""
+    if not all("block_lengths" in r and "ttft_ms" in r for g in local for r in g):
+        return None
+    strata = [
+        [
+            (
+                len(r["output_ids"]),
+                r["total_ms"],
+                r["ttft_ms"],
+                len(r["block_lengths"]),
+                sum(r["block_lengths"]),
+            )
+            for r in g
+        ]
+        for g in local
+    ]
+    tokens, elapsed, first, passes, decisions = np.array([x for g in strata for x in g]).sum(0)
+    if not passes:
+        return None
+    nt, total, prompt, steps, _ = resample(strata).T
+    # Keep the draws paired with the fastest control even if it differs
+    # from the overall leader. Positive slack is time we can afford to spend.
+    target = 500 * tokens / fastest_s
+    deadlines = 500 * nt / winners_s
+    return {
+        "target_tokens_s": 2 * fastest_s,
+        "pass_ms": (elapsed - first) / passes,
+        "decisions_per_pass": decisions / passes,
+        "slack_us_per_pass": 1000 * (target - elapsed) / passes,
+        "slack_us_per_pass_95": (
+            interval(1000 * (deadlines - total) / steps) if np.all(steps > 0) else None
+        ),
+        "required_pass_ms": (target - first) / passes if target > first else None,
+        "required_decisions_per_pass": (
+            decisions / passes * (elapsed - first) / (target - first) if target > first else None
+        ),
+        "draws_exhausted_by_first_token": int(np.sum(deadlines <= prompt)),
+    }
+
+
 def fastest(local, controls, *, measure="tokens"):
     """Rerun the race in each paired draw. Keep each engine's own tokens and time."""
     if not controls:
@@ -150,7 +191,7 @@ def fastest(local, controls, *, measure="tokens"):
     best = np.max(draws, axis=0)
     if np.any(best <= 0):
         raise ValueError(f"No {measure} in a bootstrap draw")
-    return {
+    result = {
         "competitors": dict(zip(names, speeds, strict=True)),
         "fastest": names[int(np.argmax(speeds))],
         "draws_won": {names[i]: n for i, n in winners.items()},
@@ -158,6 +199,9 @@ def fastest(local, controls, *, measure="tokens"):
         "speedup": own / max(speeds),
         "speedup_95_reselecting_fastest": interval(samples / best),
     }
+    if measure == "tokens" and (budget := twice_budget(local, max(speeds), best)) is not None:
+        result["twice_fastest"] = budget
+    return result
 
 
 def relative(a, b, *, marks=None):
