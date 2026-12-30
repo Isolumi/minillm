@@ -163,3 +163,42 @@ def test_prompt_profile_counts_multi_kernel_products_once():
     assert group(fused, times) == data
     with pytest.raises(ValueError):
         group(trace[len(layer) :], [1.0] * (len(trace) - len(layer)))
+
+
+def test_attention_timing_prices_passes_and_prompt_cost_separately():
+    from benchmarks.nvfp4.diagnostics.scaling import wall_times
+
+    def sample(ms):
+        return {
+            "total_ms": ms,
+            "ttft_ms": 10,
+            "output_ids": [1, 2],
+            "terminal_id": 3,
+            "block_lengths": [1, 1],
+        }
+
+    data = {"other": [sample(20), sample(20)], "normal": [sample(30), sample(30)]}
+    result = wall_times(data)
+    assert result["normal"]["request_ratio_95"] == [1.0, 1.0]
+    assert result["other"]["wall_ms_per_pass"] == 5
+    assert result["other"]["request_ratio_95"] == [1.5, 1.5]
+    assert result["other"]["decode_ratio_95"] == [2.0, 2.0]
+    assert result["other"]["identical_to_normal"] == 2
+    with pytest.raises(ValueError, match="decode passes"):
+        wall_times({"normal": [sample(10)]})
+
+
+def test_full_collection_tracer_does_not_outlive_the_replay():
+    import gc
+
+    from benchmarks.nvfp4.diagnostics.scaling import collections
+
+    original = list(gc.callbacks)
+    with pytest.raises(RuntimeError), collections(True) as pauses:
+        gc.collect(2)
+        assert len(pauses) == 1 and pauses[0] > 0
+        raise RuntimeError("Stopped profiling")
+    assert gc.callbacks == original
+    with collections(False) as pauses:
+        assert gc.callbacks == original
+        assert pauses == []

@@ -56,14 +56,12 @@ __device__ __forceinline__ int physical(int logical, int n, int end, const int *
 // KV head. Use the remaining four columns for the next node when paired.
 // This halves the reads of the common prefix. At the branch point each
 // query still reads its own ancestors in its original reduction order.
-template <int Nodes, int M = 32, bool Ancestors = false, bool Prefix = false>
-__global__ void attend(const half *__restrict__ q, const half *__restrict__ key,
-                       const half *__restrict__ value, const ID *pos, const ID *tree,
-                       const int *path, unsigned *bits, uint8_t *scales, float inv) {
-    __shared__ uint4 tiles[W][2][256];
-    __shared__ float4 stats[W][2 * Nodes];
-    int row = (blockIdx.x / 8) * Nodes, h = blockIdx.x % 8, lane = threadIdx.x % 32,
-        warp = threadIdx.x / 32, g = lane / 4, u = lane % 4;
+template <int Nodes, int M, bool Ancestors, bool Prefix, bool Cache>
+__device__ __forceinline__ float4 stripe(
+    const half *__restrict__ q, const half *__restrict__ key, const half *__restrict__ value,
+    const ID *pos, const ID *tree, const int *path, int row, int h, int warp,
+    uint4 (&tile)[2][256], float4 (&accum)[8]) {
+    int lane = threadIdx.x % 32, g = lane / 4, u = lane % 4;
     // A null index is the independent causal replay. Its rows form a chain.
     int n = pos[0];
     auto length = [&](int r) { return n + (path ? int(tree[M + r]) : r) + 1; };
@@ -82,7 +80,6 @@ __global__ void attend(const half *__restrict__ q, const half *__restrict__ key,
     auto vs = reinterpret_cast<const uint4 *>(value + 128 * h);
     auto qq = reinterpret_cast<const unsigned *>(q + (query * 32 + h * 4 + g % 4) * 128);
     uint2 qb[8];
-    float4 accum[8] = {};
 #pragma unroll
     for (int d = 0; d < 8; d++)
         qb[d] = make_uint2(qq[8 * d + u], qq[8 * d + 4 + u]);
@@ -113,7 +110,14 @@ __global__ void attend(const half *__restrict__ q, const half *__restrict__ key,
                         idx = physical(idx, n, end, map);
                 }
                 int at = (j * 16) + (c ^ (j & 7));
-                copy16(&tiles[warp][buf][at], src + 128 * idx + c);
+                auto source = src + 128 * idx + c;
+                if constexpr (Cache) {
+                    unsigned addr = __cvta_generic_to_shared(&tile[buf][at]);
+                    asm volatile("cp.async.ca.shared.global [%0], [%1], 16;"
+                                 : : "r"(addr), "l"(source) : "memory");
+                } else {
+                    copy16(&tile[buf][at], source);
+                }
             }
         }
         asm volatile("cp.async.commit_group;");
@@ -135,7 +139,7 @@ __global__ void attend(const half *__restrict__ q, const half *__restrict__ key,
 #pragma unroll
         for (int d = 0; d < 8; d++) {
             int i = lane % 16;
-            auto k = readtile<false>(&tiles[warp][1][16 * i + ((2 * d + lane / 16) ^ (i & 7))]);
+            auto k = readtile<false>(&tile[1][16 * i + ((2 * d + lane / 16) ^ (i & 7))]);
             dot(score, k, qb[d]);
         }
         __syncwarp();
@@ -170,7 +174,7 @@ __global__ void attend(const half *__restrict__ q, const half *__restrict__ key,
 #pragma unroll
         for (int d = 0; d < 8; d++) {
             int i = (lane & 7) + (lane / 16) * 8;
-            auto a = readtile<true>(&tiles[warp][0][i * 16 + ((2 * d + (lane / 8) % 2) ^ (i & 7))]);
+            auto a = readtile<true>(&tile[0][i * 16 + ((2 * d + (lane / 8) % 2) ^ (i & 7))]);
             auto &v = accum[d];
             v.x *= rx;
             v.y *= ry;
@@ -200,35 +204,31 @@ __global__ void attend(const half *__restrict__ q, const half *__restrict__ key,
         sx += __shfl_xor_sync(FULL, sx, shift);
         sy += __shfl_xor_sync(FULL, sy, shift);
     }
-    // Merge the four partial softmaxes using their common maximum.
+    return make_float4(mx, my, sx, sy);
+}
+
+// Both layouts use the same order to merge four partial softmaxes and
+// pack the FP16 result directly into the NVFP4 output projection input.
+template <int Nodes, int Threads, class Stats, class Values>
+__device__ __forceinline__ void merge(Stats stats, Values values, half *packed, unsigned *bits,
+                                      uint8_t *scales, float inv, int row, int h) {
     constexpr int pairs = 2 * Nodes;
-    if (lane < pairs)
-        stats[warp][lane] = make_float4(mx, my, sx, sy);
-    if (u < pairs) {
-#pragma unroll
-        for (int d = 0; d < 8; d++)
-            reinterpret_cast<float4 *>(tiles[warp][0])[(d * 8 + g) * pairs + u] = accum[d];
-    }
-    __syncthreads();
-    // The key buffers are free after wait_group 0 and the block
-    // barrier. Value buffers still hold the partial accumulators.
-    __shared__ __align__(16) half scratch[Ancestors ? 1 : 512 * Nodes];
-    auto packed = Ancestors ? reinterpret_cast<half *>(tiles[0][1]) : scratch;
-    for (int ix = threadIdx.x; ix < 128 * Nodes; ix += W * 32) {
+    int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
+    for (int ix = threadIdx.x; ix < 128 * Nodes; ix += Threads) {
         int head = (ix % pairs) * 2, col = ix / (8 * pairs) * 16 + (ix / pairs) % 8;
         float ax = -1e30f, ay = -1e30f, sx = 0, sy = 0;
         float4 a = {};
 #pragma unroll
         for (int j = 0; j < W; j++) {
-            auto v = stats[j][ix % pairs];
+            auto v = stats(j, ix % pairs);
             ax = fmaxf(ax, v.x);
             ay = fmaxf(ay, v.y);
         }
 #pragma unroll
         for (int j = 0; j < W; j++) {
-            auto v = stats[j][ix % pairs];
+            auto v = stats(j, ix % pairs);
             float rx = exp2f(v.x - ax), ry = exp2f(v.y - ay);
-            auto partial = reinterpret_cast<float4 *>(tiles[j][0])[ix];
+            auto partial = values(j, ix);
             sx += v.z * rx;
             sy += v.w * ry;
             a.x += partial.x * rx;
@@ -249,6 +249,35 @@ __global__ void attend(const half *__restrict__ q, const half *__restrict__ key,
         auto a = reinterpret_cast<const Block<half> *>(packed)[threadIdx.x];
         encode<false>(a, bits, scales, row + warp, h * 32 + lane, 4096, inv);
     }
+}
+
+template <int Nodes, int M = 32, bool Ancestors = false, bool Prefix = false>
+__global__ void attend(const half *__restrict__ q, const half *__restrict__ key,
+                       const half *__restrict__ value, const ID *pos, const ID *tree,
+                       const int *path, unsigned *bits, uint8_t *scales, float inv) {
+    __shared__ uint4 tiles[W][2][256];
+    __shared__ float4 stats[W][2 * Nodes];
+    int row = (blockIdx.x / 8) * Nodes, h = blockIdx.x % 8, lane = threadIdx.x % 32,
+        warp = threadIdx.x / 32, g = lane / 4, u = lane % 4;
+    float4 accum[8] = {};
+    auto state = stripe<Nodes, M, Ancestors, Prefix, false>(
+        q, key, value, pos, tree, path, row, h, warp, tiles[warp], accum);
+    constexpr int pairs = 2 * Nodes;
+    if (lane < pairs)
+        stats[warp][lane] = state;
+    if (u < pairs) {
+#pragma unroll
+        for (int d = 0; d < 8; d++)
+            reinterpret_cast<float4 *>(tiles[warp][0])[(d * 8 + g) * pairs + u] = accum[d];
+    }
+    __syncthreads();
+    // The key buffers are free after wait_group 0 and the block
+    // barrier. Value buffers still hold the partial accumulators.
+    __shared__ __align__(16) half scratch[Ancestors ? 1 : 512 * Nodes];
+    auto packed = Ancestors ? reinterpret_cast<half *>(tiles[0][1]) : scratch;
+    auto moments = [&](int j, int i) { return stats[j][i]; };
+    auto values = [&](int j, int i) { return reinterpret_cast<float4 *>(tiles[j][0])[i]; };
+    merge<Nodes, W * 32>(moments, values, packed, bits, scales, inv, row, h);
 }
 
 } // namespace verifier

@@ -97,3 +97,52 @@ extern "C" int scaled_pack(cudaStream_t s, const Block<half> *x, const Block<hal
     }
     return cudaGetLastError();
 }
+
+// For a long context, put two node pairs reading the same prefix stripe
+// in the same block. They share the L1 cache but keep distinct paths and
+// accumulators. Each block now owns just one of the four stripes, so the
+// merge needs a second launch. Short requests use the original kernel.
+namespace verifier {
+struct alignas(128) Part {
+    float4 values[256];
+    float4 stats[4];
+};
+static_assert(sizeof(Part) == 264 * sizeof(float4));
+
+__global__ void grouped(const half *q, const half *k, const half *v, const ID *pos, const ID *tree,
+                        const int *path, Part *output) {
+    __shared__ uint4 tiles[2][2][256];
+    int group = blockIdx.x / W, slice = blockIdx.x % W;
+    int local = threadIdx.x / 32, lane = threadIdx.x % 32;
+    int row = ((group / 8) * 2 + local) * 2, h = group % 8;
+    float4 accum[8] = {};
+    auto state = stripe<2, 32, true, true, true>(
+        q, k, v, pos, tree, path, row, h, slice, tiles[local], accum);
+    auto &part = output[(row / 2 * 8 + h) * W + slice];
+    if (lane < 4)
+        part.stats[lane] = state;
+#pragma unroll
+    for (int d = 0; d < 8; d++)
+        part.values[d * 32 + lane] = accum[d];
+}
+
+__global__ void regroup(const Part *input, unsigned *bits, uint8_t *scales, float inv) {
+    __shared__ __align__(16) half packed[1024];
+    auto part = input + blockIdx.x * W;
+    auto moments = [&](int j, int i) { return part[j].stats[i]; };
+    auto values = [&](int j, int i) { return part[j].values[i]; };
+    merge<2, 256>(moments, values, packed, bits, scales, inv, blockIdx.x / 8 * 2, blockIdx.x % 8);
+}
+} // namespace verifier
+
+extern "C" int grouped_pack(cudaStream_t stream, const half *q, const half *k, const half *v,
+                            const int64_t *pos, const int64_t *tree, const int *path, unsigned *bits,
+                            uint8_t *scales, float inv, verifier::Part *scratch) {
+    if (!(inv > 0) || !scratch || reinterpret_cast<uintptr_t>(scratch) % 128)
+        return -1;
+    verifier::grouped<<<256, 64, 0, stream>>>(q, k, v, pos, tree, path, scratch);
+    if (auto error = cudaGetLastError())
+        return error;
+    verifier::regroup<<<128, 256, 0, stream>>>(scratch, bits, scales, inv);
+    return cudaGetLastError();
+}

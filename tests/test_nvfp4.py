@@ -1058,3 +1058,49 @@ def test_masked_draft_only_refreshes_the_anchor(lib):
     masks[-1, -1] = torch.inf
     with pytest.raises(ValueError, match="finite"):
         first.mask_rows(masks, mat, norm)
+
+
+@torch.inference_mode()
+def test_grouped_attention_preserves_packed_bytes_and_skips_unwritten_slots(lib):
+    from benchmarks.forktree.kernels import paths
+    from benchmarks.nvfp4.diagnostics.grouped import Grouped
+
+    torch.manual_seed(5090)
+    work = Path(os.environ["MINILLM_NVFP4_WORK"])
+    kernel = Grouped(work, lib)
+    with pytest.raises(ValueError, match="paired prefix"):
+        kernel.tree_pack(1)
+
+    def sample(*shape):
+        return torch.randn(*shape, device="cuda", dtype=torch.float16)
+
+    projection = Matrix(lib, sample(4096, 4096), 32, 8.0).streamed(parallel=True)
+    projection.share_ancestors = projection.prefix_tiles = True
+    q = sample(1, 32, 32, 128)
+    ancestors = [[0]]
+    for i in range(1, 32):
+        parent = i - 1 if i % 4 in (1, 3) else i // 2
+        ancestors.append([*ancestors[parent], i])
+    tree = torch.tensor(
+        [[0] * 32, [len(a) - 1 for a in ancestors], [sum(1 << j for j in a) for a in ancestors]],
+        device="cuda",
+    )
+    index = paths(tree)
+    for start in (0, 1, 15, 16, 63, 64, 79, 80, 81, 1023, 2048, 4095, 8192):
+        pos = start + torch.arange(32, device="cuda")
+        key, value = sample(2, 8240, 8, 128)
+        for t in (key, value):
+            t[start + 32 :].fill_(float("nan"))
+        cache = SimpleNamespace(keys=key, values=value)
+        for path in (index, None):
+            projection.lib = lib
+            expected = projection.attend(q, cache, pos, tree, path, paired=True).clone()
+            packed = [t.clone() for t in projection.x]
+            projection.lib = kernel
+            kernel.scratch.fill_(float("nan"))
+            for t in projection.x:
+                t.zero_()
+            actual = projection.attend(q, cache, pos, tree, path, paired=True)
+            assert all(torch.equal(a, b) for a, b in zip(packed, projection.x, strict=True))
+            assert torch.equal(actual, expected)
+            assert torch.isfinite(actual).all()

@@ -18,10 +18,18 @@ import triton.language as tl
 from benchmarks.forktree.diagnostics.causal import predictions
 from minillm.tokenizer import tokenizer
 
-from ..benchmark import POLICIES, Engine, configure, parser, prepare_engine, variant
+from ..benchmark import (
+    POLICIES,
+    Engine,
+    configure,
+    parser,
+    prepare_engine,
+    uses_spine,
+    variant,
+)
 from ..comparison import span
 from ..comparison.protocol import sequence
-from ..matrix import FP, Matrix, _require
+from ..matrix import FP, Layouts, Matrix, _require
 
 # Each block covers one KV head and its four query heads at all 32 positions.
 SPLITS = 32
@@ -239,6 +247,13 @@ class Projection:
     def streamed(self, *, parallel):
         return Projection(self.projection.streamed(parallel=parallel), self.scratch)
 
+    @property
+    def w(self):
+        return self.projection.w
+
+    def compact_scales(self, layouts=None):
+        self.projection.compact_scales(layouts)
+
     def attend(self, q, cache, pos, tree, paths, *, paired=False):
         return self.projection.project(self.scratch.apply(q, cache, pos, tree, paths))
 
@@ -278,7 +293,11 @@ def run(args):
     raw = args.paired.read_bytes()
     control = json.loads(raw)
     name = control["policy"]
-    if name not in ("spine4", "quick4") or control["configuration"] != POLICIES[name]:
+    if (
+        name not in POLICIES
+        or (name != "quick4" and not uses_spine(name))
+        or control["configuration"] != POLICIES[name]
+    ):
         raise ValueError("Expected a matching long-context trial")
     capacity = control["capacity"]
     length = capacity - max(span.LIMITS)
@@ -290,6 +309,10 @@ def run(args):
     args.policies = [name]
     base, w = prepare_engine(args, engine=partial(Engine, capacity=capacity))
     try:
+        # The causal replay can share immutable layouts with the timed trial.
+        base.layouts = Layouts()
+        if uses_spine(name):
+            base.depth.layouts = base.layouts
         scratch = Scratch()
         for b in base.target_blocks:
             b.out = Projection(b.out, scratch)

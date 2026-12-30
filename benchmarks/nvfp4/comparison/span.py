@@ -124,7 +124,7 @@ def execute(args):
 
     import torch
 
-    from ..benchmark import POLICIES, Engine, prepare_engine, variant
+    from ..benchmark import POLICIES, Engine, prepare_engine, uses_spine, variant
 
     if args.policy == "reference":
         from benchmarks.forktree.prepare import verify_target
@@ -140,6 +140,10 @@ def execute(args):
                 REFERENCE,
                 capacity,
             )
+    if args.policy not in ("quick4", "compact") and (
+        args.policy not in POLICIES or not uses_spine(args.policy)
+    ):
+        raise ValueError("Expected compact, quick4, reference or a DSpine policy")
     args.local = False
     args.policies = [args.policy]
     with torch.inference_mode():
@@ -149,6 +153,13 @@ def execute(args):
             return measure(data, p.generate, args.policy, POLICIES[args.policy], capacity)
         finally:
             engine.close()
+
+
+def code_hits(tok, case, row):
+    """Score the complete ordered list and individual requested positions."""
+    numbers = list(map(int, re.findall(r"\d+", tok.decode(row["output_ids"]))))
+    answers = case["answers"]
+    return int(numbers == answers), sum(a == b for a, b in zip(numbers, answers))
 
 
 def stats(tok, group, batch, data, capacity):
@@ -163,11 +174,10 @@ def stats(tok, group, batch, data, capacity):
     for case, x, y in zip(data, first, full, strict=True):
         if sequence(x)[0] != sequence(y)[0]:
             raise ValueError("Changing the limit changed the first token")
-        numbers = list(map(int, re.findall(r"\d+", tok.decode(y["output_ids"]))))
-        answers = case["answers"]
-        correct += int(numbers == answers)
-        matched += sum(a == b for a, b in zip(numbers, answers))
-        total += len(answers)
+        exact, positions = code_hits(tok, case, y)
+        correct += exact
+        matched += positions
+        total += len(case["answers"])
     first_ms = fmean(r["total_ms"] for r in first)
     full_ms = fmean(r["total_ms"] for r in full)
     result = {
@@ -271,7 +281,9 @@ if __name__ == "__main__":
         else:
             p.add_argument("--model", type=Path, default=Path("models/qwen3-8b"))
             p.add_argument(
-                "--extra-queries", type=int, default=0,
+                "--extra-queries",
+                type=int,
+                default=0,
                 help="Fresh twelve-key queries at only the longest budget",
             )
             p.add_argument("--out", type=Path, required=True)
@@ -279,7 +291,7 @@ if __name__ == "__main__":
             for key in ("fork", "work", "pctree"):
                 p.add_argument("--" + key, type=Path, required=True)
             p.add_argument(
-                "--policy", choices=("quick4", "spine4", "reference", "compact"), required=True
+                "--policy", help="compact, quick4, reference or a DSpine policy", required=True
             )
         elif mode == "report":
             p.add_argument("--reference", type=Path)

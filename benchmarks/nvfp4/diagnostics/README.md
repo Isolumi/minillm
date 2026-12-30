@@ -159,11 +159,46 @@ The default sweep reserves 8,320 positions plus MiniLLM's 32 scratch slots. Add 
 
 ```bash
 probe diagnostics.scaling scaling
+probe diagnostics.scaling scaling-ahead4 --policy ahead4
 ```
+
+The `run` and `scaling` commands accept any DSpine policy. Reuse the same choice throughout a comparison. For example, the second scaling run uses the adaptive planner, compact scales and early gate reads from `ahead4`. The split run reads the policy directly from the paired file.
 
 [The four-way trial](scaling.py) keeps FP8 prefill for every run. It turns prefix splitting on and off independently in the five DSpine layers and the 36 Qwen layers. At each prompt length it rotates the four configurations across eight twelve-key queries. Changing only the draft must preserve every reply and stop ID.
 
 CUDA events measure every pass in a separate replay. For the first two eligible requests at each length, a second replay traces the first six passes without prompt copies. The target attention time covers the attention kernels. The normal kernel also packs its output, while split attention packs the output separately. Compare whole-pass times when deciding which to use. These diagnostic graphs carry timing events, so use the ordinary benchmarks for throughput.
+
+### Can we share more reads without changing Qwen's attention values?
+
+Run these after building `rows.so` and fitting the [two draft checkpoints](../REPRODUCE.md#specialize-the-mask-embeddings-by-draft-position).
+
+```bash
+probe diagnostics.scaling grouped-table --policy token_table4 --grouped
+probe diagnostics.scaling grouped-mask --policy mask4 --grouped
+probe diagnostics.scaling grouped-8k --policy mask4 --grouped --wall-only --extra-queries 64
+```
+
+The ordinary [attention kernel](../verify.cuh) assigns four warps to a pair of query positions. Each warp works on a different part of the prefix. The [grouped kernel](rows.cu) puts two warps working on **the same part of the prefix** in one block. They read the same keys and values for two different pairs, with L1 caching enabled. Each query still reads only its own ancestors. A second kernel merges the four partial softmaxes in the original order and packs the inputs to the output projection. That launch and 2.06 MiB of temporary storage cost time, especially at short prefixes.
+
+Compare `grouped_target` with `normal` and `grouped_both` with `split_draft`. Each comparison holds the draft fixed and requires identical reply IDs, stops, accepted path lengths and prompt-copy flags. The [kernel test](../../../tests/test_nvfp4.py) compares the packed values, scales and projected results on forked and linear paths. Splitting the draft alone can change the number of passes.
+
+The 8K check uses 64 additional queries and leaves CUDA events out of the graph. Each row stores request time, decode time and number of passes. The intervals resample whole requests in pairs 10,000 times, keeping every outlier. A ratio above one means the new layout took less time. To check another prefix budget, supply `--longest 4096` or a smaller budget from the original sweep.
+
+### Can the CPU cause a long decode step?
+
+The [prompt-copy rule](../../forktree/engine.py) looks for the last eight reply tokens in the prompt. The original dictionary allocates a tuple and often a list for each token position. Full Python collections can run between prefill and the first draft. They show up in wall time per decode pass, even if the GPU kernels are unchanged.
+
+For prompts of 512 tokens or more, the experimental NVFP4 runner searches one packed array of token IDs instead. It accepts only token-aligned matches, keeps overlapping occurrences and applies the same tie breaker as the dictionary. The [tests](../../../tests/test_forktree.py) include long repeated runs and byte patterns that look like a token at the wrong alignment.
+
+```bash
+for length in 4096 8192; do
+    args=(--policy mask4 --grouped --wall-only --longest "$length" --extra-queries 64 --trace-gc)
+    probe diagnostics.scaling "dict-$length" "${args[@]}" --reference-index
+    probe diagnostics.scaling "packed-$length" "${args[@]}"
+done
+```
+
+Compare the same layout in the two files. The `collections` list records the request index, layout and duration of full collections that occur during generation. The default garbage collector stays enabled. The speed ratios within a file always use its own normal layout as the denominator for speed.
 
 ## Which token ended the accepted path?
 
