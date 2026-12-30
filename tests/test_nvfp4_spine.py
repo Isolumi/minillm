@@ -221,3 +221,32 @@ def test_spine_diagnostics_capture_the_selected_planner(policy):
         "ordered": True,
         "fast_context": True,
     }
+
+
+def test_report_uses_the_active_draft_depth():
+    from benchmarks.nvfp4.benchmark import POLICIES
+    from benchmarks.nvfp4.report import validate
+
+    def trial(name, count, copy=False):
+        row = {
+            "index": 0,
+            "output_ids": list(range(count)),
+            "terminal_id": 151645,
+            "block_lengths": [count],
+            "lookup_rounds": [copy],
+        }
+        control = dict(row, block_lengths=[1] * count, lookup_rounds=[False] * count)
+        return [
+            {
+                "policies": {k: POLICIES[k] for k in ("compact", name)},
+                "groups": {"math": {"rows": {"compact": [control], name: [row]}}},
+            }
+        ]
+
+    validate(trial("spine4", 32), {})
+    validate(trial("adaptive4", 32), {})
+    validate(trial("quick4", 16), {})
+    validate(trial("quick4", 32, copy=True), {})
+    for name, count in (("quick4", 17), ("spine4", 33)):
+        with pytest.raises(ValueError, match="Impossible number"):
+            validate(trial(name, count), {})

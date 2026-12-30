@@ -43,6 +43,9 @@ def validate(trials, control):
                     POLICIES[policy].get("reduced_first", False),
                 )
                 baseline = expected.setdefault(target, outputs)
+                # A pass may commit one final target decision after all
+                # draft positions. Prompt copies can fill the entire tree.
+                bound = min(WIDTH, POLICIES[policy].get("draft_depth", DEPTH) + 1)
                 for row, other in zip(outputs, baseline, strict=True):
                     if any(row[k] != other[k] for k in ("index", "output_ids", "terminal_id")):
                         raise ValueError(f"Draft changed a target decision in {group}")
@@ -51,7 +54,7 @@ def validate(trials, control):
                     if sum(counts) + 1 != n or len(copies) != len(counts):
                         raise ValueError("Pass accounting does not match output")
                     if any(
-                        not 1 <= c <= (WIDTH if b else DEPTH + 1)
+                        not 1 <= c <= (WIDTH if b else bound)
                         for c, b in zip(counts, copies, strict=True)
                     ):
                         raise ValueError("Impossible number of decisions")
