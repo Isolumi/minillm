@@ -39,19 +39,16 @@ __device__ void cheapest(float *row, float &value, int &index) {
     index = __reduce_min_sync(ALL, local == value ? pos : M);
 }
 
-// The defaults give an edge cost of -log p(child | parent). Other
-// nonnegative penalties can use the same prefix search and tie ordering.
-template <bool Adjust = false, bool Hints = false>
-__device__ __forceinline__ void expand(const BF *base, const BF *bias, float *row, float price,
-                                       float inv_temp, float transition = 1.f,
-                                       float mass_scale = 1.f, float gap_scale = 1.f,
-                                       float depth_cost = 0.f, unsigned matches = 0,
-                                       float bonus = 0.f) {
-    float logits[R];
+// One warp computes a common cost and the distance from the best child.
+// Both depend on the proposed parent but not the path used to reach it.
+template <bool Adjust, bool Hints>
+__device__ __forceinline__ float price_row(const BF *base, const BF *bias, float (&logits)[R],
+                                          float inv_temp, float transition, float mass_scale,
+                                          float depth_cost, unsigned matches, float bonus) {
     float peak = -CUDART_INF_F;
 #pragma unroll
     for (int j = 0; j < R; j++) {
-        int i = threadIdx.x + W * j;
+        int i = threadIdx.x % W + W * j;
         float edge = Adjust ? transition * float(bias[i]) : float(bias[i]);
         float value = float(base[i]) + edge;
         if constexpr (Hints) {
@@ -75,7 +72,20 @@ __device__ __forceinline__ void expand(const BF *base, const BF *bias, float *ro
     for (int step = 16; step; step /= 2)
         mass += __shfl_xor_sync(ALL, mass, step);
     float log_mass = fmaxf(0.f, __logf(mass));
-    price += Adjust ? depth_cost + mass_scale * log_mass : log_mass;
+    return Adjust ? depth_cost + mass_scale * log_mass : log_mass;
+}
+
+// The defaults give an edge cost of -log p(child | parent). Other
+// nonnegative penalties can use the same prefix search and tie ordering.
+template <bool Adjust = false, bool Hints = false>
+__device__ __forceinline__ void expand(const BF *base, const BF *bias, float *row, float price,
+                                       float inv_temp, float transition = 1.f,
+                                       float mass_scale = 1.f, float gap_scale = 1.f,
+                                       float depth_cost = 0.f, unsigned matches = 0,
+                                       float bonus = 0.f) {
+    float logits[R];
+    price += price_row<Adjust, Hints>(base, bias, logits, inv_temp, transition, mass_scale,
+                                      depth_cost, matches, bonus);
 #pragma unroll
     for (int j = 0; j < R; j++)
         row[threadIdx.x + W * j] = price + (Adjust ? gap_scale * logits[j] : logits[j]);

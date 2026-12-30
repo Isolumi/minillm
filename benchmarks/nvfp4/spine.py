@@ -173,7 +173,7 @@ def prices(*, adaptive):
 
 
 class Tree(Search):
-    def __init__(self, p, work, *, costs=None, pair_bonus=0.0):
+    def __init__(self, p, work, *, costs=None, pair_bonus=0.0, parallel_prices=False):
         super().__init__(p.products.lib, None)
         self.plan_lib = C.CDLL(str((work / "spine.so").resolve()))
         self.plan_lib.setup.argtypes = [C.c_int] * 3
@@ -199,6 +199,18 @@ class Tree(Search):
             self.pairs = torch.empty((WIDTH, 2), dtype=torch.int32, device="cuda")
             self.plan_lib.save_pairs.argtypes = [C.c_void_p] * 5
             self.plan_lib.plan_recycled.argtypes = [C.c_void_p] * 10 + [C.c_float]
+        self.price_table = None
+        if parallel_prices:
+            if self.pairs is None:
+                raise ValueError("Parallel prices require pair reuse")
+            # Each possible parent has 128 child logit gaps and a common cost.
+            self.price_table = torch.empty(
+                DEPTH * SHORTLIST * (SHORTLIST + 1), device="cuda", dtype=torch.float32
+            )
+            self.plan_lib.plan_parallel.argtypes = [
+                *self.plan_lib.plan_recycled.argtypes,
+                C.c_void_p,
+            ]
 
     def reset(self, prompt, first, limit):
         super().reset(prompt, first, limit)
@@ -233,6 +245,14 @@ class Tree(Search):
         args = (root, ids, values, bias, tree, self.parents)
         if self.costs is None:
             check(self.plan_lib.plan_tree(*pointers(*args), WIDTH - 1, 1.4))
+        elif self.price_table is not None:
+            check(
+                self.plan_lib.plan_parallel(
+                    *pointers(*args, self.result, self.costs, self.pairs),
+                    self.pair_bonus,
+                    self.price_table.data_ptr(),
+                )
+            )
         elif self.pairs is not None:
             check(
                 self.plan_lib.plan_recycled(

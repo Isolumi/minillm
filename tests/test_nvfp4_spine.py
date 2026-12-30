@@ -33,6 +33,17 @@ def test_full_depth_still_requires_the_bonus_decision():
     assert not observation.misses
 
 
+def test_shadow_plans_only_credit_connected_children_and_reserve_last_decision():
+    from benchmarks.nvfp4.diagnostics.recycling import decisions
+
+    nodes = [17, 3, 7, 4, 2] + [0] * 27
+    parents = [-1, 0, 0, 1, 3] + [-1] * 27
+    assert decisions((nodes, parents), [3, 4, 2, 6]) == 4
+    assert decisions((nodes, parents), [7, 4, 2, 6]) == 2
+    assert decisions((nodes, parents), [3, 4]) == 2
+    assert decisions((nodes, parents), [9]) == 1
+
+
 @pytest.fixture(scope="module")
 def work():
     folder = os.environ.get("MINILLM_NVFP4_WORK")
@@ -239,15 +250,21 @@ def test_scheduled_tree_reads_previous_commit_and_resets(work, slots):
         spine.Tree(p, work, costs=costs)
 
 
-def test_recycling_matches_parent_child_pairs_and_forgets_the_previous_request(work, monkeypatch):
+@pytest.mark.parametrize("parallel", [False, True])
+def test_recycling_matches_parent_child_pairs_and_forgets_the_previous_request(
+    work, monkeypatch, parallel
+):
     from benchmarks.forktree.native import Search
     from benchmarks.nvfp4.benchmark import POLICIES
 
     cfg = POLICIES["recycle4"]
     assert cfg == dict(POLICIES["qkv4"], pair_bonus=3.0)
+    assert POLICIES["parallel4"] == dict(cfg, parallel_prices=True)
     p = SimpleNamespace(products=SimpleNamespace(lib=None))
     bands = cfg["tree_prices"]
-    planner = spine.Tree(p, work, costs=bands, pair_bonus=cfg["pair_bonus"])
+    planner = spine.Tree(
+        p, work, costs=bands, pair_bonus=cfg["pair_bonus"], parallel_prices=parallel
+    )
     tree = torch.zeros((3, 32), device="cuda", dtype=torch.long)
     choices = torch.zeros(32, device="cuda", dtype=torch.long)
     # The first slot is the old root. Slot 2 repeats a pair and slot 5
@@ -291,6 +308,36 @@ def test_recycling_matches_parent_child_pairs_and_forgets_the_previous_request(w
     for costs, bonus in [(None, 1), (bands, -1), (bands, float("nan"))]:
         with pytest.raises(ValueError, match="pair bonus"):
             spine.Tree(p, work, costs=costs, pair_bonus=bonus)
+    with pytest.raises(ValueError, match="require pair reuse"):
+        spine.Tree(p, work, costs=bands, parallel_prices=True)
+
+
+def test_parallel_prices_match_serial_with_tied_children_and_terminal_exclusions(work):
+    p = SimpleNamespace(products=SimpleNamespace(lib=None))
+    torch.manual_seed(841)
+    bands = spine.prices(adaptive=True)
+    serial, parallel = [
+        spine.Tree(p, work, costs=bands, pair_bonus=3.0, parallel_prices=k) for k in (False, True)
+    ]
+    root = torch.tensor([99], device="cuda")
+    ids = torch.arange(128, device="cuda").expand(31, -1).contiguous()
+    query = torch.empty(31, 512, device="cuda")
+    tree = torch.empty((3, 32), device="cuda", dtype=torch.long)
+    for i in range(24):
+        scores = torch.randint(-6, 6, (31, 128), device="cuda").bfloat16()
+        bias = torch.randint(-3, 3, (31, 128, 128), device="cuda").bfloat16()
+        scores[:, :2] = -float("inf")
+        if i % 2:
+            scores[:, 3] += 16
+        serial.pairs.random_(128)
+        parallel.pairs.copy_(serial.pairs)
+        for planner in (serial, parallel):
+            planner.result[0] = [0, 1, 8, 9, 12, 32][i % 6]
+            planner.plan(root, ids, scores, bias, tree, query=query)
+            if planner is serial:
+                expected = tree.clone()
+        assert torch.equal(expected, tree)
+        assert torch.equal(serial.parents, parallel.parents)
 
 
 @pytest.mark.parametrize("policy", ["spine4", "fixed4", "adaptive4", "recycle4"])

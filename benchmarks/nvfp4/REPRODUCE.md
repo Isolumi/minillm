@@ -274,6 +274,20 @@ Qwen still chooses every token. Check all visible token IDs and stop decisions a
 
 The idea is related to [Token Recycling](https://arxiv.org/abs/2408.08696). Here the pairs adjust the order of DSpine's existing candidates. Continue using `qkv4` for offline replay tools that model only the previous pass length. A different tree changes the predictions available for reuse.
 
+### Separate scoring from search
+
+`parallel4` uses the same costs as `recycle4`. DSpine already scores adjacent candidates in parallel. One warp per possible parent can apply the hints and normalize those scores before the search starts. The [planner](prices.cu) saves the cost common to all children and each child's gap from the best score in a 2,047,488-byte scratch buffer. The remaining serial search adds the path-dependent terms in the original order. Check the complete tree in the GPU tests and require identical pass lengths, copy decisions, replies and stops in the timed runs.
+
+```bash
+"${run[@]}" --suite mix --policies parallel4 recycle4 qkv4 --offset 2 --out "$work/parallel.json"
+"$py" -m benchmarks.nvfp4.profile "${paths[@]}" --policies parallel4 recycle4 qkv4 \
+    --out "$work/parallel-profile.json" -- "$work/parallel.json"
+"$py" -m benchmarks.nvfp4.diagnostics.recycling "${paths[@]}" --policy parallel4 \
+    --out "$work/reuse-pairs.json" "$work/parallel.json"
+```
+
+The [replay](diagnostics/recycling.py) holds the starting position and the previous tree fixed at each real pass. It counts decisions using no hints, only committed nodes, only discarded nodes, or all nodes. Only the last version feeds the verifier. Check the recorded stop, output IDs and length at every pass. The other three counts isolate which hints helped at those positions. Use the live comparison against `qkv4` to measure the effect on the full request.
+
 ### Try a prompt
 
 Once the weights and bridge are ready, [measure a single request](measure.py) with the same chat template and timer. This command runs locally on one GPU.

@@ -62,7 +62,8 @@ def draft_cost(names, times, head, planner):
     if len(projections) != 20 or "_norm" not in names[projections[-1] : head]:
         return {}
     final = names.index("_norm", projections[-1], head)
-    status = ["other"] * planner
+    start = planner - int(names[planner - 1] == "prepare_edges")
+    status = ["other"] * start
     for index in projections:
         status[index] = "products"
     for i, name in enumerate(names[:final]):
@@ -72,7 +73,7 @@ def draft_cost(names, times, head, planner):
             j = names.index("_inject", i, final)
             status[i : j + 1] = ["bridges"] * (j + 1 - i)
     status[final : head + 1] = ["output"] * (head + 1 - final)
-    for i in range(head + 1, planner):
+    for i in range(head + 1, start):
         if names[i] in ("_shortlist", "_proposal_ids"):
             status[i] = "shortlist"
         elif names[i] in ("_dot_candidates", "_base_score"):
@@ -93,7 +94,7 @@ def draft_cost(names, times, head, planner):
                 "edge_and_setup",
             )
         },
-        "proposal_tree": times[planner],
+        "proposal_tree": sum(times[start : planner + 1]),
     }
 
 
@@ -104,7 +105,7 @@ def classify(kernels):
     plan = next(
         i
         for i, name in enumerate(names)
-        if name in ("price_tree", "build_tree", "recycle_tree")
+        if name in ("price_tree", "build_tree", "recycle_tree", "prepared_tree")
     )
     dot = names.index("_dot_candidates", plan)
     end = names.index("_write_pair")

@@ -253,6 +253,10 @@ def test_proposal_breakdown_counts_each_event_once(projection):
     assert result["proposal_bridges"] == 35
     assert result["proposal_tree"] == 1
     assert result["proposal_rescore"] == 1
+    events[-2:-1] = ["prepare_edges", "prepared_tree"]
+    result = draft_cost(events, [1.0] * len(events), len(events) - 8, len(events) - 2)
+    assert sum(result.values()) == len(events) - 1
+    assert result["proposal_tree"] == 2
 
 
 def test_measured_weight_budget_changes_one_cost_at_a_time():
