@@ -414,6 +414,21 @@ Require the same draft pass lengths, copy decisions, replies and stops for both 
 
 Check the same pass lengths, copy decisions, replies and stops as before. The scheduling change can save only a small fraction of the cost of a pass, so compare timings on the same prompts in both launch orders.
 
+### Fuse the DSpine messages
+
+`sender4` builds on `staged_draft4`. At each layer, a proposal position combines its own code with the preceding position's code. The [sender kernel](bridge.cu) reads the two rows, projects them in E4M3, and applies the learned gate. The anchor at row zero receives no message. A second kernel projects each message back to 4,096 numbers and adds it to the residual. The final layer also exposes the query for scoring alternative parents. The separate edge scorer keeps its BF16 weights.
+
+```bash
+MINILLM_NVFP4_WORK="$work" "$py" -m pytest -q tests/test_nvfp4_sender.py
+"${run[@]}" --suite mix --policies staged_draft4 sender4 --out "$work/sender.json"
+"${run[@]}" --suite reserve --offset 1 --policies sender4 staged_draft4 \
+    --out "$work/sender-reserve.json"
+"$py" -m benchmarks.nvfp4.causal "${paths[@]}" --policy sender4 \
+    --out "$work/sender-causal.json" "$work/sender.json" "$work/sender-reserve.json"
+```
+
+Changing draft precision can change the proposed tokens and pass boundaries. Check complete replies and stops against `staged_draft4`, then check each decision against the same quantized Qwen verifier on the contiguous prefix. Agreement with the FP16 reference is a separate measurement.
+
 ### How often would correcting a missed token save a pass?
 
 [Replay each request](diagnostics/repair.py) and require the original planner to reproduce all accepted lengths, copy decisions, reply tokens and stops. For each eligible miss, an oracle can replace one unused leaf with the known next token. The real verifier checks this new tree and generation resumes from the new boundary, including the changed pair hints. A repair can save a pass, change the next draft or make no difference to total passes.

@@ -245,7 +245,8 @@ def test_draft_replay_keeps_the_observed_width_32_wall_time():
     "projection", ["void product<32>", "void fused_mlp<32, false>", "void staged::product<32>"]
 )
 @pytest.mark.parametrize("select", ["_proposal_ids", "shortlist::pool_candidates"])
-def test_proposal_breakdown_counts_each_event_once(projection, select):
+@pytest.mark.parametrize("fused", [False, True])
+def test_proposal_breakdown_counts_each_event_once(projection, select, fused):
     from benchmarks.nvfp4.profile import draft_cost
 
     block = [
@@ -262,6 +263,8 @@ def test_proposal_breakdown_counts_each_event_once(projection, select):
         "gemm",
         "_inject",
     ]
+    if fused:
+        block[-4:] = ["bridge::send", "void bridge::write"]
     events = [
         "embedding",
         *(block * 5),
@@ -279,7 +282,7 @@ def test_proposal_breakdown_counts_each_event_once(projection, select):
     assert sum(result.values()) == len(events) - 1
     assert result["proposal_products"] == 20
     assert result["proposal_attention"] == 5
-    assert result["proposal_bridges"] == 35
+    assert result["proposal_bridges"] == (25 if fused else 35)
     assert result["proposal_tree"] == 1
     assert result["proposal_rescore"] == 1
     events[-2:-1] = ["prepare_edges", "prepared_tree"]

@@ -64,7 +64,7 @@ def _unit(x, y, rms, residual=None, low=None):
 
 
 @triton.jit
-def _code(y, book, root):
+def _code(y, book, root, packed=None):
     r = tl.program_id(0)
     i = tl.arange(0, 1024)
     if r == 0:
@@ -73,7 +73,12 @@ def _code(y, book, root):
     else:
         v = tl.load(y + r * 1024 + i).to(tl.float32)
         z = v * 32.0 / (tl.sqrt(tl.sum(v * v, 0)) + 1.0e-6)
-    tl.store(y + r * 1024 + i, z)
+    if packed is None:
+        tl.store(y + r * 1024 + i, z)
+    else:
+        # Each code has norm 32. Keep BF16 rounding before the power-of-two scale.
+        scaled = z.to(tl.bfloat16).to(tl.float32) * 8.0
+        tl.store(packed + r * 1024 + i, scaled.to(tl.float8e4nv))
 
 
 @triton.jit
@@ -293,11 +298,51 @@ def _project_bridge(x, packed, one):
     return torch._scaled_mm(x, weight.t(), one, scale, out_dtype=BF, use_fast_accum=True)
 
 
+def _fragments(weight, scale):
+    """Pack each 8 by 32 E4M3 tile into 32 lanes of two four-byte registers."""
+    n, k = weight.shape
+    tiles = weight.view(torch.uint8).view(n // 8, 8, k // 32, 2, 4, 4)
+    return tiles.permute(0, 2, 1, 4, 3, 5).contiguous(), scale
+
+
+class Sender:
+    """Project the previous code and gate its message inside a single block."""
+
+    def __init__(self, lib, packed, bias, writes):
+        self.lib = lib
+        lib.bridge_send.argtypes = [C.c_void_p] * 7
+        lib.bridge_write.argtypes = [C.c_void_p] * 6
+        _require(packed, (1536, 1024), (BF,))
+        _require(bias, (512,), (BF,))
+        if len(writes) != 5:
+            raise ValueError("Expected one message projection per draft layer")
+        for w, scale in writes:
+            _require(w, (4096, 512), (torch.float8_e4m3fn,))
+            _require(scale, (), (torch.float32,))
+        self.bias = bias
+        self.send = _fragments(*_pack_bridge(packed, 8.0))
+        self.writes = [_fragments(*w) for w in writes]
+
+    def project(self, codes, messages, query):
+        _require(codes, (WIDTH, 1024), (torch.float8_e4m3fn,))
+        _require(messages, (WIDTH, 512), (torch.float8_e4m3fn,))
+        if query is not None:
+            _require(query, (DEPTH, 512), (torch.float32,))
+        check(self.lib.bridge_send(*pointers(codes, *self.send, self.bias, messages, query)))
+
+    def write(self, i, messages, rms, state):
+        _require(messages, (WIDTH, 512), (torch.float8_e4m3fn,))
+        _require(rms, (WIDTH,), (torch.float32,))
+        _require(state, (WIDTH, 4096), (BF,))
+        check(self.lib.bridge_write(*pointers(messages, *self.writes[i], rms, state)))
+
+
 class Draft:
     attention = staticmethod(draft)
     fixed_inputs = None
     pooled = False
     low_reads = None
+    sender = None
 
     def __init__(self, p, raw, work, fit):
         bridge = {
@@ -368,6 +413,12 @@ class Draft:
         draft.low_writes = [_pack_bridge(w, 1.0) for w in self.writes]
         return draft
 
+    def fuse_messages(self, lib):
+        if self.low_reads is None:
+            raise ValueError("Fused messages require an FP8 bridge")
+        # Leave the BF16 edge scorer and its candidate-specific terms intact.
+        self.sender = Sender(lib, self.packed, self.bias, self.low_writes)
+
     def bridge(self, x, i, root, residual=None):
         a = x[0]
         low = self.low_reads is not None
@@ -381,19 +432,25 @@ class Draft:
         else:
             _unit[(WIDTH,)](a, unit, rms, residual, num_warps=8)
             code = F.linear(unit, self.reads[i])
-        _code[(WIDTH,)](code, self.code, root, num_warps=4)
-        values = F.linear(code, self.packed)
         messages = torch.empty(
             (WIDTH, 512), device=a.device, dtype=torch.float8_e4m3fn if low else BF
         )
         query = torch.empty((DEPTH, 512), device=a.device, dtype=torch.float32) if i == 4 else None
-        _message[(WIDTH,)](values, self.bias, messages, query, low, num_warps=2)
-        delta = (
-            _project_bridge(messages, self.low_writes[i], self.one)
-            if low
-            else F.linear(messages, self.writes[i])
-        )
-        _inject[(WIDTH * 8,)](a, rms, delta, num_warps=2)
+        if self.sender is not None:
+            packed = torch.empty_like(code, dtype=torch.float8_e4m3fn)
+            _code[(WIDTH,)](code, self.code, root, packed, num_warps=4)
+            self.sender.project(packed, messages, query)
+            self.sender.write(i, messages, rms, a)
+        else:
+            _code[(WIDTH,)](code, self.code, root, num_warps=4)
+            values = F.linear(code, self.packed)
+            _message[(WIDTH,)](values, self.bias, messages, query, low, num_warps=2)
+            delta = (
+                _project_bridge(messages, self.low_writes[i], self.one)
+                if low
+                else F.linear(messages, self.writes[i])
+            )
+            _inject[(WIDTH * 8,)](a, rms, delta, num_warps=2)
         return unit[1:] if unit is not None else None, query
 
     def propose(self, p, *, positions=None):

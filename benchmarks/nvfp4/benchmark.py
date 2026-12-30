@@ -118,6 +118,7 @@ POLICIES["mask4"] = policy(POLICIES["token_table4"], learn_masks=True)
 POLICIES["pool4"] = policy(POLICIES["mask4"], buckets=spine.POOLS)
 POLICIES["staged4"] = policy(POLICIES["pool4"], overlap_verifier=True)
 POLICIES["staged_draft4"] = policy(POLICIES["staged4"], overlap_draft=True)
+POLICIES["sender4"] = policy(POLICIES["staged_draft4"], fused_messages=True)
 
 
 def uses_spine(name):
@@ -266,6 +267,8 @@ def configure(p, name, *, draft=True, graph_factory=PromptGraphs):
                     block.down.compact_scales(layouts)
                     if block.down.scale_bits == 6:
                         block.down.stripe_down(layouts)
+            if cfg.get("fused_messages"):
+                p.spine.fuse_messages(p.draft_blocks[0].out.lib)
             if cfg.get("overlap_draft"):
                 for index, block in enumerate(p.draft_blocks):
                     if index:  # The first QKV is cached with the draft mask rows.

@@ -78,7 +78,11 @@ def draft_cost(names, times, head, planner):
         if name == "_decode":
             status[i] = "attention"
         if name == "_unit":
-            j = names.index("_inject", i, final)
+            j = next(
+                k
+                for k in range(i + 1, final)
+                if names[k].removeprefix("void ") in ("_inject", "bridge::write")
+            )
             status[i : j + 1] = ["bridges"] * (j + 1 - i)
     status[final : head + 1] = ["output"] * (head + 1 - final)
     for i in range(head + 1, start):
