@@ -100,3 +100,14 @@ span=benchmarks.nvfp4.comparison.span
 ```
 
 The default sweep reserves 8,320 positions plus MiniLLM's 32 scratch slots. Add `--longest 16384` to all four commands for a larger run. The short-context comparison retains its original 1,152-position limit. Keep these results separate from the primary ratio. Prompt copying is useful on this synthetic task, and neither code lookup nor one warm launch represents general long-context quality.
+
+## Which token ended the accepted path?
+
+Run the [confidence replay](confidence.py) on the two draft models with identical target weights. The replay walks each reply one causal chunk at a time. It checks the actual target decisions, then computes a full FP32-output vocabulary projection on the same hidden states. A probability here is the dense softmax probability of the token that won in the engine. The margin compares that token with its highest-scoring alternative. The offline pass neither samples tokens nor enters the timed comparison.
+
+```bash
+probe benchmark paired --suite mix --policies quick4 spine4
+probe diagnostics.confidence confidence "$work/paired.json"
+```
+
+Each pass of length `n` contributes `n-1` accepted draft tokens and one target decision. The target decision at the end of a reply consumes no further draft slot. The same applies to a tree that reached its maximum depth. Count those boundaries, prompt-copy decisions and genuine misses separately. Depth, score, token type and vocabulary coverage are different views of the same remaining decisions.
