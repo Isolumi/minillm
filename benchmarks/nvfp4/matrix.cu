@@ -14,7 +14,7 @@ template <class T> struct alignas(16) Block {
 
 // One scaling factor for 16 consecutive values. We can afford a search over
 // nearby E4M3 factors once at load time. MLP activations can try two factors.
-template <bool Search, bool Refine = false, class T>
+template <bool Search, bool Refine = false, bool Native = false, class T>
 __device__ __forceinline__ void encode(Block<T> x, unsigned *bits, uint8_t *scales, int row,
                                        int group, int k, float inverse) {
     float a[16], peak = 0;
@@ -77,15 +77,25 @@ __device__ __forceinline__ void encode(Block<T> x, unsigned *bits, uint8_t *scal
             chosen[1] = other[1];
         }
     }
-    // Within a tile: [row % 8, lane in group, K half, row / 8].
-    // A lane holds rows g and g+8 at both offsets 0 and 32 along K.
-    int tile = (row / 16) * (k / 64) + group / 4;
-    int high = (row % 16) / 8;
-    int base = tile * 128 + (row % 8) * 16 + (group % 2) * 8 + high + ((group % 4) / 2) * 2;
-    scales[tile * 64 + (row % 8) * 8 + high * 4 + group % 4] = factor.__x;
+    int base;
+    constexpr int stride = Native ? 1 : 4;
+    if constexpr (Native) {
+        // scaled_mm consumes adjacent E2M1 pairs and a 32x4x4 scale swizzle.
+        base = row * (k / 8) + 2 * group;
+        int tile = (row / 128) * (k / 64) + group / 4;
+        int slot = (tile * 32 + row % 32) * 16 + (row / 32) % 4 * 4 + group % 4;
+        scales[slot] = factor.__x;
+    } else {
+        // Within a tile: [row % 8, lane in group, K half, row / 8].
+        // A lane holds rows g and g+8 at both offsets 0 and 32 along K.
+        int tile = (row / 16) * (k / 64) + group / 4;
+        int high = (row % 16) / 8;
+        base = tile * 128 + (row % 8) * 16 + (group % 2) * 8 + high + ((group % 4) / 2) * 2;
+        scales[tile * 64 + (row % 8) * 8 + high * 4 + group % 4] = factor.__x;
+    }
     if constexpr (Refine) {
         bits[base] = chosen[0];
-        bits[base + 4] = chosen[1];
+        bits[base + stride] = chosen[1];
         return;
     }
     float multiplier = inverse / float(factor);
@@ -99,16 +109,16 @@ __device__ __forceinline__ void encode(Block<T> x, unsigned *bits, uint8_t *scal
                                  a[i + 3] * multiplier);
             packed |= unsigned(__nv_fp4x4_e2m1(v).__x) << (16 * halfword);
         }
-        bits[base + 4 * j] = packed;
+        bits[base + stride * j] = packed;
     }
 }
 
-template <bool Search, class T>
+template <bool Search, bool Native = false, class T>
 __global__ void pack(const Block<T> *x, unsigned *bits, uint8_t *scales, int k, int count,
                      float inv) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < count)
-        encode<Search>(x[i], bits, scales, i / (k / 16), i % (k / 16), k, inv);
+        encode<Search, false, Native>(x[i], bits, scales, i / (k / 16), i % (k / 16), k, inv);
 }
 
 __device__ float warp_sum(float x) {
@@ -118,7 +128,7 @@ __device__ float warp_sum(float x) {
     return x;
 }
 
-template <bool Add, class T, bool Refine = false>
+template <bool Add, class T, bool Refine = false, bool Native = false>
 __global__ void normalize(const Block<T> *x, const Block<T> *residual, const Block<T> *weight,
                           Block<T> *sum, unsigned *bits, uint8_t *scales, float inv) {
     int row = blockIdx.x, c = threadIdx.x, idx = row * 256 + c;
@@ -145,10 +155,10 @@ __global__ void normalize(const Block<T> *x, const Block<T> *residual, const Blo
 #pragma unroll
     for (int j = 0; j < 16; j++)
         a.values[j] = __hmul(T(float(a.values[j]) * rms), w.values[j]);
-    encode<false, Refine>(a, bits, scales, row, c, 4096, inv);
+    encode<false, Refine, Native>(a, bits, scales, row, c, 4096, inv);
 }
 
-template <bool Refine>
+template <bool Refine, bool Native = false>
 __global__ void silu_mul(const Block<half> *x, unsigned *bits, uint8_t *scales, float inv) {
     constexpr int groups = 12288 / 16;
     int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -160,7 +170,7 @@ __global__ void silu_mul(const Block<half> *x, unsigned *bits, uint8_t *scales, 
         float v = float(a.values[j]);
         a.values[j] = __hmul(half(v / (1.f + __expf(-v))), b.values[j]);
     }
-    encode<false, Refine>(a, bits, scales, row, c, 12288, inv);
+    encode<false, Refine, Native>(a, bits, scales, row, c, 12288, inv);
 }
 
 extern "C" int quantize(cudaStream_t stream, const void *x, unsigned *bits, uint8_t *scales, int m,

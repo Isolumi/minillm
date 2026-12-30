@@ -137,23 +137,31 @@ def first_token(p, x):
     return F.linear(last, p.head)[0].argmax()
 
 
-def prefill(p, prompt):
+def prefill(p, prompt, *, packed=None):
     n = len(prompt)
     x = F.embedding(torch.tensor([prompt], device="cuda"), p.embedding)
     pos = torch.arange(n, device="cuda")
     rot = [t[:, :n] for t in p.rot[FP]]
     hidden = []
     for i, layer in enumerate(p.layers):
-        z, scale = project(p, layer.qkv, x, layer.before)
-        q = K.qkv(z[None], layer.norms, rot, pos, layer.cache, row_scale=scale)
-        y = sdpa(q, layer.cache.keys[None, :n], layer.cache.values[None, :n], causal=n > 1)
-        x = restore(*project(p, layer.out, y.flatten(2).contiguous()), x)
-        up = project(p, layer.gate_up, x, layer.after)
-        if p.prompt_gate:
-            x = restore(*product(p, layer.down, *gate_rows(*up, p.prompt_gate)), x)
+        if packed is not None and i in packed:
+            x = packed[i](layer, x, pos, rot)
         else:
-            gated = restore(*up, gate=True)
-            x = restore(*project(p, layer.down, gated), x)
+            z, scale = project(p, layer.qkv, x, layer.before)
+            q = K.qkv(z[None], layer.norms, rot, pos, layer.cache, row_scale=scale)
+            y = sdpa(
+                q,
+                layer.cache.keys[None, :n],
+                layer.cache.values[None, :n],
+                causal=n > 1,
+            )
+            x = restore(*project(p, layer.out, y.flatten(2).contiguous()), x)
+            up = project(p, layer.gate_up, x, layer.after)
+            if p.prompt_gate:
+                x = restore(*product(p, layer.down, *gate_rows(*up, p.prompt_gate)), x)
+            else:
+                gated = restore(*up, gate=True)
+                x = restore(*project(p, layer.down, gated), x)
         if i in p.features:
             hidden.append(x)
     first = first_token(p, x)

@@ -191,3 +191,18 @@ probe headroom deep-room --policy spine4 --paths "$work/deep-slots.json" "$work/
 ```
 
 [The joint replay](routing.py) first picks the faster measured drafter for each whole request. Then it works backward from each reply's end to find the cheapest sequence of passes. One calculation can switch drafters, another can also change verifier width. They assume advance knowledge of each match, no overhead for switching, and free upkeep of the second drafter's cache. These optimistic estimates help decide whether a real routing experiment is worthwhile.
+
+## When prefill dominates the request
+
+[Four-bit prefill](prefill4.py) tests whether the calibrated decoder weights can also speed up the prompt. It converts their layout once for PyTorch's native `scaled_mm`. The CUDA encoder writes each prompt row in the new layout, including scale tiles for incomplete groups of 128 rows. Padding rows go only to the matrix product. Every attention call still sees the true prefix length.
+
+```bash
+probe diagnostics.prefill4 paired-prefill --mode adjusted --suite mix
+probe diagnostics.prefill4 short-raw --mode raw --longest 1024
+probe diagnostics.prefill4 long-adjusted --mode adjusted --longest 8192
+probe diagnostics.prefill4 long-split --mode adjusted --longest 8192 --split
+```
+
+The `raw` control uses the decode activation ranges. Check the down projection of layer 7 (array index 6). Position zero in the prompt can produce much larger activations than later tokens. On the development prompts its FP16 peak was 10,728, while the decoder range extended to 28.16. Saturating that input damaged long-prompt retrieval.
+
+The `adjusted` mode observes FP16 projection inputs on the original 60 development prompts with no continuations. It raises each activation ceiling to at least 1.5 times the observed maximum. The `seventh` and `mixed` modes keep layer 7 or the initial seven layers in FP8. These are different numerical targets. The short test alternates each with ordinary FP8 prefill. The long test checks the generated tokens against contiguous verification under the same numerical settings. Report position-level and whole-answer correctness separately.

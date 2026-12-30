@@ -625,3 +625,52 @@ def test_prefill_plan_uses_only_swept_projection_shapes_and_prompt_lengths():
     assert tile(128, 4096, 6144) is None
     assert tile(79, 4096, 4096) is None
     assert tile(193, 4096, 4096) is None
+
+
+@pytest.mark.parametrize(
+    "normalize,gate,refine",
+    [(False, False, False), (True, False, False), (True, False, True), (False, True, True)],
+)
+@torch.inference_mode()
+def test_prompt_row_layout_matches_the_decoder(lib, normalize, gate, refine):
+    from benchmarks.nvfp4.diagnostics.prefill4 import Product, packer
+    from benchmarks.nvfp4.diagnostics.products import repack
+
+    torch.manual_seed(5090)
+    k = 12288 if gate else 4096
+    weight = torch.randn(4096, k, device="cuda", dtype=torch.half)
+    proj = Matrix(lib, weight, 32, 16.0)
+    proj.adaptive = refine
+    encode = packer(Path(os.environ["MINILLM_NVFP4_WORK"]))
+    packed = Product(encode, proj, peak=0.0)
+    x = torch.randn(1, 32, 2 * k if gate else k, device="cuda", dtype=torch.half)
+    w = torch.ones(4096, device="cuda", dtype=x.dtype) if normalize else None
+    if gate:
+        ref = proj.gate(x)
+    elif normalize:
+        ref, _ = proj.norm(x, w, torch.zeros_like(x) if refine else None)
+    else:
+        ref = proj.project(x[0])
+
+    # Undo the decoder's register-order permutation independently. Include
+    # both partial MMA tiles and the first row of the next scale tile.
+    values, (scales, _) = repack(proj.x, proj.activation_scale)
+    bits = values.view(torch.uint8)
+    sf = scales.view(torch.uint8).view(-1, 32, 4, 4)[:, :, 0]
+    for length in (1, 17, 32, 33, 127, 128, 129):
+        repeat = (length + 31) // 32
+        data = x.repeat(1, repeat, 1)[:, :length]
+        v, (s, _) = packed.pack(data, w, gate=gate)
+        actual = v.view(torch.uint8)
+        assert torch.equal(actual[:length], bits.repeat(repeat, 1)[:length])
+        assert not actual[length:].count_nonzero()
+        scale = s.view(torch.uint8).view(-1, k // 64, 32, 4, 4)
+        scale = scale.permute(0, 3, 2, 1, 4).reshape(-1, k // 16)
+        expected = sf.transpose(0, 1).reshape(32, -1)
+        assert torch.equal(scale[:length], expected.repeat(repeat, 1)[:length])
+        assert not scale[length:].count_nonzero()
+    y = packed(x, w, gate=gate)
+    assert relative(y, ref) < 0.004
+    tuned = Product(encode, proj, peak=10728)
+    assert tuned.scale == pytest.approx(1.5 * 10728 / (448 * 6))
+    assert proj.activation_scale == packed.scale

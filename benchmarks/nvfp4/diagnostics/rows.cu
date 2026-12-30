@@ -63,3 +63,33 @@ extern "C" int tree_rows(int rows, cudaStream_t s, const half *q, const half *k,
 #undef ATTEND
     return cudaGetLastError();
 }
+
+// Arbitrary prompt length, row-major E2M1 for the scaled_mm control.
+// Prefill and decode share the encoder, RMS and gate arithmetic.
+extern "C" int scaled_pack(cudaStream_t s, const Block<half> *x, const Block<half> *weight,
+                           unsigned *bits, uint8_t *scales, int m, int k, int gate, float inv,
+                           int refine) {
+    if (!(inv > 0.f) || m < 1 || m > 32768 || k != (gate ? 12288 : 4096))
+        return -1;
+    if (weight) {
+        if (gate)
+            return -1;
+        if (refine)
+            normalize<false, half, true, true><<<m, 256, 0, s>>>(x, nullptr, weight, nullptr,
+                                                                 bits, scales, inv);
+        else
+            normalize<false, half, false, true><<<m, 256, 0, s>>>(x, nullptr, weight, nullptr,
+                                                                  bits, scales, inv);
+    } else if (gate) {
+        if (refine)
+            silu_mul<true, true><<<6 * m, 128, 0, s>>>(x, bits, scales, inv);
+        else
+            silu_mul<false, true><<<6 * m, 128, 0, s>>>(x, bits, scales, inv);
+    } else {
+        if (refine)
+            return -1;
+        int count = m * (k / 16);
+        pack<false, true><<<count / 128, 128, 0, s>>>(x, bits, scales, k, count, inv);
+    }
+    return cudaGetLastError();
+}

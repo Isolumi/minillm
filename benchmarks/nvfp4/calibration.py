@@ -61,14 +61,14 @@ def factor(x):
         h.diagonal().add_(0.01 * h.diagonal().mean())
         # Reverse both axes to factor H = U @ U.T. Large outliers in the
         # down projection can exhaust FP32 precision, so retry in FP64.
-        l, info = torch.linalg.cholesky_ex(h.flip(0, 1))
+        lower, info = torch.linalg.cholesky_ex(h.flip(0, 1))
         del h
         if info.item() == 0:
-            u = l.float().flip(0, 1)
+            upper = lower.float().flip(0, 1)
             return torch.linalg.solve_triangular(
-                u, torch.eye(u.size(0), device=u.device), upper=True
+                upper, torch.eye(upper.size(0), device=upper.device), upper=True
             ).contiguous()
-        del l
+        del lower
     raise ValueError("Failed to factor the damped activation Gram matrix")
 
 
@@ -100,7 +100,7 @@ def fit(lib, x, weight):
 
 
 @torch.inference_mode()
-def calibrate(model, work, seq, *, head_only=False, projection=fit_output):
+def calibrate(model, work, seq, *, head_only=False, projection=fit_output, observe=None):
     lib = C.CDLL(str((work / "feedback.so").resolve()))
     lib.feedback.argtypes = [C.c_void_p] * 6 + [C.c_int] * 5 + [C.c_float]
     dest = work / "calibration"
@@ -126,7 +126,9 @@ def calibrate(model, work, seq, *, head_only=False, projection=fit_output):
 
         result = {}
 
-        def project(name, w, x, result=result):
+        def project(name, w, x, result=result, index=i):
+            if observe is not None:
+                observe(index, name, x, pos)
             if head_only:
                 return F.linear(x, w)
             for suffix, tensor in zip(("bits", "scales", "global"), fit(lib, x, w), strict=True):
@@ -153,7 +155,8 @@ def calibrate(model, work, seq, *, head_only=False, projection=fit_output):
         save_file(result, path)
         hashes.append(hashlib.sha256(path.read_bytes()).hexdigest())
         print(f"Fitted layer {i + 1}/36", flush=True)
-    projection(norm(h, read("model.norm.weight")), read("lm_head.weight"), work)
+    if projection is not None:
+        projection(norm(h, read("model.norm.weight")), read("lm_head.weight"), work)
     if head_only:
         return
     manifest = {
