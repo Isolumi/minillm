@@ -443,6 +443,29 @@ CUDA_VISIBLE_DEVICES="" "${cold[@]}" --compare "$work"/cold-{fp8,nvfp4}-{sdpa,in
 
 The [INT8 kernel](diagnostics/prompt_int8.py) quantizes each query and key independently. An INT32 dot product and the two scales give a score for the online softmax. Values and the decode cache stay FP16. The NVFP4 path [adjusts the activation ranges](diagnostics/prefill4.py) using the same 60 development prompts as the short-context study. It reuses the calibrated decoder weights in a second layout and releases the FP8 prefill matrices.
 
+Use the [storage controls](diagnostics/storage.py) to isolate three other costs. The `mlp` mode repacks only gate, up and down in NVFP4. The `fp8_half` mode keeps FP8 input and weight precision, writes FP16 in place of FP32 projection results, then restores the per-row scales. Before the product it divides the weight scale by a power of two that bounds the largest possible stored result. Both modes can change greedy decisions.
+
+The flag `--fp16-qk` uses the same attention tiles and causal mask as the INT8 experiment with the original FP16 inputs. With `--last-only`, layer 36 writes all keys and values, then only the final query reads the full prompt. Only that position passes through the output projection and MLP. All draft features come from earlier layers. This final layer uses FP8 weights, FP32 buffers and SDPA even when the preceding layers use smaller temporary buffers or a custom attention kernel.
+
+```bash
+for attention in sdpa int8; do
+    options=()
+    if [[ $attention == int8 ]]; then options+=(--int8-qk); fi
+    "${cold[@]}" --projections mlp "${options[@]}" --out "$work/cold-mlp-$attention.json"
+done
+"${cold[@]}" --fp16-qk --out "$work/cold-fp8-fp16.json"
+"${cold[@]}" --last-only --out "$work/cold-fp8-last.json"
+half=("${cold[@]}" --projections fp8_half)
+"${half[@]}" --out "$work/cold-half-sdpa.json"
+"${half[@]}" --fp16-qk --out "$work/cold-half-fp16.json"
+"${half[@]}" --fp16-qk --last-only --out "$work/cold-half-fp16-last.json"
+"${half[@]}" --int8-qk --last-only --out "$work/cold-half-int8-last.json"
+CUDA_VISIBLE_DEVICES="" "${cold[@]}" --compare \
+    "$work"/cold-{fp8,nvfp4}-{sdpa,int8}.json "$work"/cold-mlp-{int8,sdpa}.json \
+    "$work"/cold-fp8-fp16.json "$work"/cold-half-{fp16,sdpa}.json "$work/cold-fp8-last.json" \
+    "$work"/cold-half-{fp16,int8}-last.json --out "$work/cold-extended.json"
+```
+
 Compare the wall time to return one token with the time to finish a reply capped at 128. Each prompt asks for twelve codes. Score each position and the full ordered list. The intervals resample whole prompts to keep their answers together. A separate contiguous replay must match every decision for that setting. Use `same_replies` to see how often changing prefill precision preserves the control's complete output and stop.
 
 

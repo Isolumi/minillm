@@ -24,15 +24,18 @@ def test_check_prompt_shapes_before_launch():
 
 
 @pytest.mark.parametrize("n", [1, 2, 65, 127, 128, 129, 257, 513])
+@pytest.mark.parametrize("quantize", [False, True])
 @torch.inference_mode()
-def test_causal_int8_qk_against_dense_dequantization(n):
+def test_causal_qk_against_dense_dequantization(n, quantize):
     if not torch.cuda.is_available() or torch.cuda.get_device_capability() < (8, 0):
         pytest.skip("INT8 tensor cores required")
     torch.manual_seed(5090)
     q = torch.randn((1, n, 32, 128), dtype=torch.float16, device="cuda")
     k, v = torch.randn((2, 1, n, 8, 128), dtype=q.dtype, device=q.device)
     if n == 1:
-        assert torch.equal(attend(q, k, v, causal=False), sdpa(q, k, v, causal=False))
+        assert torch.equal(
+            attend(q, k, v, causal=False, quantize=quantize), sdpa(q, k, v, causal=False)
+        )
         return
     q[:, 1].zero_()
     k[:, 0].zero_()
@@ -41,8 +44,9 @@ def test_causal_int8_qk_against_dense_dequantization(n):
         q[:, 2, :, 0] = 5.5
         q[:, 2, :, 1] = 2.75
         q[:, 2, :, 2] = -2.75
-    query = unpacked(q).transpose(1, 2)
-    key = unpacked(k).repeat_interleave(4, 2).transpose(1, 2)
+    materialize = unpacked if quantize else torch.Tensor.float
+    query = materialize(q).transpose(1, 2)
+    key = materialize(k).repeat_interleave(4, 2).transpose(1, 2)
     value = v.float().repeat_interleave(4, 2).transpose(1, 2)
     visible = torch.ones((n, n), dtype=torch.bool, device=q.device).tril()
     logits = query @ key.transpose(-2, -1) / 128**0.5
@@ -50,14 +54,14 @@ def test_causal_int8_qk_against_dense_dequantization(n):
     expected = (probs @ value).transpose(1, 2)
 
     keys, values = k.clone(), v.clone()
-    actual = attend(q, k, v, causal=True)
+    actual = attend(q, k, v, causal=True, quantize=quantize)
     assert torch.equal(k, keys) and torch.equal(v, values)
     error = actual.float() - expected
     assert error.abs().max() < 0.003
     assert error.norm() < 0.001 * expected.norm()
     for tensor in (q, k, v):
         tensor[:, n // 2 :].normal_()
-    changed = attend(q, k, v, causal=True)
+    changed = attend(q, k, v, causal=True, quantize=quantize)
     assert torch.equal(actual[:, : n // 2], changed[:, : n // 2])
 
 
@@ -123,6 +127,19 @@ def test_cold_compare_validates_metadata_and_recomputes_grades(tmp_path, monkeyp
     report = json.loads(args.out.read_text())
     assert report["modes"]["fp8_int8"]["same_replies"] == 1
     assert report["modes"]["fp8_int8"]["correct_positions"] == 12
+    extra = tmp_path / "extra"
+    trial["configuration"].update(prefill_fp16_qk=True, prefill_last_only=True)
+    extra.write_text(json.dumps(trial))
+    args.compare.append(extra)
+    args.out = tmp_path / "extended"
+    with pytest.raises(ValueError, match="incompatible"):
+        cold.compare(args)
+    trial["configuration"].update(prefill_int8_qk=False, prefill_projections="fp8_half")
+    extra.write_text(json.dumps(trial))
+    cold.compare(args)
+    assert "fp8_half_fp16_last" in json.loads(args.out.read_text())["modes"]
+    args.compare.pop()
+    trial = json.loads(second.read_bytes())
     args.out = tmp_path / "fail"
     trial["summary"][group]["correct_positions"] = 1
     second.write_text(json.dumps(trial))
@@ -132,3 +149,69 @@ def test_cold_compare_validates_metadata_and_recomputes_grades(tmp_path, monkeyp
     second.write_text(json.dumps(trial))
     with pytest.raises(ValueError, match="incompatible"):
         cold.compare(args)
+
+
+def test_half_storage_bounds_fp8_products_for_every_contraction():
+    import math
+
+    from benchmarks.nvfp4.diagnostics.storage import shift
+
+    for size in (4096, 12288):
+        for scale in (1e-6, 3e-5, 0.01, 1.0):
+            gain = shift(size, scale)
+            assert math.log2(gain).is_integer() and gain >= 1
+            peak = size * (448**2) * scale / gain
+            assert peak <= 32000
+            assert gain == 1 or 2 * peak > 32000
+    for bad in (0.0, -1.0, math.inf, math.nan):
+        with pytest.raises(ValueError):
+            shift(4096, bad)
+
+
+@pytest.mark.parametrize("n", [17, 128, 241])
+@torch.inference_mode()
+def test_last_query_uses_all_prefix_keys_and_omits_future_mask(monkeypatch, n):
+    from types import SimpleNamespace
+
+    from benchmarks.nvfp4.diagnostics import storage
+
+    queries = torch.zeros((1, n, 32, 128), dtype=torch.float16)
+    cache = torch.zeros((2, n + 32, 8, 128), dtype=torch.float16)
+    layer = SimpleNamespace(cache=SimpleNamespace(keys=cache[0], values=cache[1]), norms={})
+
+    def qkv(x, norms, rot, pos, dst, *, row_scale):
+        assert len(pos) == n
+        dst.values[n - 1].fill_(4)
+        return queries
+
+    def last(q, k, v, *, causal):
+        assert not causal and q.size(1) == 1 and k.size(1) == v.size(1) == n
+        assert torch.all(v[0, -1] == 4)
+        return q
+
+    monkeypatch.setattr(storage.kernels, "qkv", qkv)
+    result = storage.attend(layer, range(n), None, queries[0], None, last, last=True)
+    assert result.shape == (1, 1, 4096)
+
+
+@torch.inference_mode()
+def test_half_fp8_output_is_finite_and_tracks_float_storage():
+    from types import SimpleNamespace
+
+    from benchmarks.nvfp4.diagnostics.storage import Half
+
+    if not torch.cuda.is_available() or torch.cuda.get_device_capability() < (9, 0):
+        pytest.skip("FP8 required")
+    k = 12288
+    weight = torch.full((256, k), 448.0, device="cuda", dtype=torch.float16).to(torch.float8_e4m3fn)
+    x = weight[:32].clone()
+    layer = SimpleNamespace(weight=weight, scale=torch.tensor(0.001, device="cuda"))
+    p = SimpleNamespace(products=SimpleNamespace(one=torch.ones(1, device="cuda")))
+    pack = Half(p, layer)
+    s = torch.linspace(1e-6, 0.001, 32, device="cuda")[:, None].contiguous()
+    values, scale = pack(x, s)
+    assert torch.isfinite(values).all() and values.dtype == torch.float16
+    expected = torch._scaled_mm(
+        x, weight.t(), p.products.one, layer.scale, out_dtype=torch.float32, use_fast_accum=True
+    )
+    torch.testing.assert_close(values.float() * scale, expected * s, rtol=0.001, atol=0.00001)

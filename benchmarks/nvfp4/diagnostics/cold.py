@@ -26,14 +26,16 @@ from ..comparison import paired, span
 from ..comparison.protocol import sequence
 from ..matrix import Layouts
 from ..prefill import prefill
-from . import prefill4, prompt_int8
+from . import prefill4, prompt_int8, storage
 from .grouped import Grouped
 from .split import Scratch
 
 
 def configure_prompt(args, engine, peaks, attention):
-    if args.projections == "fp8":
+    if args.projections == "fp8" and not args.last_only:
         return None
+    if args.projections != "nvfp4":
+        return storage.layers(args, engine, peaks, attention)
     # At 8K the additional copy of the prefill weights would exceed the card's
     # memory. All 36 layers now use a repacked copy of the calibrated weights.
     # Retain the original layer norms and caches used in both passes.
@@ -76,7 +78,9 @@ def run(args):
     capacity = max(CONTEXT, args.longest + max(span.LIMITS))
     data = span.dataset(args)
     peaks = {}
-    if args.projections == "nvfp4":
+    if args.last_only and args.projections not in ("fp8", "fp8_half"):
+        raise ValueError("Last-row prefill needs FP8 projections")
+    if args.projections in ("nvfp4", "mlp"):
         peaks = prefill4.ranges(args, cases(args.fork, args.model))
     base, _ = prepare_engine(args, engine=partial(Engine, capacity=capacity))
     try:
@@ -91,6 +95,8 @@ def run(args):
         p.spine = copy.copy(p.spine)
         p.spine.attention = Scratch().draft
         attention = prompt_int8.attend if args.int8_qk else None
+        if args.fp16_qk:
+            attention = partial(prompt_int8.attend, quantize=False)
         packed = configure_prompt(args, base, peaks, attention)
         p.prefill = partial(prefill, p, packed=packed, attention=attention)
         capture_spine(p, args.policy)
@@ -99,6 +105,8 @@ def run(args):
             decode_layout="grouped_both",
             prefill_projections=args.projections,
             prefill_int8_qk=args.int8_qk,
+            prefill_fp16_qk=args.fp16_qk,
+            prefill_last_only=args.last_only,
             prompt_peaks=peaks,
         )
         trial = span.measure(data, p.generate, args.policy, config, capacity)
@@ -167,16 +175,21 @@ def compare(args):
         weights = config.pop("prefill_projections")
         int8 = config.pop("prefill_int8_qk")
         observed = config.pop("prompt_peaks")
-        key = weights + ("_int8" if int8 else "_sdpa")
+        fp16 = config.pop("prefill_fp16_qk", False)
+        last = config.pop("prefill_last_only", False)
+        kind = "int8" if int8 else "fp16" if fp16 else "sdpa"
+        key = f"{weights}_{kind}" + ("_last" if last else "")
         if (
             trial["policy"] != args.policy
             or trial["capacity"] != capacity
             or config != dict(POLICIES[args.policy], decode_layout="grouped_both")
             or set(trial["groups"]) != {group}
             or key in modes
-            or type(int8) is not bool
-            or weights not in ("fp8", "nvfp4")
-            or bool(observed) != (weights == "nvfp4")
+            or not all(isinstance(x, bool) for x in (last, fp16, int8))
+            or (fp16 and int8)
+            or (last and weights not in ("fp8", "fp8_half"))
+            or weights not in ("fp8", "fp8_half", "mlp", "nvfp4")
+            or bool(observed) != (weights in ("nvfp4", "mlp"))
         ):
             raise ValueError(f"Duplicate or incompatible prefill configuration in {path.name}")
         if observed:
@@ -212,8 +225,15 @@ def compare(args):
 if __name__ == "__main__":
     cli = spine_parser(__doc__)
     cli.set_defaults(policy="mask4")
-    cli.add_argument("--projections", choices=("fp8", "nvfp4"), default="fp8")
-    cli.add_argument("--int8-qk", action="store_true")
+    cli.add_argument("--projections", choices=("fp8", "fp8_half", "mlp", "nvfp4"), default="fp8")
+    cli.add_argument(
+        "--last-only", action="store_true", help="Update only the final query in layer 36"
+    )
+    modes = cli.add_mutually_exclusive_group()
+    modes.add_argument("--int8-qk", action="store_true")
+    modes.add_argument(
+        "--fp16-qk", action="store_true", help="Keep the INT8 tile layout with unquantized Q and K"
+    )
     cli.add_argument(
         "--longest", type=int, choices=tuple(n for n in span.BUDGETS if n <= 8192), default=8192
     )

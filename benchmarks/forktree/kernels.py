@@ -44,7 +44,8 @@ def _epilogue(X, Qscale, Kscale, Cos, Sin, Pos, Y, K, V, RowScale):
 def qkv(x, sa, rot, pos, cache, *, row_scale=None):
     length = x.shape[1]
     if row_scale is not None:
-        assert x.dtype == row_scale.dtype == torch.float32 and row_scale.shape == (length, 1)
+        assert x.dtype in (torch.float32, torch.float16)
+        assert row_scale.dtype == torch.float32 and row_scale.shape == (length, 1)
         assert row_scale.is_contiguous() and row_scale.device == x.device
     dtype = torch.float16 if row_scale is not None else x.dtype
     q = torch.empty((length, 32, 128), dtype=dtype, device=x.device)

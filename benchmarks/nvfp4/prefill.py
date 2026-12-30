@@ -94,8 +94,8 @@ def _restore(X, Scale, Residual, Y, N: tl.constexpr, GATE: tl.constexpr, TILE: t
 
 def restore(y, scale, residual=None, *, gate=False):
     rows, n = y.shape
-    assert n == (24576 if gate else 4096) and y.is_contiguous() and y.dtype == torch.float32
-    assert scale.shape == (rows, 1) and scale.dtype == y.dtype and scale.is_contiguous()
+    assert n == (24576 if gate else 4096) and y.is_contiguous() and y.dtype in (torch.float32, FP)
+    assert scale.shape == (rows, 1) and scale.dtype == torch.float32 and scale.is_contiguous()
     if gate:
         n //= 2
     if residual is not None:
@@ -123,7 +123,7 @@ def _gate_rows(X, S, Q, T):
 
 def gate_rows(y, scale, warps):
     n = len(y)
-    assert y.shape == (n, 24576) and y.dtype == torch.float32 and y.is_contiguous()
+    assert y.shape == (n, 24576) and y.dtype in (torch.float32, FP) and y.is_contiguous()
     assert scale.shape == (n, 1) and scale.dtype == torch.float32 and scale.is_contiguous()
     q = torch.empty((n, 12288), device=y.device, dtype=torch.float8_e4m3fn)
     s = torch.empty_like(scale)

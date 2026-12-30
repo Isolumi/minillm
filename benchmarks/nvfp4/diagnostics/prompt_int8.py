@@ -33,9 +33,12 @@ def _pack(K, V, Key, Value, Scale, n, length):
     dest = row[:, None] * 128 + d[None, :]
     k = tl.load(K + src, i[:, None] < n, 0.0)
     v = tl.load(V + src, i[:, None] < n, 0.0)
-    codes, scales = _quantize(k)
-    tl.store(Key + dest, codes)
-    tl.store(Scale + row, scales)
+    if Scale is None:
+        tl.store(Key + dest, k)
+    else:
+        codes, scales = _quantize(k)
+        tl.store(Key + dest, codes)
+        tl.store(Scale + row, scales)
     tl.store(Value + dest, v)
 
 
@@ -47,9 +50,12 @@ def _blocks(q, qs, K, V, Scale, i, peak, total, acc, d, head, length, lo, hi, MA
         off = row[:, None] * 128 + d[None, :]
         k = tl.load(K + off)
         v = tl.load(V + off)
-        ks = tl.load(Scale + row)
-        dot = tl.dot(q, tl.trans(k), out_dtype=tl.int32)
-        score = dot.to(tl.float32) * ks[None, :] * qs[:, None]
+        if Scale is None:
+            score = tl.dot(q, tl.trans(k)) * 0.12751743082459868
+        else:
+            ks = tl.load(Scale + row)
+            dot = tl.dot(q, tl.trans(k), out_dtype=tl.int32)
+            score = dot.to(tl.float32) * ks[None, :] * qs[:, None]
         if MASK:
             score = tl.where(i[:, None] >= j[None, :], score, -float("inf"))
         update = tl.maximum(peak, tl.max(score, 1))
@@ -72,8 +78,11 @@ def _attention(Q, K, V, Scale, Y, n, length):
     d = tl.arange(0, 128)
     off = i[:, None] * 4096 + head * 128 + d[None, :]
     rows = tl.load(Q + off, i[:, None] < n, 0.0)
-    q, step = _quantize(rows)
-    qs = step * 0.12751743082459868  # log2(e) / sqrt(128)
+    if Scale is None:
+        q, qs = rows, None
+    else:
+        q, step = _quantize(rows)
+        qs = step * 0.12751743082459868  # log2(e) / sqrt(128)
     total = tl.full((128,), 0.0, tl.float32)
     peak = tl.full((128,), -1e30, tl.float32)
     acc = tl.full((128, 128), 0.0, tl.float32)
@@ -86,7 +95,7 @@ def _attention(Q, K, V, Scale, Y, n, length):
     tl.store(Y + off, acc / total[:, None], i[:, None] < n)
 
 
-def attend(q, k, v, *, causal):
+def attend(q, k, v, *, causal, quantize=True):
     """Process a fresh prompt. No shifted causal mask and no KV append."""
     if q.ndim != 4:
         raise ValueError("Expected a batch of one Qwen prompt")
@@ -107,9 +116,9 @@ def attend(q, k, v, *, causal):
     if n == 1:
         return sdpa(q, k, v, causal=False)
     length = triton.cdiv(n, 128) * 128
-    key = torch.empty((8, length, 128), dtype=torch.int8, device=q.device)
+    key = torch.empty((8, length, 128), dtype=torch.int8 if quantize else q.dtype, device=q.device)
     value = torch.empty_like(key, dtype=q.dtype)
-    scales = torch.empty((8, length), dtype=torch.float32, device=q.device)
+    scales = torch.empty((8, length), dtype=torch.float32, device=q.device) if quantize else None
     y = torch.empty_like(q)
     _pack[(length // 32, 8)](k, v, key, value, scales, n, length, num_warps=4, num_stages=1)
     _attention[(length // 128 * 32,)](
