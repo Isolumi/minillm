@@ -68,7 +68,7 @@ def projections(layers, name):
     # Never feed a compressed allocation to a byte-scale kernel.
     alias, by_layout = [], {}
     for m in mats:
-        source = by_layout.setdefault(m.scale_bits, m)
+        source = by_layout.setdefault((m.scale_bits, m.striped), m)
         view = copy.copy(m)
         view.w = source.w
         view.weight_scale = source.weight_scale
@@ -98,6 +98,7 @@ def projections(layers, name):
     return dict(
         sample,
         payload_bytes=size,
+        striped=any(m.striped for m in mats),
         scale_bits_per_layer=[m.scale_bits for m in mats],
         control=control,
         control_resident_bytes=sum(t.nbytes for m in by_layout.values() for t in m.w),

@@ -129,9 +129,28 @@ __device__ float warp_sum(float x) {
     return x;
 }
 
-template <bool Add, class T, bool Refine = false, bool Native = false>
+// Preview the first K tiles of the gate and up projections during their
+// input normalization. There are 32 row blocks and two 24 MiB weight planes.
+// This only changes when cache lines are requested. The product still loads
+// the original weights and works even if the hardware ignores the hint.
+__device__ __forceinline__ void prefetch_gate(const char *data) {
+    constexpr int bytes = 16384;
+    if (threadIdx.x < 4) {
+        int column = blockIdx.x + threadIdx.x * 32;
+        const char *p = data + column * 32768;
+        asm volatile("cp.async.bulk.prefetch.L2.global [%0], %1;" : : "l"(p), "r"(bytes));
+        asm volatile("cp.async.bulk.prefetch.L2.global [%0], %1;"
+                     :
+                     : "l"(p + 12288 * 4096 / 2), "r"(bytes));
+    }
+}
+
+template <bool Add, class T, bool Refine = false, bool Native = false, bool Ahead = false>
 __global__ void normalize(const Block<T> *x, const Block<half> *residual, const Block<T> *weight,
-                          Block<T> *sum, unsigned *bits, uint8_t *scales, float inv) {
+                          Block<T> *sum, unsigned *bits, uint8_t *scales, float inv,
+                          const char *weights = nullptr) {
+    if constexpr (Ahead)
+        prefetch_gate(weights);
     int row = blockIdx.x, c = threadIdx.x, idx = row * 256 + c;
     Block<T> a = x[idx], w = weight[c];
     Block<half> b;
@@ -221,6 +240,16 @@ extern "C" int rms(cudaStream_t stream, const void *x, const void *r, const void
     return cudaGetLastError();
 }
 
+extern "C" int gate_rms(cudaStream_t stream, const Block<half> *x, const Block<half> *r,
+                        const Block<half> *w, Block<half> *sum, unsigned *bits, uint8_t *scales,
+                        float inv, const char *weights) {
+    if (!r || !weights || !(inv > 0))
+        return -1;
+    normalize<true, half, true, false, true><<<32, 256, 0, stream>>>(x, r, w, sum, bits, scales,
+                                                                    inv, weights);
+    return cudaGetLastError();
+}
+
 extern "C" int gate(cudaStream_t stream, const Block<half> *x, unsigned *bits, uint8_t *scales,
                     int m, float inv, int adaptive) {
     if (adaptive)
@@ -281,6 +310,10 @@ template <bool Stream> __device__ __forceinline__ uint2 read_scales(const uint2 
 
 #include "scale_bits.cuh"
 
+struct StripedDown {
+    const unsigned *data;
+};
+
 // One CTA computes M rows by N columns, splitting K across Warps.
 // A 16-column weight tile provides two 8-column B fragments.
 template <int M, int N, int Warps, int Unroll, bool Stream, bool Pair, class Scales>
@@ -297,22 +330,33 @@ accumulate(const uint4 *__restrict__ x, const unsigned *__restrict__ sx,
         uint4 av[A], bv[B];
         unsigned al[A];
         uint2 bs[B];
+        if constexpr (std::is_same_v<Scales, StripedDown>) {
+            // All 128 column blocks advance through K together. Store the
+            // next 16 pairs of 16x64 tiles for each block in a single stripe.
+            static_assert(B == 2 && !Pair);
+            int pos = ((z / 16) * 128 + blockIdx.x) * 16 + z % 16;
 #pragma unroll
-        for (int j = 0; j < B; j++) {
-            // Paired columns produce the gate and up values for the same
-            // channels. The checkpoint stores these in two separate halves.
-            int col = Pair ? blockIdx.x + j * (12288 / 16) : blockIdx.x * B + j;
-            int pos = col * tiles + z;
-            bv[j] = once<Stream>(w + pos * 32 + lane);
-            if constexpr (std::is_pointer_v<Scales>) {
-                auto p = reinterpret_cast<const uint2 *>(sw + pos * 16 + 2 * group);
-                bs[j] = read_scales<Stream>(p);
-            } else if constexpr (B == 1 || !std::is_same_v<Scales, PackedScales>) {
-                bs[j] = sw.read(pos, group);
+            for (int j = 0; j < 2; j++)
+                bv[j] = once<true>(w + (pos * 2 + j) * 32 + lane);
+            PackedScales{sw.data}.read_pair<false>(bs, pos, group);
+        } else {
+#pragma unroll
+            for (int j = 0; j < B; j++) {
+                // Paired columns produce the gate and up values for the same
+                // channels. The checkpoint stores these in two separate halves.
+                int col = Pair ? blockIdx.x + j * (12288 / 16) : blockIdx.x * B + j;
+                int pos = col * tiles + z;
+                bv[j] = once<Stream>(w + pos * 32 + lane);
+                if constexpr (std::is_pointer_v<Scales>) {
+                    auto p = reinterpret_cast<const uint2 *>(sw + pos * 16 + 2 * group);
+                    bs[j] = read_scales<Stream>(p);
+                } else if constexpr (B == 1 || !std::is_same_v<Scales, PackedScales>) {
+                    bs[j] = sw.read(pos, group);
+                }
             }
+            if constexpr (B == 2 && std::is_same_v<Scales, PackedScales>)
+                sw.template read_pair<Pair>(bs, blockIdx.x * tiles + z, group);
         }
-        if constexpr (B == 2 && std::is_same_v<Scales, PackedScales>)
-            sw.template read_pair<Pair>(bs, blockIdx.x * tiles + z, group);
 #pragma unroll
         for (int i = 0; i < A; i++) {
             int pos = i * tiles + z;
@@ -414,7 +458,8 @@ distributed_impl(const uint4 *__restrict__ x, const unsigned *__restrict__ sx,
         *reinterpret_cast<half2 *>(dst) = __floats2half2_rn(a.x * alpha, a.y * alpha);
         *reinterpret_cast<half2 *>(dst + 8 * n) = __floats2half2_rn(a.z * alpha, a.w * alpha);
     };
-    if constexpr (M <= 32 && !std::is_same_v<Scales, PackedScales>) {
+    if constexpr (M <= 32 && !std::is_same_v<Scales, PackedScales> &&
+                  !std::is_same_v<Scales, StripedDown>) {
         constexpr int chunks = fragments * 32 / Warps;
         if (lane < chunks) {
             int offset = warp * chunks + lane;
@@ -612,6 +657,19 @@ extern "C" int six_project(cudaStream_t s, const uint4 *x, const unsigned *sx, c
         distributed_six<32, 12288, 8><<<n / 32, 256, 0, s>>>(x, sx, w, z, y, n, alpha);
     else
         return -1;
+    return cudaGetLastError();
+}
+
+__global__ void distributed_down(const uint4 *x, const unsigned *sx, const uint4 *w,
+                                 StripedDown sw, half *y, float alpha) {
+    distributed_impl<32, 12288, 8, 32>(x, sx, w, sw, y, 4096, alpha);
+}
+
+extern "C" int stripe_down(cudaStream_t s, const uint4 *x, const unsigned *sx, const uint4 *w,
+                           const unsigned *sw, half *y, int m, int n, int k, float alpha) {
+    if (!(alpha > 0) || m != 32 || n != 4096 || k != 12288)
+        return -1;
+    distributed_down<<<128, 256, 0, s>>>(x, sx, w, StripedDown{sw}, y, alpha);
     return cudaGetLastError();
 }
 

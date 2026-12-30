@@ -139,21 +139,29 @@ We selected the rules by replaying development drafts. Minimize estimated total 
 
 ### Keep the same token decisions and reduce work per pass
 
-Run these four configurations together. Compare each adjacent pair on the same requests. The planner, number of verification slots and calibrated weights are fixed. Check every emitted ID, stop ID, number of tokens committed per pass and prompt-copy decision.
+Compare each adjacent pair on the same requests. The planner, number of verification slots and calibrated weights are fixed. Check every emitted ID, stop ID, number of tokens committed per pass and prompt-copy decision.
 
 ```bash
 for offset in 0 2; do
     "${run[@]}" --suite mix --policies adaptive4 fused_draft4 packed4 lean4 \
         --offset "$offset" --out "$work/lean-$offset.json"
 done
-"$py" -m benchmarks.nvfp4.bandwidth "${paths[@]}" --policy lean4 --out "$work/lean-bw.json"
+for offset in 0 1; do
+    "${run[@]}" --suite mix --policies lean4 stripe4 ahead4 \
+        --offset "$offset" --out "$work/ahead-$offset.json"
+done
+"$py" -m benchmarks.nvfp4.profile "${paths[@]}" --policies ahead4 \
+    --out "$work/ahead-profile.json" -- "$work/ahead-0.json"
+"$py" -m benchmarks.nvfp4.bandwidth "${paths[@]}" --policy ahead4 --out "$work/ahead-bw.json"
 "$py" -m benchmarks.nvfp4.diagnostics.reuse "${paths[@]}" \
-    --bandwidth "$work/lean-bw.json" --out "$work/lean-reuse.json"
+    --bandwidth "$work/ahead-bw.json" --out "$work/ahead-reuse.json"
 ```
 
 - `fused_draft4` combines the attention residual with RMSNorm, packs the output of SwiGLU directly into the down projection and adds the MLP residual when computing [DSpine's normalized features](spine.py). The residual stream still rounds to BF16 at the same points. The draft and target use different activation scale rules.
 - `packed4` also checks the [weight scale bytes](matrix.py) before graph capture. If the first two bits of **every** scale in a matrix are `01`, store only the other six. A pair of tiles takes 96 bytes of scale data in place of 128. The [load routine](scale_bits.cuh) restores the original E4M3 bits in registers. A single outlier keeps the entire matrix in the ordinary format. This changes neither the four-bit weights nor the values used by the tensor cores.
 - `lean4` also shares the [last attention tiles](verify.cuh) when the first node is an ancestor of the second. Both queries can read the longer path. A separate mask still stops the earlier query at its own position. Siblings take separate paths through the branch. The two nodes can also share the tiles in contiguous causal replay.
+- `stripe4` changes the physical order of [down projection tiles](matrix.py) in the 30 layers whose scales fit in six bits. All 128 blocks work on the same range of input channels at once. Keep the next 16 tiles per block close together in memory, with their corresponding scale data in the same order. Each block still accumulates products in the original order.
+- `ahead4` starts fetching 4 MiB of gate and up weights during the preceding RMSNorm. The [CUDA kernel](matrix.cu) issues an L2 prefetch hint for the first 16 KiB of 128 tiles in each matrix. Check the full pass time because prefetch can move some work into the normalization kernel. The hardware can ignore the hint without affecting correctness.
 
 The bandwidth diagnostic reports the storage of the weights and scales that each kernel reads. Some matrices can use the short form while others require full bytes. The address reuse control keeps one copy of each layout. The second command uses the same per-layer layouts when it varies physical page reuse under identical virtual addresses. Both are isolated tests. Only the interleaved runs measure request throughput.
 

@@ -78,19 +78,23 @@ def region(pattern, length, single):
             torch.cuda.synchronize()
 
 
-def sample(lib, name, precision):
+def sample(lib, name, precision, *, striped=False):
     n, k = SHAPES[name]
     m = Matrix(lib, torch.randn(n, k, device="cuda", dtype=torch.half), 32, 6.0)
     m = m.streamed(parallel=name != "gate_up")
     m.project(torch.randn(32, k, device="cuda", dtype=torch.half))
     if len(precision) != LAYERS or set(precision) - {6, 8}:
         raise ValueError("Expected one six or eight bit scale layout per layer")
+    if striped and (name != "down" or 6 not in precision):
+        raise ValueError("Only a compact down projection can use stripes")
     bits, scales = m.w
     kernels = {8: m}
     if 6 in precision:
         six = copy.copy(m)
         six.w = bits, torch.randint_like(scales, 64, 127)
         six.compact_scales()
+        if striped:
+            six.stripe_down()
         kernels[6] = six
     launches = []
     scale_bytes = 0
@@ -164,6 +168,7 @@ def sample(lib, name, precision):
             "timings": measured,
             "weight_bytes": bits.nbytes * LAYERS,
             "scale_bytes": scale_bytes,
+            "striped": striped,
             "scale_bits_per_layer": precision,
             "shared_page_bytes": step,
             "identical_bytes": ref.numel(),
@@ -176,12 +181,16 @@ def main(args):
     lib = library(args.work)
     if args.out.exists():
         raise FileExistsError(args.out)
+    source = {}
     if args.bandwidth:
         source = json.loads(args.bandwidth.read_bytes())["projection"]
         layouts = {k: source[k]["scale_bits_per_layer"] for k in SHAPES}
     else:
         layouts = {k: [8] * LAYERS for k in SHAPES}
-    measurements = {k: sample(lib, k, layouts[k]) for k in SHAPES}
+    measurements = {
+        k: sample(lib, k, layouts[k], striped=source.get(k, {}).get("striped", False))
+        for k in SHAPES
+    }
     args.out.write_text(json.dumps(measurements, indent=2, allow_nan=False) + "\n")
 
 

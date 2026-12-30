@@ -98,6 +98,8 @@ for name, adaptive in (("fixed4", False), ("adaptive4", True)):
 POLICIES["fused_draft4"] = policy(POLICIES["adaptive4"], fuse_draft=True)
 POLICIES["packed4"] = policy(POLICIES["fused_draft4"], compact_scales=True)
 POLICIES["lean4"] = policy(POLICIES["packed4"], share_ancestors=True)
+POLICIES["stripe4"] = policy(POLICIES["lean4"], stripe_down=True)
+POLICIES["ahead4"] = policy(POLICIES["stripe4"], prefetch_gate=True)
 
 
 def uses_spine(name):
@@ -178,6 +180,10 @@ def configure(p, name, *, draft=True):
             if cfg.get("compact_scales"):
                 for mat in (block.qkv, block.out, block.gate_up, block.down):
                     mat.compact_scales()
+            if cfg.get("stripe_down") and block.down.scale_bits == 6:
+                block.down.stripe_down()
+            if cfg.get("prefetch_gate"):
+                block.gate_up.prefetch_gate = True
         p.head4 = p.head4.streamed()
         if p.basis is not None:
             features, head, digest = p.basis

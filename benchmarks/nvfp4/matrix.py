@@ -97,6 +97,20 @@ def pack_six(scales, n, k):
     return torch.cat([words.reshape(-1, 16, 4), extra], dim=1).contiguous()
 
 
+def stripe_down(bits, scales):
+    """Place K tiles for concurrent output blocks together, keeping each 32-column pair intact."""
+    if (
+        bits.shape != (256, 192, 512)
+        or scales.shape != (128 * 192, 24, 4)
+        or any(t.dtype != torch.uint8 or not t.is_contiguous() for t in (bits, scales))
+    ):
+        raise ValueError("Expected compact 4096 by 12288 down projection")
+    # [column block, column half, K stripe, tile, bytes] -> [stripe, block, tile, half, bytes].
+    groups = bits.view(128, 2, 12, 16, 512).permute(2, 0, 3, 1, 4)
+    factors = scales.view(128, 12, 16, 24, 4).transpose(0, 1)
+    return groups.contiguous().view_as(bits), factors.contiguous().view_as(scales)
+
+
 class Matrix:
     """One resident matrix, its own activation scratch space and fixed tensor scales.
 
@@ -128,6 +142,8 @@ class Matrix:
 
     scale_bits = 8
     share_ancestors = False
+    prefetch_gate = False
+    striped = False
 
     def streamed(self, *, parallel=False):
         """Change cache priority at capture time. The packed data and math stay identical."""
@@ -151,6 +167,14 @@ class Matrix:
             self.w = self.w[0], packed
             self._multiply = self.lib.six_project
             self._multiply.argtypes = self.lib.project.argtypes
+
+    def stripe_down(self):
+        if self.rows != 32 or self.scale_bits != 6 or self.striped:
+            raise ValueError("Reorder an unstriped 32-row compact down projection")
+        self.w = stripe_down(*self.w)
+        self.striped = True
+        self._multiply = self.lib.stripe_down
+        self._multiply.argtypes = self.lib.project.argtypes
 
     def _project(self):
         out = torch.empty((1, self.padded, self.n), device="cuda", dtype=FP)
@@ -188,6 +212,23 @@ class Matrix:
             if x.dtype == BF and self.adaptive:
                 raise ValueError("The BF16 draft uses unrefined activation scales")
         out = x if residual is None else torch.empty_like(x)
+        if self.prefetch_gate:
+            if (
+                (self.rows, self.n, x.dtype) != (32, 24576, FP)
+                or residual is None
+                or not self.adaptive
+            ):
+                raise ValueError("Gate prefetch requires a calibrated 32-row target MLP")
+            op = self.lib.gate_rms
+            op.argtypes = [C.c_void_p] * 7 + [C.c_float, C.c_void_p]
+            check(
+                op(
+                    *pointers(x, residual, weight, out, *self.x),
+                    1 / self.activation_scale,
+                    self.w[0].data_ptr(),
+                )
+            )
+            return out
         check(
             self.lib.rms(
                 *pointers(x, residual, weight, out, *self.x),

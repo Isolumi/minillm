@@ -759,6 +759,29 @@ def test_six_bit_projections_keep_fp16_or_packed_outputs(lib, n, k):
     )
     with pytest.raises(ValueError, match="original"):
         packed.streamed()
+    if k == 12288:
+        packed.stripe_down()
+        assert packed.striped and not m.striped
+        assert torch.equal(capture(packed)[0].view(torch.uint8), base[0].view(torch.uint8))
+        with pytest.raises(ValueError, match="unstriped"):
+            packed.stripe_down()
+    if n == 24576:
+        packed.prefetch_gate = True
+        assert all(
+            torch.equal(a.view(torch.uint8), b.view(torch.uint8))
+            for a, b in zip(base, capture(packed), strict=True)
+        )
+        m.prefetch_gate = True
+        assert all(
+            torch.equal(a.view(torch.uint8), b.view(torch.uint8))
+            for a, b in zip(base, capture(m), strict=True)
+        )
+    else:
+        # Guard the prefetch offsets into the 48 MiB pair of matrices.
+        if k == 4096:
+            m.prefetch_gate = True
+            with pytest.raises(ValueError, match="Gate prefetch"):
+                m.norm(x[None], sample(4096))
     m.w[1][-1, -1, -1] = 63
     old = m.w
     m.compact_scales()
@@ -799,3 +822,24 @@ def test_bf16_draft_fusions_keep_residual_and_activation_rounding(lib):
     assert torch.equal(updated, y)
     assert torch.equal(units[0], units[1])
     assert torch.equal(scales[0], scales[1])
+
+
+def test_down_stripes_move_weight_and_scale_tiles_together():
+    from benchmarks.nvfp4.matrix import stripe_down
+
+    rng = torch.Generator().manual_seed(5090)
+    w = torch.randint(0, 256, (256, 192, 512), dtype=torch.uint8, generator=rng)
+    s = torch.randint(0, 256, (128 * 192, 24, 4), dtype=torch.uint8, generator=rng)
+    new_w, new_s = stripe_down(w, s)
+    assert new_w.shape == w.shape and new_s.shape == s.shape
+    # Physical index used for each output block and K tile by accumulate().
+    block = torch.arange(128)[:, None]
+    tile = torch.arange(192)[None, :]
+    pos = (tile // 16 * 128 + block) * 16 + tile % 16
+    assert torch.equal(new_s[pos], s.view(128, 192, 24, 4))
+    for side in (0, 1):
+        assert torch.equal(new_w.view(-1, 512)[2 * pos + side], w[side::2])
+    with pytest.raises(ValueError, match="down projection"):
+        stripe_down(w[:, :-1], s)
+    with pytest.raises(ValueError, match="down projection"):
+        stripe_down(w, s[1:])

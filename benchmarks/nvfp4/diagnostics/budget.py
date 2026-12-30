@@ -5,6 +5,7 @@ import json
 import math
 from pathlib import Path
 
+COMPACT = ("lean4", "stripe4", "ahead4")
 PROJECTIONS = ("qkv", "out", "gate_up", "down")
 
 
@@ -18,6 +19,8 @@ def stream_times(profile, read, reuse):
         blob = reuse[k]
         size = blob["weight_bytes"] + blob["scale_bytes"]
         source = read["projection"][k]
+        if source.get("striped", False) != blob.get("striped", False):
+            raise ValueError("Mismatched projection stripes")
         if source.get("scale_bits_per_layer") != blob.get("scale_bits_per_layer"):
             raise ValueError("Mismatched projection scale layouts")
         if size != source["payload_bytes"] or not blob["identical_bytes"]:
@@ -89,7 +92,7 @@ def precision_costs(trials, gb_s, goal, *, compact_bytes=None):
     # Per layer: QKV, output projection, gate and up, down.
     weights = 36 * 4096 * (6144 + 4096 + 2 * 12288 + 12288)
     sizes = {"FP16": weights * 2, "FP8": weights, "NVFP4": weights // 16 * 9}
-    if "lean4" in trials:
+    if any(k in trials for k in COMPACT):
         if compact_bytes is None or not weights // 64 * 35 <= compact_bytes <= sizes["NVFP4"]:
             raise ValueError("Expected measured compact projection bytes")
         sizes["NVFP4_compact"] = compact_bytes
@@ -114,7 +117,7 @@ def precision_costs(trials, gb_s, goal, *, compact_bytes=None):
         ("spine4", "NVFP4"),
         ("fixed4", "NVFP4"),
         ("adaptive4", "NVFP4"),
-        ("lean4", "NVFP4_compact"),
+        *((k, "NVFP4_compact") for k in COMPACT),
     ):
         if name not in trials:
             continue
@@ -161,7 +164,7 @@ if __name__ == "__main__":
         study["timing"]["primary"],
         read["read"]["gb_s"],
         2 * max(study["selection"]["primary"]["competitors"].values()),
-        compact_bytes=result["projection_timings"]["all"]["bytes"] if key == "lean4" else None,
+        compact_bytes=result["projection_timings"]["all"]["bytes"] if key in COMPACT else None,
     )
     precision = result["precision"]["policies"][key]["precision"]
     if result["precision"]["bytes"][precision] != result["projection_timings"]["all"]["bytes"]:

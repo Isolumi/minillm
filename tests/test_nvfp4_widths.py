@@ -290,6 +290,10 @@ def test_measured_weight_budget_changes_one_cost_at_a_time():
     assert case["all_at_read_rate"]["seconds"] == pytest.approx(0.038)
     assert case["plus_one_decision"]["seconds"] == pytest.approx(0.01 + 0.04 * 5 / 6)
     assert report["extra_decisions_to_pay_for_100us"] == 0.125
+    reuse["down"]["striped"] = True
+    with pytest.raises(ValueError, match="stripes"):
+        model(trial, profile, read, reuse)
+    read["projection"]["down"]["striped"] = True
     reuse["down"]["scale_bytes"] += 1
     with pytest.raises(ValueError, match="payload"):
         model(trial, profile, read, reuse)
@@ -319,11 +323,13 @@ def test_precision_costs_include_scale_bytes_and_charge_prompt_time():
     other = precision_costs(trials, 1600, 6000)
     assert other["policies"]["spine4"]["decisions_per_pass_if_only_reading"] is None
     trials["lean4"] = trials["spine4"]
+    trials["ahead4"] = trials["spine4"]
     with pytest.raises(ValueError, match="compact"):
         precision_costs(trials, 1600, 1000)
     saved = 97_124_352
     packed = data["bytes"]["NVFP4"] - saved
     result = precision_costs(trials, 1600, 1000, compact_bytes=packed)
+    assert result["policies"]["ahead4"] == result["policies"]["lean4"]
     assert result["policies"]["lean4"]["projection_read_ms"] == pytest.approx(
         p["projection_read_ms"] - saved / 1.6e9
     )
