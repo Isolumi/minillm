@@ -235,3 +235,18 @@ probe diagnostics.density density "$work/change-draft.json"
 [Density](density.py) counts both signs of four-bit zero and the fraction of groups that already have at least two zeros per four weights. It also inspects the actual packed input to each down projection in the same 64 passes as the kernel profile.
 
 A column of the down projection is shared by all 32 rows. To skip a whole 64-channel tile exactly, every input activation in those channels has to be zero for every row. Compare that fraction with what one would see by looking only at the root or by knowing the accepted path in advance. The one-percent column of the report allows deleting groups up to one percent of the layer's total squared input norm. This is a measure of concentration. Any approximate pruning still needs speed and quality measurements.
+
+## Can the next draft run during verification?
+
+```bash
+probe diagnostics.overlap overlap
+probe diagnostics.anticipate anticipate
+```
+
+[HeadStart](https://arxiv.org/abs/2612.06227) predicts several possible verification outcomes before the target finishes. These two local tests look at a simpler case with **one** continuation.
+
+[Overlap](overlap.py) saves a pair of consecutive passes. The draft receives the exact next root and committed prefix in advance. The verifier still pays for the projections that prepare draft KV. It writes them to separate storage. One CUDA graph runs the work sequentially. The others start drafting in a second stream after a specified number of verifier layers. Both the candidate tree and the verification choices must match the sequential run.
+
+If overlap saves `s` milliseconds and a failed guess costs a fresh `d`-millisecond draft, the required hit rate is `1 − s/d`, ignoring predictor cost. The released draft reads target layer indices 1, 9, 17, 25 and 33. Launching earlier than the end of layer 34 also requires predicting some context features.
+
+[Anticipate](anticipate.py) applies Qwen's final normalization and the same output projection to intermediate states. It walks the current tree using the tentative verifier choices. A hit requires both the correct last slot and the token that starts the next pass. Only consecutive model-drafted passes count. The prediction never affects generation. This measures an untrained predictor on development prompts. It cannot tell us how well a trained multi-branch predictor would work.
