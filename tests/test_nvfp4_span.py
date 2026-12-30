@@ -117,3 +117,33 @@ def test_report_cross_checks_the_two_optional_controls(tmp_path, monkeypatch):
     args.reference = args.compact
     with pytest.raises(ValueError, match="configuration"):
         span.report(args)
+
+
+def test_prompt_profile_counts_multi_kernel_products_once():
+    from benchmarks.nvfp4.diagnostics.prompt import group
+
+    layer = [
+        "_normalize_pack",
+        "matmul",
+        "reduce",
+        "_epilogue",
+        "sdpa",
+        "_per_row",
+        "out",
+        "_restore",
+        "_normalize_pack",
+        "up",
+        "_gate_rows",
+        "down",
+        "reduce",
+        "_restore",
+    ]
+    trace = ["embedding", *(layer * 36), "first", "draft_context"]
+    data = group(trace, [1.0] * len(trace))
+    assert data["total"] == len(trace) == sum(v for k, v in data.items() if k != "total")
+    assert data["qkv"] == data["down"] == 72
+    assert data["other"] == 1
+    assert data["attention"] == data["out"] == data["gate_up"] == 36
+    assert data["first_token_and_features"] == 2
+    with pytest.raises(ValueError):
+        group(trace[len(layer) :], [1.0] * (len(trace) - len(layer)))

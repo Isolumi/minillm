@@ -102,6 +102,17 @@ probe diagnostics.trees spine-widths --policy spine4 --suite mix
 * `spine4` uses one known token and 31 predictions. This extrapolates the b16 checkpoint beyond its training block size. The learned bridge passes the previous position's predicted features to each new position at every draft layer. At the last bridge the planner scores each possible parent separately. A rank-1,536 projection proposes 128 candidates per position. We fit it once on 60 development prompts.
 * Both versions verify 32 rows. A deeper path leaves fewer slots for alternatives. The 98,304-ID proposal vocabulary is shared. The target's full output vocabulary, weights, prompt path and verification kernels stay fixed. Compare the token sequences including stop IDs, then compare time and accepted path lengths. A change of proposer alone should preserve every target decision.
 
+### Memory and prefill
+
+```bash
+probe diagnostics.footprint memory "$work/change-draft.json"
+probe diagnostics.prompt prompts
+```
+
+[Footprint](footprint.py) records the allocator before and after discarding matrices needed only by comparison policies. It then captures the DSpine graphs and checks every output, stop and pass length from the initial 320 requests. PyTorch can reserve more memory than the live tensor bytes. The device-wide free-memory counter also includes costs outside PyTorch. The preparation and capture times assume a warm filesystem and prebuilt binaries.
+
+[Prompt profiling](prompt.py) uses one cold logical prompt at each length. It measures seven synchronized requests through the first token and profiles three more calls separately. The GPU times include split reductions in the corresponding projections. The final interval includes the first token and the initial draft cache.
+
 ## Run whole requests at longer contexts
 
 [The length sweep](../comparison/span.py) uses synthetic order numbers and six-digit pickup codes. For each prompt budget, eight queries ask for one code and eight ask for twelve. The requested keys stay the same as the table grows and move through the prompt. Two independent requests cap output at 1 and 128 tokens, alternating their order. The first gives a wall-clock measurement through one visible token. On the longer runs MiniLLM also records first-token time, decisions per pass and decode milliseconds per pass. The grader extracts digit runs and checks each position and the full list in order. Include the optional FP16 and FP8 controls to separate failures common to all four configurations from changes with the lower precision path. The report also counts exact reply and stop matches against both controls.

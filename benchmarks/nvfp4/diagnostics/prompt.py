@@ -1,0 +1,119 @@
+"""Attribute GPU time for a cold prompt by length. Profile outside the throughput trial."""
+
+import json
+import statistics
+import time
+from collections import Counter
+from functools import partial
+
+import torch
+
+from benchmarks.forktree.engine import REQUEST
+
+from ..benchmark import Engine, parser, prepare_engine, variant
+from ..comparison.span import BUDGETS, LIMITS, inputs
+
+
+def group(names, dt):
+    """Use QKV, gate and residual kernel boundaries to include complete GEMMs."""
+    if len(dt) != len(names) or names.count("_epilogue") != 36 or names.count("_gate_rows") != 36:
+        raise ValueError("Expected a full trace with 36 layers")
+    totals = Counter()
+    prev = -1
+    for idx in (i for i, name in enumerate(names) if name == "_epilogue"):
+        norm = names.index("_normalize_pack", prev + 1, idx)
+        per = names.index("_per_row", idx)
+        out = names.index("_restore", per)
+        post = names.index("_normalize_pack", out)
+        gate = names.index("_gate_rows", post)
+        stop = names.index("_restore", gate)
+        if not prev < norm < idx < per < out < post < gate < stop:
+            raise ValueError("Unexpected prompt kernel order")
+        totals.update(
+            qkv=sum(dt[norm + 1 : idx]),
+            attention=sum(dt[idx + 1 : per]),
+            out=sum(dt[per + 1 : out]),
+            gate_up=sum(dt[post + 1 : gate]),
+            down=sum(dt[gate + 1 : stop]),
+            gate=dt[gate],
+            normalization_and_restore=dt[norm] + dt[idx] + dt[per] + dt[out] + dt[post] + dt[stop],
+        )
+        prev = stop
+    totals["first_token_and_features"] = sum(dt[prev + 1 :])
+    totals["other"] = sum(dt) - sum(totals.values())
+    totals["total"] = sum(dt)
+    return totals
+
+
+def window(p, prompt):
+    first = p.prefill(prompt)
+    wall = []
+    for _ in range(7):
+        torch.cuda.synchronize()
+        start = time.perf_counter()
+        new = p.prefill(prompt)
+        torch.cuda.synchronize()
+        wall.append((time.perf_counter() - start) * 1e3)
+        if first != new:
+            raise ValueError("Prefill is not repeatable")
+    xs = []
+    for _ in range(3):
+        with torch.profiler.profile(
+            activities=[torch.profiler.ProfilerActivity.CPU, torch.profiler.ProfilerActivity.CUDA]
+        ) as trace:
+            new = p.prefill(prompt)
+            torch.cuda.synchronize()
+        if first != new:
+            raise ValueError("The profiler changed the first token")
+        events = sorted(
+            (e for e in trace.events() if e.device_type == torch.autograd.DeviceType.CUDA),
+            key=lambda e: e.time_range.start,
+        )
+        xs.append(
+            group(
+                [e.name.split("(")[0] for e in events],
+                [e.time_range.elapsed_us() / 1000 for e in events],
+            )
+        )
+    item = {k: statistics.mean(row[k] for row in xs) for k in xs[0]}
+    print(len(prompt), round(statistics.median(wall), 2), {k: round(v, 2) for k, v in item.items()})
+    return {
+        "length": len(prompt),
+        "wall_median_ms": statistics.median(wall),
+        "gpu_mean_ms": item,
+        "kernels": len(events),
+    }
+
+
+@torch.inference_mode()
+def run(args):
+    if args.local or args.out.exists():
+        raise ValueError("Use calibrated weights and a new output path")
+    args.policies = ["spine4"]
+    data = inputs(args.model, args.longest)
+    capacity = args.longest + max(LIMITS)
+    base, w = prepare_engine(args, engine=partial(Engine, capacity=capacity))
+    try:
+        p = variant(base, w, "spine4", args.pctree)
+        prompts = [
+            REQUEST["ids"][:128],
+            *[v[0]["prompt"] for k, v in data.items() if k.endswith("-1")],
+        ]
+        result = {
+            "scope": "One prompt per length, no prefix reuse. Warm kernels. Report the median of seven synchronized wall times and the mean of three separate GPU profiles.",
+            "policy": "spine4",
+            "capacity": capacity,
+            "windows": [window(p, prompt) for prompt in prompts],
+        }
+        with args.out.open("x") as dest:
+            json.dump(result, dest, indent=2, allow_nan=False)
+            dest.write("\n")
+    finally:
+        base.close()
+
+
+if __name__ == "__main__":
+    cli = parser(__doc__)
+    cli.add_argument("--longest", type=int, choices=BUDGETS[1:], default=8192)
+    with torch.cuda.stream(torch.cuda.Stream()):
+        run(cli.parse_args())
