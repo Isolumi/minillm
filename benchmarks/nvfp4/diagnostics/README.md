@@ -54,6 +54,21 @@ probe diagnostics.context context
 
 The phase replay also groups passes by the number of decisions committed. A pass with one decision accepts no draft tokens. Prompt copies use their own group. Each group reports the median, p95 and p99 of summed GPU event times. Milliseconds per decision divides total GPU time by all decisions in the group, including stops. These are internal timings. The API returns the completed reply in a single response.
 
+### What happens after a pause?
+
+Keep each model in memory and turn off prefix reuse. The [idle probe](../comparison/idle.py) samples six questions from each workload by prompt length. For a one-token and a 32-token cap, it repeats a fixed warmup, waits 0, 250 or 5,000 ms in randomized order, samples GPU clocks with NVML and times the next request. The timer excludes the pause and the clock queries. Each engine must produce identical replies and stops across delays at each cap.
+
+```bash
+probe comparison.idle idle --policy pool4
+"$vp" -m benchmarks.nvfp4.comparison.idle rival --path "$rival" \
+    --variant noasync --length 15 --topk 512 --lm-head nv4 --shared-head \
+    --out "$work/idle-v.json"
+```
+
+Use the same vLLM installation and checkpoint directory as in the [runtime comparison](../REPRODUCE.md). Check that both input digests match. Compare paired differences within each runtime. Clock samples describe the machine during this experiment. A five-second pause may leave the GPU in a high power state.
+
+For a longer pause add `--minute` to either command and choose a new output file. The probe sends six one-token requests on a single prompt after zero and 60 seconds of inactivity. The second trial disables clock polling. Look at the first request after the pause and how quickly later calls recover. This isolates a possible startup cost in a loaded process. It does not include model loading or compilation.
+
 ### How much is one more accepted token worth?
 
 Use the selected policy and the exact trial recorded in the comparison report. The [budget calculation](budget.py) first reconstructs the observed wall time. It then changes one mean at a time, holding prompt cost, stop behavior and reply lengths constant.

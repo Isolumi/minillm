@@ -27,7 +27,7 @@ def measure(policy, configuration, inputs, generate):
     return {"policy": policy, "configuration": configuration, "groups": groups}
 
 
-def local(args):
+def local(args, experiment=measure):
     import torch
 
     from benchmarks.forktree.data import cases
@@ -40,18 +40,18 @@ def local(args):
         engine, weights = prepare_engine(args)
         try:
             p = variant(engine, weights, args.policy, args.pctree)
-            return measure(args.policy, POLICIES[args.policy], data, p.generate)
+            return experiment(args.policy, POLICIES[args.policy], data, p.generate)
         finally:
             engine.close()
 
 
-def external(args):
+def external(args, experiment=measure):
     data = json.loads((args.path / "data.json").read_bytes())
     if args.mode == "edge":
         generate, config, _ = edge.load(args)
-        return measure(edge.name_for(args), config, data, generate)
+        return experiment(edge.name_for(args), config, data, generate)
     generate, config, _ = rival.selected(args, limits=LIMITS)
-    return measure(rival.name_for(args), config, data, generate)
+    return experiment(rival.name_for(args), config, data, generate)
 
 
 def compare(a, b, limit):
