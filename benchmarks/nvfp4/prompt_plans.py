@@ -6,7 +6,35 @@ import torch
 
 from benchmarks.forktree.native import I, P, check
 
-FIRST, LAST = 80, 192
+FIRST, LAST, LONGEST = 80, 192, 1151
+
+# Inclusive row ranges and tile IDs from the longer prompt sweep. Leave
+# gaps on the default kernel, including the regression at 225–256 rows.
+LONG_TILES = {
+    (6144, 4096): (
+        (193, 224, 18),
+        (257, 320, 18),
+        (449, 896, 20),
+        (897, 960, 18),
+        (961, 1024, 20),
+        (1057, LONGEST, 20),
+    ),
+    (4096, 4096): ((321, 448, 18), (641, LONGEST, 20)),
+    (24576, 4096): (
+        (193, 224, 20),
+        (257, 384, 20),
+        (449, 576, 20),
+        (641, 768, 20),
+        (897, 960, 20),
+        (1025, 1088, 20),
+    ),
+    (4096, 12288): (
+        (193, 224, 15),
+        (449, 512, 19),
+        (609, 640, 18),
+        (641, LONGEST, 20),
+    ),
+}
 
 
 def tile(rows, n, k):
@@ -20,6 +48,10 @@ def tile(rows, n, k):
             return 20 if rows <= 128 else 18
         if (n, k) == (4096, 12288) and rows >= 129:
             return 15
+    if rows > LAST:
+        for start, stop, candidate in LONG_TILES.get((n, k), ()):
+            if start <= rows <= stop:
+                return candidate
     return None
 
 
@@ -31,14 +63,14 @@ class Plans:
     not a proof for every input. Also verify complete requests and caches.
     """
 
-    def __init__(self, products, layer):
+    def __init__(self, products, layer, *, last=LAST):
         self.lib = products.lib
         self.lib.init_prefill.argtypes = [C.POINTER(P), I, I, I, P, P, C.c_uint64]
         self.handles = {}
         self.products = products
         rng = torch.Generator(device="cuda").manual_seed(5090)
         try:
-            for rows in range(FIRST, LAST + 1):
+            for rows in range(FIRST, last + 1):
                 for block in (layer.qkv, layer.out, layer.gate_up, layer.down):
                     n, k = block.weight.shape
                     candidate = tile(rows, n, k)

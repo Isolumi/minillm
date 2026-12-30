@@ -17,6 +17,7 @@ COMPACT = (
     "bridge4",
     "preview4",
     "qkv4",
+    "extended4",
 )
 PROJECTIONS = ("qkv", "out", "gate_up", "down")
 

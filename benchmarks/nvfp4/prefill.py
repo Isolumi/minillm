@@ -59,7 +59,8 @@ def project(p, layer, x, weight=None):
 def product(p, layer, q, scale):
     # The consumer restores each row's scale. Skip shapes that did
     # not reproduce the original FP32 product during initialization.
-    if p.prompt_plans is not None:
+    # A paired run can share descriptors with a longer-range policy.
+    if p.prompt_plans is not None and len(q) <= p.prompt_last:
         planned = p.prompt_plans.project(q, layer)
         if planned is not None:
             return planned, scale

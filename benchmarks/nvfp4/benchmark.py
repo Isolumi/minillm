@@ -27,7 +27,7 @@ from .matrix import Layouts, library
 from .output import BUCKETS as OUTPUT_BUCKETS
 from .output import KEEP as OUTPUT_KEEP
 from .output import RANK, TILED_RANK, load_output, load_proposal
-from .prompt_plans import Plans
+from .prompt_plans import LAST, LONGEST, Plans
 from .search import BUCKETS, SHORTLIST, BucketSearch
 
 HERE = Path(__file__).resolve().parent
@@ -107,6 +107,7 @@ POLICIES["draft_mlp4"] = policy(POLICIES["nonterminal4"], compact_draft_mlp=True
 POLICIES["bridge4"] = policy(POLICIES["draft_mlp4"], fit_bridge=True)
 POLICIES["preview4"] = policy(POLICIES["bridge4"], prefetch_output=True)
 POLICIES["qkv4"] = policy(POLICIES["preview4"], prefetch_qkv=True)
+POLICIES["extended4"] = policy(POLICIES["qkv4"], prompt_last=LONGEST)
 
 
 def uses_spine(name):
@@ -155,7 +156,8 @@ def prepare_engine(args, *, engine=Engine, draft=True):
                 )
             p.bucket_planner = planner(args.work, name="bucket.so", shortlist=SHORTLIST)
         if any(POLICIES[k].get("prompt_plans") for k in args.policies):
-            p.plans = Plans(p.products, p.layers[0])
+            last = max(POLICIES[k].get("prompt_last", LAST) for k in args.policies)
+            p.plans = Plans(p.products, p.layers[0], last=last)
         if draft and any(uses_spine(k) for k in args.policies):
             p.depth = spine.install(p, args.work)
             if any(POLICIES[k].get("fit_bridge") for k in args.policies):
@@ -181,6 +183,7 @@ def configure(p, name, *, draft=True):
     p.prompt_gate = cfg.get("prompt_gate", 0)
     p.deferred = cfg.get("defer_residual", False)
     p.prompt_plans = p.plans if cfg.get("prompt_plans") else None
+    p.prompt_last = cfg.get("prompt_last", LAST)
     p.fused = cfg.get("fused_mlp", False)
     p.fuse_draft = cfg.get("fuse_draft", False)
     p.exclude_draft_stops = cfg.get("exclude_draft_stops", False)

@@ -680,6 +680,32 @@ def test_prefill_plan_uses_only_swept_projection_shapes_and_prompt_lengths():
     assert tile(193, 4096, 4096) is None
 
 
+def test_extended_plans_cover_only_measured_projection_ranges():
+    from benchmarks.forktree.native import CONTEXT
+    from benchmarks.nvfp4.benchmark import POLICIES
+    from benchmarks.nvfp4.prompt_plans import LAST, LONG_TILES, LONGEST, tile
+
+    assert LONGEST == CONTEXT - 1
+    assert POLICIES["extended4"] == dict(POLICIES["qkv4"], prompt_last=LONGEST)
+    for shape, intervals in LONG_TILES.items():
+        previous = LAST
+        for lo, hi, value in intervals:
+            assert previous < lo <= hi <= LONGEST
+            assert tile(lo, *shape) == tile(hi, *shape) == value
+            previous = hi
+        assert tile(CONTEXT, *shape) is None
+        assert tile(242, *shape) is None
+    assert tile(224, 6144, 4096) == 18
+    assert tile(512, 4096, 12288) == 19
+    assert tile(897, 6144, 4096) == 18
+    assert tile(1024, 4096, 4096) == 20
+    assert tile(1025, 6144, 4096) is None
+    assert tile(1088, 24576, 4096) == 20
+    assert tile(1089, 24576, 4096) is None
+    assert tile(1151, 4096, 4096) == 20
+    assert tile(1151, 6144, 4095) is None
+
+
 @pytest.mark.parametrize(
     "normalize,gate,refine",
     [(False, False, False), (True, False, False), (True, False, True), (False, True, True)],

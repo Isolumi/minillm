@@ -250,6 +250,17 @@ Compare the time for the entire pass. Measuring rotary alone charges the cost of
 
 Check the visible tokens, stop IDs, pass lengths and prompt lookups for each request before comparing times.
 
+### Pick prefill kernels for longer prompts
+
+`extended4` adds [cuBLASLt tile choices](prompt_plans.py) between 193 and 1,151 input tokens. Startup checks each planned FP8 projection against the usual FP32 result on a generated input. Shapes without an exact match use the default product. When both policies run together, `qkv4` can only use the original plans through 192 tokens.
+
+```bash
+"$py" -m benchmarks.nvfp4.diagnostics.prompts "${paths[@]}" --out "$work/lengths.json"
+"${run[@]}" --suite mix --policies extended4 qkv4 --offset 1 --out "$work/extended.json"
+```
+
+The [length sweep](diagnostics/prompts.py) repeats a fixed sequence of IDs. It compares the first token and every written KV entry at all 959 lengths. It then alternates order across ten timed pairs at 36 lengths, including the default path at 242. Report the median time at each length separately from the complete request benchmark. Only three of the 320 requests have more than 192 input tokens.
+
 ### Try a prompt
 
 Once the weights and bridge are ready, [measure a single request](measure.py) with the same chat template and timer. This command runs locally on one GPU.
