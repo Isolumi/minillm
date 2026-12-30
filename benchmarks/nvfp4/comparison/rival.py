@@ -374,13 +374,21 @@ def load(
     return generate, info, model
 
 
-def measure(rows, limit, generate):
+def measure(rows, limit, generate, *, native_timer=False):
     results = []
     for row in rows:
         prompt = row["prompt"]
         start = time.perf_counter()
         output, feedback = generate(prompt, limit)
         elapsed = (time.perf_counter() - start) * 1000
+        if native_timer:
+            # The native clock includes the entire request, from formatted
+            # IDs through completion. Only pipe transport sits outside it.
+            native = feedback.pop("native_ms")
+            if not 0 < native <= elapsed:
+                raise ValueError("Native timer outside the measured request")
+            feedback["roundtrip_ms"] = elapsed
+            elapsed = native
         stop = output.pop() if output and output[-1] in STOP else None
         if (
             feedback.get("cached_tokens", 0)
@@ -402,7 +410,9 @@ def measure(rows, limit, generate):
     return results
 
 
-def record(args, name, generate, settings, environment, *, inputs_file=None):
+def record(
+    args, name, generate, settings, environment, *, inputs_file=None, native_timer=False
+):
     """Time warmed, independent requests with the same boundaries in every runtime."""
     inputs = json.loads((inputs_file or args.path / "data.json").read_bytes())
     warm = [REQUEST["ids"], *json.loads((HERE / "warmup.json").read_bytes())]
@@ -422,7 +432,7 @@ def record(args, name, generate, settings, environment, *, inputs_file=None):
             prompts = warm[1:]
         for prompt in prompts:
             generate(prompt, budget)
-        records = measure(rows, limit, generate)
+        records = measure(rows, limit, generate, native_timer=native_timer)
         inputs_json = json.dumps([(x["index"], x["prompt"]) for x in rows], separators=(",", ":"))
         trial = {
             "engine": name,
