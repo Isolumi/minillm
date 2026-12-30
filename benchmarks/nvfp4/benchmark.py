@@ -102,6 +102,7 @@ POLICIES["stripe4"] = policy(POLICIES["lean4"], stripe_down=True)
 POLICIES["ahead4"] = policy(POLICIES["stripe4"], prefetch_gate=True)
 POLICIES["rotary4"] = policy(POLICIES["ahead4"], native_rotary=True)
 POLICIES["prefix4"] = policy(POLICIES["rotary4"], prefix_tiles=True)
+POLICIES["nonterminal4"] = policy(POLICIES["prefix4"], exclude_draft_stops=True)
 
 
 def uses_spine(name):
@@ -170,6 +171,7 @@ def configure(p, name, *, draft=True):
     p.prompt_plans = p.plans if cfg.get("prompt_plans") else None
     p.fused = cfg.get("fused_mlp", False)
     p.fuse_draft = cfg.get("fuse_draft", False)
+    p.exclude_draft_stops = cfg.get("exclude_draft_stops", False)
     p.tiled = "attention_warps" in cfg
     p.use_buckets = "output_buckets" in cfg
     p.basis = p.bases.get(cfg.get("output_rank"))

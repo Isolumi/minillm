@@ -109,13 +109,27 @@ def _edges(root, ids, send, gains, qry, mout, gout, N: tl.constexpr):
 
 
 @triton.jit
-def _base_score(raw, gain, head, ids, out, N: tl.constexpr):
+def _base_score(
+    raw,
+    gain,
+    head,
+    ids,
+    out,
+    N: tl.constexpr,
+    STOP_A: tl.constexpr,
+    STOP_B: tl.constexpr,
+):
     r = tl.program_id(0)
     d = tl.arange(0, 4096)
     token = tl.load(ids + r).to(tl.int32)
     u = tl.load(raw + r // N * 4096 + d).to(tl.float32) * tl.load(gain + d).to(tl.float32)
     w = tl.load(head + token * 4096 + d).to(tl.float32)
-    tl.store(out + r, tl.sum(u * w, 0))
+    score = tl.sum(u * w, 0)
+    if STOP_A >= 0:
+        # A terminal ID can end a pass at its parent. It never needs a
+        # child slot. Exclude it before the planner normalizes each row.
+        score = tl.where((token == STOP_A) | (token == STOP_B), -float("inf"), score)
+    tl.store(out + r, score)
 
 
 @triton.jit
@@ -305,7 +319,10 @@ class Draft:
         _edges[grid](p.buf, ids, self.send, self.gains, query, left, right, SHORTLIST, num_warps=4)
         # The last bridge is recomputed for each possible parent. The
         # unconditioned term therefore uses the state before this bridge.
-        _base_score[grid](state, p.final_norm, p.head, ids, scores, SHORTLIST, num_warps=4)
+        stop_a, stop_b = p.eos if p.exclude_draft_stops else (-1, -1)
+        _base_score[grid](
+            state, p.final_norm, p.head, ids, scores, SHORTLIST, stop_a, stop_b, num_warps=4
+        )
         bias = torch.bmm(left, right.transpose(1, 2))
         p.search.plan(p.buf, ids, scores, bias, p.tree, query=query)
 

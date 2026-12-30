@@ -63,6 +63,7 @@ class Engine(Prototype):
     tiled = False
     fused = False
     fuse_draft = False
+    exclude_draft_stops = False
     native_rotary = False
     proposal = None
     spine = None

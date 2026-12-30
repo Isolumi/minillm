@@ -102,6 +102,38 @@ def test_causal_tree_can_fill_31_future_slots(work):
         search.plan(root, ids[:15], values, bias, tree, query=query)
 
 
+def test_terminal_ids_can_stop_at_the_parent_without_spending_a_slot(work):
+    from benchmarks.nvfp4.benchmark import POLICIES
+
+    assert POLICIES["nonterminal4"] == dict(POLICIES["prefix4"], exclude_draft_stops=True)
+    p = SimpleNamespace(products=SimpleNamespace(lib=None))
+    search = spine.Tree(p, work, costs=spine.prices(adaptive=True))
+    search.reset([20], 21, 64)
+    ids = torch.arange(128, device="cuda").repeat(31, 1)
+    h = torch.ones((31, 4096), device="cuda", dtype=torch.bfloat16)
+    head = torch.zeros((128, 4096), device="cuda", dtype=torch.float16)
+    head[:3, 0] = torch.tensor([9.0, 10.0, 8.0], device="cuda")
+    query = torch.zeros((31, 512), device="cuda")
+    bias = torch.zeros((31, 128, 128), device="cuda", dtype=torch.bfloat16)
+    root = torch.tensor([21], device="cuda")
+
+    def propose(stop_a, stop_b):
+        scores = torch.empty_like(ids, dtype=torch.bfloat16)
+        tree = torch.empty(3, 32, device="cuda", dtype=torch.long)
+        spine._base_score[(ids.numel(),)](h, h[0], head, ids, scores, 128, stop_a, stop_b)
+        search.plan(root, ids, scores, bias, tree, query=query)
+        return scores, tree[0]
+
+    ordinary, control = propose(-1, -1)
+    assert control[1] == 1
+    scores, tokens = propose(0, 1)
+    assert torch.isneginf(scores[:, :2]).all()
+    assert torch.equal(scores[:, 2:], ordinary[:, 2:])
+    assert tokens[1] == 2
+    assert (tokens >= 2).all()
+    assert (search.parents[1:] >= 0).all()
+
+
 @pytest.mark.parametrize("width", [16, 32, 48, 64])
 def test_wider_spine_tree_preserves_all_covered_ancestors(work, width):
     from benchmarks.nvfp4.diagnostics.trees import SpineTree

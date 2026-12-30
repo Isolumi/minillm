@@ -175,6 +175,21 @@ The `one_more` estimates ask what would happen if we recovered one additional to
 
 The bandwidth diagnostic reports the storage of the weights and scales that each kernel reads. Some matrices can use the short form while others require full bytes. The address reuse control keeps one copy of each layout. The second command uses the same per-layer layouts when it varies physical page reuse under identical virtual addresses. Both are isolated tests. Only the interleaved runs measure request throughput.
 
+### Reserve slots for continuations
+
+The verifier can stop as soon as it predicts either end token at a parent. Giving that token its own child slot would compute the prediction *after* the end of the reply. `nonterminal4` assigns those two proposals a score of negative infinity before [the draft](spine.py) normalizes its candidates. This lets the planner spend the slot on another continuation. Qwen's output scores, both stop checks and the length cap stay unchanged.
+
+```bash
+for offset in 0 1 2; do
+    "${run[@]}" --suite mix --policies compact prefix4 nonterminal4 \
+        --offset "$offset" --out "$work/stops-$offset.json"
+done
+"$py" -m benchmarks.nvfp4.report --fork "$fork" --steps prefix4 nonterminal4 \
+    --out "$work/stops.json" "$work"/stops-{0,1,2}.json
+```
+
+Check the returned IDs, terminal IDs and total pass counts. Pass boundaries can change even when all the replies agree.
+
 ### Measure the cost of storing scale factors
 
 The [MLP scale trial](diagnostics/scales.py) uses a separate copy of each eligible projection. It selects 16 E4M3 scale values per matrix using the histogram of the original fitted scales. A dynamic program minimizes error in the integer codes with extra weight on the upper end of the range. A matrix stays unchanged if its mean squared code error exceeds 0.8. The experiment reruns the original weight calibration over those 16 values on the same 60 development prompts.

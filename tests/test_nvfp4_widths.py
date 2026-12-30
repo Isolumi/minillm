@@ -300,7 +300,8 @@ def test_measured_weight_budget_changes_one_cost_at_a_time():
 
 
 def test_precision_costs_include_scale_bytes_and_charge_prompt_time():
-    from benchmarks.nvfp4.diagnostics.budget import precision_costs
+    from benchmarks.nvfp4.benchmark import POLICIES
+    from benchmarks.nvfp4.diagnostics.budget import COMPACT, precision_costs
 
     trials = {
         key: {
@@ -322,14 +323,14 @@ def test_precision_costs_include_scale_bytes_and_charge_prompt_time():
     assert data["policies"]["halfspine"]["decisions_per_pass_if_only_reading"] > 10
     other = precision_costs(trials, 1600, 6000)
     assert other["policies"]["spine4"]["decisions_per_pass_if_only_reading"] is None
-    trials["lean4"] = trials["spine4"]
-    trials["ahead4"] = trials["spine4"]
+    assert set(COMPACT) == {k for k, v in POLICIES.items() if v.get("compact_scales")}
+    trials.update(dict.fromkeys(COMPACT, trials["spine4"]))
     with pytest.raises(ValueError, match="compact"):
         precision_costs(trials, 1600, 1000)
     saved = 97_124_352
     packed = data["bytes"]["NVFP4"] - saved
     result = precision_costs(trials, 1600, 1000, compact_bytes=packed)
-    assert result["policies"]["ahead4"] == result["policies"]["lean4"]
+    assert all(result["policies"][k] == result["policies"]["lean4"] for k in COMPACT)
     assert result["policies"]["lean4"]["projection_read_ms"] == pytest.approx(
         p["projection_read_ms"] - saved / 1.6e9
     )
