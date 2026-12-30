@@ -62,6 +62,33 @@ def sglang_mixed(source):
     return dest
 
 
+def sglang_generator(model):
+    """Time one independent request and keep the engine's speculation counters."""
+
+    def generate(prompt, limit):
+        reply = model.generate(
+            input_ids=prompt,
+            sampling_params={
+                "temperature": 0.0,
+                "max_new_tokens": limit,
+                "stop_token_ids": rival.STOP,
+            },
+        )
+        meta = reply["meta_info"]
+        if meta["prompt_tokens"] != len(prompt) or meta.get("cached_tokens", 0):
+            raise ValueError("Cache reuse or prompt mismatch")
+        keys = (
+            "cached_tokens",
+            "finish_reason",
+            "spec_verify_ct",
+            "spec_accept_length",
+            "completion_tokens",
+        )
+        return reply["output_ids"], {k: meta[k] for k in keys if k in meta}
+
+    return generate
+
+
 def sglang(path, length, *, domino=False, spine=None, head="bf16", tree_nodes=None):
     if tree_nodes is not None:
         if spine != "bf16" or length != 15:
@@ -111,27 +138,7 @@ def sglang(path, length, *, domino=False, spine=None, head="bf16", tree_nodes=No
             settings.update(overlay)
     model = sg.Engine(**settings)
 
-    def generate(prompt, limit):
-        reply = model.generate(
-            input_ids=prompt,
-            sampling_params={
-                "temperature": 0.0,
-                "max_new_tokens": limit,
-                "stop_token_ids": rival.STOP,
-            },
-        )
-        meta = reply["meta_info"]
-        if meta["prompt_tokens"] != len(prompt) or meta.get("cached_tokens", 0):
-            raise ValueError("Cache reuse or prompt mismatch")
-        keys = (
-            "cached_tokens",
-            "finish_reason",
-            "spec_verify_ct",
-            "spec_accept_length",
-            "completion_tokens",
-        )
-        return reply["output_ids"], {k: meta[k] for k in keys if k in meta}
-
+    generate = sglang_generator(model)
     suffix = "" if length == 15 else f"_k{length + 1}"
     if spine:
         settings["plugin_revision"] = DSPINE_PLUGIN

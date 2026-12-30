@@ -755,6 +755,8 @@ All three NVFP4 lengths returned identical replies and stops on the pilot. Their
 
 ### Give vLLM a DFlash2 draft
 
+The [SGLang Arbora comparison](comparison/arbora.md) uses the same base draft below for the single-drafter path scorer and DDTree. It also measures the separate expert checkpoint.
+
 Both the [H20 draft](https://huggingface.co/zeng164/Qwen3-8B-speculator.dflash2-block16-H20) and the [Arbora draft](https://huggingface.co/arbora-anon/arbora-qwen3-8b-dflash2-drafter) use the [vLLM DFlash2 model](https://github.com/vllm-project/vllm/blob/v0.36.0/vllm/model_executor/models/qwen3_dflash2.py). The checkpoint selects that implementation through the `dflash` method. The runner checks the configuration and weight files. Keep the target, stop rules, concurrency and prefix settings from the other vLLM trials.
 
 ```bash
@@ -1009,6 +1011,8 @@ python -m benchmarks.nvfp4.comparison.edge --engine "$work/quick32" \
 ```
 
 The [llama.cpp control](comparison/llama.md) uses a pinned C++ build and passes the same prompt IDs through its server context.
+
+The [tqLLM control](comparison/tqllm.md) pairs a quantized GGUF target with DSpine. It uses the library's native ID interface and verifies a single chain.
 
 The [flyx control](comparison/flyx.md) uses its native CUDA session and reads the terminal token directly. Compare the automatic round controller with fixed chains and draft trees. The adapter rejects prefix reuse and records the active draft precision.
 
