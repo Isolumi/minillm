@@ -8,6 +8,32 @@ import torch
 from benchmarks.nvfp4.diagnostics import drivers, paths, prices, trees, widths
 
 
+def test_gpu_timeline_charges_overlaps_once_and_excludes_gaps():
+    from benchmarks.nvfp4.profile import kernel_timeline
+
+    intervals = [
+        ("projection", 2, 10),
+        ("hidden", 4, 7),
+        ("normalization", 6, 12),
+        ("next", 11, 14),
+        ("after gap", 19, 21),
+    ]
+    kernels, overlap = kernel_timeline(intervals)
+    assert kernels == [
+        (name, t) for (name, _, _), t in zip(intervals, [8, 0, 2, 2, 2], strict=True)
+    ]
+    assert overlap == 8
+    assert sum(t for _, t in kernels) + overlap == sum(end - start for _, start, end in intervals)
+
+
+@pytest.mark.parametrize("start,end", [(0, 5), (6, 5), (2, float("nan")), (2, float("inf"))])
+def test_gpu_timeline_rejects_invalid_intervals(start, end):
+    from benchmarks.nvfp4.profile import kernel_timeline
+
+    with pytest.raises(ValueError, match="GPU intervals"):
+        kernel_timeline([("first", 1, 2), ("next", start, end)])
+
+
 def test_speed_decomposition_charges_prefill_and_output_limit():
     local = {
         "requests": 2,

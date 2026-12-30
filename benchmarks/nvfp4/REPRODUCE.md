@@ -50,7 +50,9 @@ done
 "$py" -m benchmarks.nvfp4.phases "${paths[@]}" --out "$work/phases.json" "$work/pair-full.json"
 ```
 
-The report compares the control's replies **and accepted paths** with their [archived signatures](control.json). The causal check replays every decision in contiguous order without proposals, including stop tokens. The profiler checks a separate replay against the timed output before attributing CUDA kernels to phases. Profiler timings exclude CPU work and the gaps between kernels. The `phases` command uses CUDA events in a second replay of all passes, so the sampled profile can be checked against the entire workload.
+The report compares the control's replies **and accepted paths** with their [archived signatures](control.json). The causal check replays every decision in contiguous order without proposals, including stop tokens. The profiler checks a separate replay against the timed output before attributing CUDA kernels to phases. The `phases` command uses CUDA events in a second replay of all passes, so the sampled profile can be checked against the entire workload.
+
+In the sampled trace, `total` counts time with at least one kernel running. It excludes CPU work and gaps. When a dependent kernel starts early, the preceding kernel gets credit for their shared interval. The later kernel gets only the time it adds. This convention keeps the phase breakdown additive. The sum of all raw kernel durations is `kernel_sum`, and `overlap` is the difference between the two totals.
 
 ## Time the follow-up changes
 

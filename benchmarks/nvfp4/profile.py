@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 import statistics
 from itertools import pairwise
 from pathlib import Path
@@ -101,6 +102,25 @@ def draft_cost(names, times, head, planner):
         },
         "proposal_tree": sum(times[start : planner + 1]),
     }
+
+
+def kernel_timeline(intervals):
+    """Charge the overlapping part of a dependent launch to its earlier producer.
+
+    The trace is in GPU start order. Keep every kernel, even a fully hidden one,
+    because the phase boundaries depend on the launch sequence. Gaps have no owner.
+    """
+    previous = covered = -math.inf
+    kernels = []
+    overlap_us = 0.0
+    for name, start, end in intervals:
+        if not (math.isfinite(start) and math.isfinite(end) and previous <= start <= end):
+            raise ValueError("Expected finite GPU intervals in start order")
+        duration = max(0.0, end - max(start, covered))
+        kernels.append((name, duration))
+        overlap_us += end - start - duration
+        previous, covered = start, max(covered, end)
+    return kernels, overlap_us
 
 
 def classify(kernels):
@@ -206,10 +226,16 @@ def profile_window(p, case, row, start):
     if not events or len(events) % PASSES:
         raise ValueError("Incomplete CUDA trace")
     size = len(events) // PASSES
-    return [
-        classify([(e.name, e.time_range.elapsed_us()) for e in events[j : j + size]])
-        for j in range(0, len(events), size)
-    ]
+    measured = []
+    for j in range(0, len(events), size):
+        kernels, overlap = kernel_timeline(
+            (e.name, e.time_range.start, e.time_range.end) for e in events[j : j + size]
+        )
+        costs = classify(kernels)
+        costs["overlap"] = overlap / 1000
+        costs["kernel_sum"] = costs["total"] + costs["overlap"]
+        measured.append(costs)
+    return measured
 
 
 def means(values):
