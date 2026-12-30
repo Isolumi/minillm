@@ -111,7 +111,7 @@ def statistics(traces):
     }
 
 
-def continuation(p, ids, first, *, second=None):
+def continuation(p, ids, first, *, second=None, margins=None):
     # Before writing a block, the cache contains the full prompt followed by
     # real reference tokens only. Every block has its own lower-triangular mask.
     result = [first]
@@ -121,6 +121,8 @@ def continuation(p, ids, first, *, second=None):
         p._copy_plan(ids[i], ids[i + 1 : i + n])
         p.target_graph.replay()
         result.extend(p.choices[:n].tolist())
+        if margins is not None:
+            margins.extend(p.confidence[:n, 1].tolist())
         if second is not None:
             dense.extend(p.dense[:n].tolist())
         p.pos.add_(n)

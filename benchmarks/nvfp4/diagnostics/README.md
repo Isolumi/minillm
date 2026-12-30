@@ -282,6 +282,20 @@ The first part of each route name describes prompt processing. The second descri
 
 Compare each route with the one-row FP16 reference. Even `fp16_fp16` can disagree because the verifier processes blocks of 32. Count first-token differences separately. At each later prefix, a change can fix an earlier disagreement, break an agreement or change one wrong answer to another. The paired intervals resample whole prompts. These counts say where numerical differences matter on **fixed reference prefixes**. To measure actual task quality and identical replies, use independent generation.
 
+### Could a second verifier recover the FP16 reply?
+
+The [fallback replay](fallback.py) makes two passes over the same reference prefixes. It first measures how far the actual draft would advance if the verifier always picked the FP16 reference token. A separate causal replay compares the four-bit verifier’s choices to those reference tokens. It uses the dense FP16 output matrix on the four-bit hidden states to find the logit gap between each chosen token and its strongest alternative. A negative gap means the shortlist missed the dense winner.
+
+```bash
+probe diagnostics.fallback fallback --policy pool4 --reference "$work/fp16-full.json"
+probe diagnostics.fallback fresh-fallback --fresh --policy pool4 \
+    --reference "$work/fp16-fresh.json"
+```
+
+Add `--fallback "$work/fallback.json"` to the [budget calculation](#how-much-is-one-more-accepted-token-worth) for the same workload. A pass is flagged if **any** committed token has a gap below the threshold. Count errors by token, but pay for a second verification once per flagged pass. Several errors can land in the same pass. Every stop decision counts.
+
+The estimate gives the second verifier a correct first token, perfect reference KV and the ability to repair every decision in a flagged pass. It charges only one read of the FP16 decoder matrices at the measured streaming rate. The oracle flags only passes containing a disagreement. The advance oracle can even skip the original pass on those occasions. These scenarios use the true future path. They measure the opportunity for whole-pass rechecks. They cannot establish exact decoding speed or rule out a different correction algorithm.
+
 ## Would it help to switch drafters?
 
 Save the slot numbers reached at every possible prefix of each reply. The two files must come from the same trial with identical returned token IDs and stops.

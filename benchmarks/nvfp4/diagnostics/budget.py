@@ -168,10 +168,59 @@ def precision_costs(trials, gb_s, goal, *, compact_bytes=None, precomputed_bytes
     return result
 
 
+def fallback_costs(guard, trial, reference, precision):
+    """Apply measured candidate costs to an FP16 reference-length thought experiment."""
+    total = guard["groups"]["total"]
+    if (
+        total["requests"] != reference["requests"]
+        or total["decisions"] != reference["visible_tokens"] - reference["at_limit"]
+        or not 0 < total["passes"] <= total["decisions"]
+        or not 0 <= total["mismatched_passes"] <= total["passes"]
+    ):
+        raise ValueError("Fallback pass counts do not match the reference")
+    visible = reference["visible_tokens"]
+    base = trial["decode"]
+    step = base["pass_ms"]
+    read_ms = precision["bytes"]["FP16"] / (precision["read_gb_s"] * 1e6)
+    full = 1000 * base["ttft_seconds"] + total["passes"] * step
+    spare = 1000 * visible / precision["target_tokens_s"] - full
+
+    def price(n):
+        if not 0 <= n <= total["passes"]:
+            raise ValueError("Invalid number of routed passes")
+        return {
+            "routed_passes": n,
+            "fraction": n / total["passes"],
+            "affordable_ms_per_rerun": spare / n if n else None,
+            "tokens_s_with_extra_read": 1000 * visible / (full + n * read_ms),
+        }
+
+    wrong = total["mismatched_passes"]
+    return {
+        "scope": (
+            "Reprice the draft's forced FP16 paths at the measured mean candidate pass cost. "
+            "Keep measured prompt time and grant a correct first token, reference context, "
+            "perfect correction and free scoring. Charge just one FP16 decoder matrix read "
+            "per flagged pass at measured read bandwidth. The oracle only routes passes "
+            "containing a mismatch. The advance oracle even skips the original pass. "
+            "These are hypothetical costs on fixed paths, without FP16 KV reconstruction."
+        ),
+        "passes": total["passes"],
+        "visible_tokens": visible,
+        "tokens_s_without_extra_read": 1000 * visible / full,
+        "fp16_read_ms": read_ms,
+        "fraction_of_passes_affordable": max(0, min(1, spare / (read_ms * total["passes"]))),
+        "oracle": price(wrong),
+        "advance_oracle_tokens_s": 1000 * visible / (full + wrong * (read_ms - step)),
+        "gates": {k: price(v["passes"]) for k, v in total["gates"].items()},
+    }
+
+
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     for key in ("study", "profile", "bandwidth", "reuse", "out"):
         cli.add_argument(f"--{key}", type=Path, required=True)
+    cli.add_argument("--fallback", type=Path)
     args = cli.parse_args()
     study, profile, read, reuse = [
         json.loads(p.read_bytes()) for p in (args.study, args.profile, args.bandwidth, args.reuse)
@@ -200,6 +249,14 @@ if __name__ == "__main__":
     precision = result["precision"]["policies"][key]["precision"]
     if result["precision"]["bytes"][precision] != result["projection_timings"]["all"]["bytes"]:
         raise ValueError("The projection payload does not match Qwen3-8B")
+    if args.fallback:
+        guard = json.loads(args.fallback.read_bytes())
+        sources = {s["sha256"] for s in study["sources"]["reference"]}
+        if guard["policy"] != key or guard["reference_sha"] not in sources:
+            raise ValueError("Fallback probe must use the same policy and reference")
+        result["fallback"] = fallback_costs(
+            guard, trial, study["timing"][cohort]["reference"], result["precision"]
+        )
     with args.out.open("x") as dest:
         json.dump(result, dest, indent=2, allow_nan=False)
         dest.write("\n")
