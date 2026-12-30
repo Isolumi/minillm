@@ -43,8 +43,12 @@ PYTHONPATH="$probe/deps:$src/gguf-py" "$py" "$src/convert_hf_to_gguf.py" "$rival
         "$build/bin/llama-quantize" dspark-Qwen3-8B-BF16.gguf "dspark-Qwen3-8B-$type.gguf" "$type" 4
     done
     "$build/bin/llama-quantize" dspark15.gguf dspark15-Q8_0.gguf Q8_0 4
-    "$build/bin/llama-quantize" Qwen3-8B-BF16.gguf Qwen3-8B-Q4_K_S.gguf Q4_K_S 4
+    for type in Q4_K_S Q3_K_S IQ4_XS IQ4_NL; do
+        "$build/bin/llama-quantize" Qwen3-8B-BF16.gguf "Qwen3-8B-$type.gguf" "$type" 4
+    done
 )
+PYTHONPATH="$probe/deps:$src/gguf-py" "$py" "$src/convert_hf_to_gguf.py" "$work/nvidia" \
+    --outtype auto --outfile "$models/Qwen3-8B-NVFP4.gguf"
 (cd "$models" && sha256sum -c "$OLDPWD/benchmarks/nvfp4/comparison/llama.sha256")
 ```
 
@@ -58,6 +62,8 @@ choice=(--target Q4_K_S --draft 7 --length 7 --precision Q4_0 --threshold 0)
 "$py" -m benchmarks.nvfp4.comparison.pilots --fork "$fork" --out "$probe/pilots.json" "$probe/out"
 "${llama[@]}" "${choice[@]}" --groups instructions math
 ```
+
+For the target precision sweep change only `--target`. The `NVFP4` option starts from the same pinned NVIDIA ModelOpt checkpoint as vLLM. Conversion repacks the FP4 weights and their per-tensor and per-block scales. The other targets use the pinned GGUF source. All runs use Qwen's original tokenizer IDs.
 
 ## Test the parent-conditioned tree fork
 

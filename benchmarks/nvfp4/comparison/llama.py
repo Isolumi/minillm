@@ -6,7 +6,7 @@ import json
 import subprocess
 from pathlib import Path
 
-from benchmarks.nvfp4.comparison.rival import DSREV, HERE, REQUEST, STOP
+from benchmarks.nvfp4.comparison.rival import DSREV, HERE, NVREV, REQUEST, STOP
 
 COMMIT = "2bbde6cd123cb9e344cb7fe4f58746c7f28a204d"
 TREE_COMMIT = "8aa1aa3ae189539fa4b5fce375824b93f366dba1"
@@ -97,6 +97,8 @@ def run(args):
         "server_context": revision,
         "cache_prompt": False,
     }
+    if args.target == "NVFP4":
+        cfg.update(source="nvidia/Qwen3-8B-NVFP4", revision=NVREV, checkpoint_revision=NVREV)
     command = [
         str(args.exe),
         "-m",
@@ -110,7 +112,11 @@ def run(args):
     ) as engine:
 
         def generate(prompt, limit):
-            print(json.dumps({"prompt": prompt, "limit": limit}), file=engine.stdin, flush=True)
+            print(
+                json.dumps({"prompt": prompt, "limit": limit}),
+                file=engine.stdin,
+                flush=True,
+            )
             for line in engine.stdout:
                 if line.startswith("QWEN_RESULT "):
                     row = json.loads(line.split(" ", 1)[1])
@@ -176,7 +182,19 @@ if __name__ == "__main__":
     for key in ("path", "out", "models", "exe"):
         cli.add_argument("--" + key, type=Path, required=True)
     cli.add_argument(
-        "--target", choices=["BF16", "Q4_0", "Q4_K_S", "Q4_K_M", "Q8_0"], required=True
+        "--target",
+        choices=[
+            "BF16",
+            "Q4_0",
+            "Q4_K_S",
+            "Q4_K_M",
+            "Q8_0",
+            "Q3_K_S",
+            "IQ4_XS",
+            "IQ4_NL",
+            "NVFP4",
+        ],
+        required=True,
     )
     cli.add_argument("--draft", type=int, choices=(7, 15), required=True)
     cli.add_argument("--length", type=int, required=True)
