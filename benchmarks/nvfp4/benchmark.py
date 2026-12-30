@@ -116,6 +116,7 @@ POLICIES["prompt_graph4"] = policy(POLICIES["fp8_bridge4"], prompt_graphs=[16, L
 POLICIES["token_table4"] = policy(POLICIES["prompt_graph4"], first_qkv=True)
 POLICIES["mask4"] = policy(POLICIES["token_table4"], learn_masks=True)
 POLICIES["pool4"] = policy(POLICIES["mask4"], buckets=spine.POOLS)
+POLICIES["staged4"] = policy(POLICIES["pool4"], overlap_verifier=True)
 
 
 def uses_spine(name):
@@ -248,6 +249,9 @@ def configure(p, name, *, draft=True, graph_factory=PromptGraphs):
                 block.down.stripe_down(layouts)
             if cfg.get("prefetch_gate"):
                 block.gate_up.prefetch_gate = True
+            if cfg.get("overlap_verifier"):
+                for mat in (block.qkv, block.out, block.gate_up, block.down):
+                    mat.stage_verifier()
         p.head4 = p.head4.streamed()
         if p.basis is not None:
             features, head, digest = p.basis

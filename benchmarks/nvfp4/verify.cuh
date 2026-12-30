@@ -251,10 +251,16 @@ __device__ __forceinline__ void merge(Stats stats, Values values, half *packed, 
     }
 }
 
-template <int Nodes, int M = 32, bool Ancestors = false, bool Prefix = false>
+template <int Nodes, int M = 32, bool Ancestors = false, bool Prefix = false,
+          bool Staged = false>
 __global__ void attend(const half *__restrict__ q, const half *__restrict__ key,
                        const half *__restrict__ value, const ID *pos, const ID *tree,
-                       const int *path, unsigned *bits, uint8_t *scales, float inv) {
+                       const int *path, unsigned *bits, uint8_t *scales, float inv,
+                       const char *weights = nullptr) {
+    // Keep a full dependency on rotation. The output projection may
+    // start early but must wait for this grid before reading bits/scales.
+    if constexpr (Staged)
+        cudaTriggerProgrammaticLaunchCompletion();
     __shared__ uint4 tiles[W][2][256];
     __shared__ float4 stats[W][2 * Nodes];
     int row = (blockIdx.x / 8) * Nodes, h = blockIdx.x % 8, lane = threadIdx.x % 32,
@@ -262,6 +268,18 @@ __global__ void attend(const half *__restrict__ q, const half *__restrict__ key,
     float4 accum[8] = {};
     auto state = stripe<Nodes, M, Ancestors, Prefix, false>(
         q, key, value, pos, tree, path, row, h, warp, tiles[warp], accum);
+    if constexpr (Staged) {
+        // Rotation requested the first MiB. While merging the attention tiles,
+        // request another 3 MiB of the contiguous 8 MiB output weight plane.
+        constexpr unsigned bytes = 8192;
+        static_assert(Nodes == 2 && M == 32 && Prefix && Ancestors);
+        unsigned tile = blockIdx.x + 128 * threadIdx.x;
+        if (tile < 384) {
+            const char *p = weights + (1 << 20) + tile * bytes;
+            asm volatile("cp.async.bulk.prefetch.L2.global.L2::cache_hint [%0], %1, %2;"
+                         : : "l"(p), "r"(bytes), "l"(stream_policy()));
+        }
+    }
     constexpr int pairs = 2 * Nodes;
     if (lane < pairs)
         stats[warp][lane] = state;

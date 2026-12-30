@@ -19,7 +19,7 @@ __device__ __forceinline__ half2 rotate(half2 x, half2 cosine, half2 sine, int l
     return __hadd2_rn(__hmul2_rn(x, cosine), __hmul2_rn(peer, sine));
 }
 
-template <bool Preview>
+template <bool Preview, bool Staged = false>
 __global__ void rotary(const Four *input, const Four *qs, const Four *ks, const Four *cosine,
                        const Four *sine, const int64_t *pos, Four *q, Four *k, Four *v,
                        const char *out) {
@@ -38,6 +38,8 @@ __global__ void rotary(const Four *input, const Four *qs, const Four *ks, const 
 
     int warp = blockIdx.x * 16 + threadIdx.x / 32, lane = threadIdx.x % 32;
     int head = warp % 48, row = warp / 48;
+    if constexpr (Staged)
+        cudaGridDependencySynchronize();
     Four x = input[warp * 32 + lane];
     int slot = int(pos[row]);
     if (head >= 40) {

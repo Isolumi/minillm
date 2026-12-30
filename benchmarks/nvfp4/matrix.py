@@ -3,7 +3,7 @@
 import copy
 import ctypes as C
 import math
-from functools import cache
+from functools import cache, partial
 
 import torch
 
@@ -42,6 +42,17 @@ def library(work):
     lib.fast_project.argtypes = lib.project.argtypes
     lib.gate_up.argtypes = [p] * 7 + [f, f]
     return lib
+
+
+@cache
+def _bind_staged(lib):
+    """Only require these entry points when capturing a staged verifier."""
+    p, i, f = C.c_void_p, C.c_int, C.c_float
+    lib.staged_project.argtypes = [i, *lib.project.argtypes]
+    lib.staged_gate.argtypes = [i, *lib.gate_up.argtypes]
+    lib.staged_norm.argtypes = [i] + [p] * 7 + [f, p]
+    lib.staged_rotary.argtypes = [p] * 11
+    lib.staged_attention.argtypes = [p] * 9 + [f, p]
 
 
 def _storage(rows, k):
@@ -179,6 +190,7 @@ class Matrix:
                 t.zero_()
 
     scale_bits = 8
+    staged = False
     share_ancestors = False
     prefix_tiles = False
     prefetch_gate = False
@@ -188,7 +200,7 @@ class Matrix:
 
     def streamed(self, *, parallel=False):
         """Change cache priority at capture time. The packed data and math stay identical."""
-        if self.scale_bits != 8:
+        if self.staged or self.scale_bits != 8:
             raise ValueError("Build views from the original scale bytes")
         view = copy.copy(self)
         if parallel and (
@@ -200,7 +212,7 @@ class Matrix:
 
     def compact_scales(self, layouts=None):
         """Recode just this 32-row view before graph capture."""
-        if self.rows != 32 or self.scale_bits != 8:
+        if self.staged or self.rows != 32 or self.scale_bits != 8:
             raise ValueError("Expected a 32-row matrix with full scale bytes")
         pack = layouts.pack_six if layouts else pack_six
         packed = pack(self.w[1], self.n, self.k)
@@ -211,13 +223,26 @@ class Matrix:
             self._multiply.argtypes = self.lib.project.argtypes
 
     def stripe_down(self, layouts=None):
-        if self.rows != 32 or self.scale_bits != 6 or self.striped:
+        if self.staged or self.rows != 32 or self.scale_bits != 6 or self.striped:
             raise ValueError("Reorder an unstriped 32-row compact down projection")
         stripe = layouts.stripe_down if layouts else stripe_down
         self.w = stripe(*self.w)
         self.striped = True
         self._multiply = self.lib.stripe_down
         self._multiply.argtypes = self.lib.project.argtypes
+
+    def stage_verifier(self):
+        """Select the 32-row graph after packing weights and before capture."""
+        if self.rows != 32 or (self.n, self.k) not in COMMON:
+            raise ValueError("Staged verification requires a 32-row target projection")
+        if self.k == 12288 and self.striped != (self.scale_bits == 6):
+            raise ValueError("The packed down projection must use striped weights")
+        if self.adaptive != (self.n == 24576 or self.k == 12288):
+            raise ValueError("Expected target activation scaling")
+        _bind_staged(self.lib)
+        if self.n != 24576:
+            self._multiply = partial(self.lib.staged_project, int(self.scale_bits == 6))
+        self.staged = True
 
     def _project(self):
         out = torch.empty((1, self.padded, self.n), device="cuda", dtype=FP)
@@ -273,7 +298,10 @@ class Matrix:
                     raise ValueError("Gate prefetch requires a 32-row target or draft MLP")
                 op = self.lib.gate_rms if self.adaptive else self.lib.draft_gate_rms
                 data = self.w[0]
-            op.argtypes = [C.c_void_p] * 7 + [C.c_float, C.c_void_p]
+            if self.staged:
+                op = partial(self.lib.staged_norm, int(qkv))
+            else:
+                op.argtypes = [C.c_void_p] * 7 + [C.c_float, C.c_void_p]
             check(
                 op(
                     *pointers(x, residual, weight, out, *self.x),
@@ -301,6 +329,10 @@ class Matrix:
     verifier_rows = 32
 
     def gate_kernel(self, *, draft=False):
+        if self.staged:
+            if draft:
+                raise ValueError("Staged projections are only used to verify Qwen")
+            return partial(self.lib.staged_gate, int(self.scale_bits == 6))
         if draft:
             op = self.lib.six_draft_gate if self.scale_bits == 6 else self.lib.draft_gate
         elif self.scale_bits == 6:
@@ -356,8 +388,12 @@ class Matrix:
             check(self.lib.rotate_qk(*pointers(*src)))
         else:
             _require(self.output_bits, (256, 64, 512), (torch.uint8,))
-            self.lib.preview_output.argtypes = [C.c_void_p] * 11
-            check(self.lib.preview_output(*pointers(*src, self.output_bits)))
+            if self.staged:
+                op = self.lib.staged_rotary
+            else:
+                op = self.lib.preview_output
+                op.argtypes = [C.c_void_p] * 11
+            check(op(*pointers(*src, self.output_bits)))
         return q
 
     def attend(self, q, cache, pos, tree, paths, *, paired=False):
@@ -378,13 +414,18 @@ class Matrix:
             raise ValueError("Full prefix tiles require ancestor sharing")
         if self.share_ancestors and (not paired or self.rows != 32):
             raise ValueError("Ancestor sharing requires the paired 32-slot verifier")
-        check(
-            self.lib.tree_pack(
-                *pointers(q, cache.keys, cache.values, pos, tree, paths, *self.x),
-                1 / self.activation_scale,
-                2 + int(self.prefix_tiles) if self.share_ancestors else int(paired),
-            )
+        args = (
+            *pointers(q, cache.keys, cache.values, pos, tree, paths, *self.x),
+            1 / self.activation_scale,
         )
+        if self.staged:
+            if not self.prefix_tiles:
+                raise ValueError("Staged attention requires paired prefix tiles")
+            _require(self.w[0], (256, 64, 512), (torch.uint8,))
+            check(self.lib.staged_attention(*args, self.w[0].data_ptr()))
+        else:
+            mode = 2 + int(self.prefix_tiles) if self.share_ancestors else int(paired)
+            check(self.lib.tree_pack(*args, mode))
         return self._project()
 
     def gate(self, up):

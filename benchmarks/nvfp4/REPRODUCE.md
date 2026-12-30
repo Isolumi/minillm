@@ -378,6 +378,28 @@ The [CUDA selector](pool.cuh) finds the maximum in each of 16 disjoint partition
 
 Check the count of passes and time per pass independently. Verify identical replies and stops. Different proposals can change how many tokens the verifier accepts at a time.
 
+### Overlap the verifier's weight reads
+
+`staged4` keeps the `pool4` draft, tree, weight bytes, reductions and prompt path. It changes how the GPU schedules the 32-row verifier. Rebuild the [native kernels](build.sh) in the same work directory before running it.
+
+The [launch wrapper](staged.cuh) uses [CUDA programmatic dependent launch](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/programmatic-dependent-launch.html). Once each producer block reaches its trigger, the GPU can start the next kernel. For example, the gate and up projection can read its first tile of weights while RMSNorm finishes packing the activations. It must wait for the preceding grid before using those activations. The runtime can also serialize the two launches.
+
+Keep an ordinary stream dependency between rotation and attention. This ensures every new query and KV entry is ready before attention reads it. Rotation requests the first MiB of output projection weights. Attention requests the next 3 MiB as it combines its partial sums.
+
+```bash
+bash benchmarks/nvfp4/build.sh "$work"
+MINILLM_NVFP4_WORK="$work" "$py" -m pytest -q tests/test_nvfp4_staged.py
+"${run[@]}" --suite mix --policies pool4 staged4 --out "$work/staged.json"
+"${run[@]}" --suite reserve --offset 1 --policies staged4 pool4 \
+    --out "$work/staged-reserve.json"
+"$py" -m benchmarks.nvfp4.causal "${paths[@]}" --policy staged4 \
+    --out "$work/staged-causal.json" "$work/staged.json" "$work/staged-reserve.json"
+"$py" -m benchmarks.nvfp4.profile "${paths[@]}" --policies pool4 staged4 \
+    --out "$work/staged-profile.json" -- "$work/staged.json"
+```
+
+Require the same draft pass lengths, copy decisions, replies and stops for both policies. The [graph replay test](../../tests/test_nvfp4_staged.py) also overwrites intermediate buffers before replay and compares the bytes with the sequential computation. A stale value can leave the winning token unchanged. Compare pass times with the wall clock. In the profile, `kernel_sum` double-counts any overlap.
+
 ### How often would correcting a missed token save a pass?
 
 [Replay each request](diagnostics/repair.py) and require the original planner to reproduce all accepted lengths, copy decisions, reply tokens and stops. For each eligible miss, an oracle can replace one unused leaf with the known next token. The real verifier checks this new tree and generation resumes from the new boundary, including the changed pair hints. A repair can save a pass, change the next draft or make no difference to total passes.

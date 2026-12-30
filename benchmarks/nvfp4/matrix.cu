@@ -169,7 +169,7 @@ __device__ __forceinline__ void prefetch_qkv(const char *scales) {
 enum class Prefetch { None, Gate, QKV };
 
 template <bool Add, class T, bool Refine = false, bool Native = false,
-          Prefetch Next = Prefetch::None>
+          Prefetch Next = Prefetch::None, bool Staged = false>
 __global__ void normalize(const Block<T> *x, const Block<half> *residual, const Block<T> *weight,
                           Block<T> *sum, unsigned *bits, uint8_t *scales, float inv,
                           const char *weights = nullptr) {
@@ -179,6 +179,12 @@ __global__ void normalize(const Block<T> *x, const Block<half> *residual, const 
         prefetch_gate(weights);
     int row = blockIdx.x, c = threadIdx.x, idx = row * 256 + c;
     Block<T> a = x[idx], w = weight[c];
+    if constexpr (Staged) {
+        // x is the running sum, independent of the preceding projection.
+        // Its residual is the projection result and must wait for the grid.
+        cudaGridDependencySynchronize();
+        cudaTriggerProgrammaticLaunchCompletion();
+    }
     Block<half> b;
     if constexpr (Add)
         b = residual[idx];
@@ -357,20 +363,18 @@ struct StripedDown {
 
 // One CTA computes M rows by N columns, splitting K across Warps.
 // A 16-column weight tile provides two 8-column B fragments.
-template <int M, int N, int Warps, int Unroll, bool Stream, bool Pair, class Scales>
+// The preceding grid writes x and sx. Avoid read-only restrict loads of
+// those buffers across the programmatic dependency.
+template <int M, int N, int Warps, int Unroll, bool Stream, bool Pair, bool Staged = false,
+          class Scales>
 __device__ __forceinline__ void
-accumulate(const uint4 *__restrict__ x, const unsigned *__restrict__ sx,
-           const uint4 *__restrict__ w, Scales sw, int k,
+accumulate(const uint4 *x, const unsigned *sx, const uint4 *__restrict__ w, Scales sw, int k,
            float4 (&acc)[M / 16][N / 16][2]) {
     constexpr int A = M / 16, B = N / 16;
     int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
     int group = lane / 4, sub = lane % 4;
     int tiles = k / 64;
-#pragma unroll Unroll
-    for (int z = warp; z < tiles; z += Warps) {
-        uint4 av[A], bv[B];
-        unsigned al[A];
-        uint2 bs[B];
+    auto fetch = [&](int z, uint4 (&bv)[B], uint2 (&bs)[B]) {
         if constexpr (std::is_same_v<Scales, StripedDown>) {
             // All 128 column blocks advance through K together. Store the
             // next 16 pairs of 16x64 tiles for each block in a single stripe.
@@ -398,6 +402,10 @@ accumulate(const uint4 *__restrict__ x, const unsigned *__restrict__ sx,
             if constexpr (B == 2 && std::is_same_v<Scales, PackedScales>)
                 sw.template read_pair<Pair>(bs, blockIdx.x * tiles + z, group);
         }
+    };
+    auto update = [&](int z, uint4 (&bv)[B], uint2 (&bs)[B]) {
+        uint4 av[A];
+        unsigned al[A];
 #pragma unroll
         for (int i = 0; i < A; i++) {
             int pos = i * tiles + z;
@@ -414,6 +422,25 @@ accumulate(const uint4 *__restrict__ x, const unsigned *__restrict__ sx,
                 mma(acc[i][j][1], av[i], h.y, h.w, al[i], sc.y);
             }
         }
+    };
+    // The 16-column QKV and the paired gate/up projections both follow
+    // normalization. Read their first weight tile before the pack finishes.
+    constexpr bool lead = Staged && (N == 16 || Pair);
+    if constexpr (Staged) {
+        uint4 bv[B];
+        uint2 bs[B];
+        if constexpr (lead)
+            fetch(warp, bv, bs);
+        cudaGridDependencySynchronize();
+        if constexpr (lead)
+            update(warp, bv, bs);
+    }
+#pragma unroll Unroll
+    for (int z = warp + (lead ? Warps : 0); z < tiles; z += Warps) {
+        uint4 bv[B];
+        uint2 bs[B];
+        fetch(z, bv, bs);
+        update(z, bv, bs);
     }
 }
 
@@ -469,16 +496,18 @@ __global__ void product(const uint4 *__restrict__ x, const unsigned *__restrict_
 // These three target shapes use eight warps per tile. Let the warps
 // share the epilogue instead of serializing all the additions in warp 0.
 // Each result is still reduced from warp 0 to 7, in that order.
-template <int N, int K, int Unroll, int M, class Scales>
+template <int N, int K, int Unroll, int M, bool Staged = false, class Scales>
 __device__ __forceinline__ void
-distributed_impl(const uint4 *__restrict__ x, const unsigned *__restrict__ sx,
-                 const uint4 *__restrict__ w, Scales sw, half *y, int n, float alpha) {
+distributed_impl(const uint4 *x, const unsigned *sx, const uint4 *__restrict__ w, Scales sw,
+                 half *y, int n, float alpha) {
     constexpr int Warps = 8, B = N / 16;
     int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
     constexpr int A = M / 16, fragments = 2 * A * B;
     static_assert(M % 16 == 0 && fragments <= 2 * Warps);
     float4 acc[A][B][2] = {};
-    accumulate<M, N, Warps, Unroll, true, false>(x, sx, w, sw, K, acc);
+    accumulate<M, N, Warps, Unroll, true, false, Staged>(x, sx, w, sw, K, acc);
+    if constexpr (Staged)
+        cudaTriggerProgrammaticLaunchCompletion();
     __shared__ float4 partial[Warps][fragments][32];
 #pragma unroll
     for (int f = 0; f < fragments; f++)
@@ -525,11 +554,10 @@ __global__ void distributed(const uint4 *__restrict__ x, const unsigned *__restr
 // Replace the M x 24576 intermediate with M x 16 gate/up pairs per
 // CTA. Each pair rounds to FP16 at the original GEMM boundary. Preserve
 // the SiLU and multiplication rounding points before NVFP4 encoding.
-template <int M, bool Refine = true, class Scales>
+template <int M, bool Refine = true, bool Staged = false, class Scales>
 __device__ __forceinline__ void
-fused_mlp_impl(const uint4 *__restrict__ x, const unsigned *__restrict__ sx,
-               const uint4 *__restrict__ w, Scales sw, unsigned *bits, uint8_t *scales, float inv,
-               float alpha) {
+fused_mlp_impl(const uint4 *x, const unsigned *sx, const uint4 *__restrict__ w, Scales sw,
+               unsigned *bits, uint8_t *scales, float inv, float alpha) {
     int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
     int group = lane / 4, sub = lane % 4;
     static_assert(M >= 16 && M <= 64 && M % 16 == 0);
@@ -537,7 +565,9 @@ fused_mlp_impl(const uint4 *__restrict__ x, const unsigned *__restrict__ sx,
     float4 acc[A][2][2] = {};
     constexpr bool standard = M == 32 && !std::is_same_v<Scales, PackedScales>;
     constexpr int Unroll = standard ? 4 : 2;
-    accumulate<M, 32, 2, Unroll, true, true>(x, sx, w, sw, 4096, acc);
+    accumulate<M, 32, 2, Unroll, true, true, Staged>(x, sx, w, sw, 4096, acc);
+    if constexpr (Staged)
+        cudaTriggerProgrammaticLaunchCompletion();
     __shared__ float4 parts[2][A][2][2][32];
 #pragma unroll
     for (int f = 0; f < 4 * A; f++) {
@@ -737,3 +767,5 @@ extern "C" int six_draft_gate(cudaStream_t s, const uint4 *x, const unsigned *sx
 
 #include "verify.cuh"
 #include "rotary.cuh"
+
+#include "staged.cuh"
