@@ -21,7 +21,11 @@ def test_template_exercises_same_keys_at_different_distances():
     b = span.questions(Text(), 1024, 12)
     assert a == span.questions(Text(), 512, 12)
     assert [r["answers"] for r in a] == [r["answers"] for r in b]
-    for row in a + b:
+    extra = span.questions(Text(), 512, 12, n=16, start=span.REPEATS)
+    assert len(extra) == 16
+    assert not {r["index"] for r in a} & {r["index"] for r in extra}
+    assert not {tuple(r["prompt"]) for r in a} & {tuple(r["prompt"]) for r in extra}
+    for row in a + b + extra:
         lines = bytes(row["prompt"]).decode("ascii").splitlines()
         codes = dict(line.split() for line in lines[1 : lines.index("")])
         order = lines[-1].split("for orders ")[1].split(".")[0].split(", ")

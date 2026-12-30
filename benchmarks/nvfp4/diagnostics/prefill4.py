@@ -118,7 +118,7 @@ def long_trial(args, engine, control, packed, config, capacity):
             block.out = SplitProjection(block.out, shared)
     p = variant(engine, control, "spine4", args.pctree)
     p.prefill = partial(prefill, p, packed=packed)
-    data = span.inputs(args.model, args.longest)
+    data = span.dataset(args)
     trial = span.measure(data, p.generate, "spine4", config, capacity)
     probe = copy.copy(engine)
     configure(probe, "spine4", draft=False)
@@ -146,6 +146,8 @@ def long_trial(args, engine, control, packed, config, capacity):
 def run(args):
     if args.local or args.out.exists() or args.out.with_suffix(".partial").exists():
         raise ValueError("Use calibrated weights and a new output path")
+    if getattr(args, "extra_queries", 0) and not args.longest:
+        raise ValueError("Specify a prompt budget with --longest")
     if args.split and not args.longest:
         raise ValueError("Split attention is a separate long-prompt diagnostic")
     inputs = cases(args.fork, args.model)
@@ -192,5 +194,6 @@ if __name__ == "__main__":
     group.add_argument("--suite", choices=("dev", "mix"), default="mix")
     group.add_argument("--longest", type=int, choices=span.BUDGETS)
     cli.add_argument("--split", action="store_true")
+    cli.add_argument("--extra-queries", type=int, default=0)
     with torch.cuda.stream(torch.cuda.Stream()):
         run(cli.parse_args())

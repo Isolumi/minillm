@@ -206,3 +206,7 @@ probe diagnostics.prefill4 long-split --mode adjusted --longest 8192 --split
 The `raw` control uses the decode activation ranges. Check the down projection of layer 7 (array index 6). Position zero in the prompt can produce much larger activations than later tokens. On the development prompts its FP16 peak was 10,728, while the decoder range extended to 28.16. Saturating that input damaged long-prompt retrieval.
 
 The `adjusted` mode observes FP16 projection inputs on the original 60 development prompts with no continuations. It raises each activation ceiling to at least 1.5 times the observed maximum. The `seventh` and `mixed` modes keep layer 7 or the initial seven layers in FP8. These are different numerical targets. The short test alternates each with ordinary FP8 prefill. The long test checks the generated tokens against contiguous verification under the same numerical settings. Report position-level and whole-answer correctness separately.
+
+### Check how sensitive the long-prompt result is to the examples
+
+Eight twelve-key queries give only eight independent observations at each length. To check another 64, add `--longest 8192 --extra-queries 64` to the `span stage`, `span run`, `span report` and `diagnostics.prefill4` commands. Use fresh result paths. For `span rival`, pass the new staged file and the same length. This tests just the twelve-key cases at the selected length and starts with new query seeds after the first eight. Keep all twelve positions together when resampling queries.

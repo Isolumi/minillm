@@ -21,13 +21,13 @@ REPEATS = 8
 REFERENCE = {"precision": "fp16", "model_revision": rival.REQUEST["revision"], "rmsnorm": "triton"}
 
 
-def questions(tok, budget, size, n=REPEATS):
+def questions(tok, budget, size, n=REPEATS, *, start=0):
     from minillm.tokenizer import encode
 
     # Each fixed-width decimal row uses the same number of tokens in Qwen.
     # Within each replicate move a fixed set of keys across the prompt as it grows.
     out = []
-    for i in range(n):
+    for i in range(start, start + n):
         rng = random.Random(5090 + 100 * size + i)
         keys = rng.sample(range(1000, 10000), 2048)
         codes = rng.sample(range(100000, 1000000), 2048)
@@ -40,7 +40,7 @@ def questions(tok, budget, size, n=REPEATS):
             rng_order = random.Random(25090 + i)
             rng_order.shuffle(order)
             for j, key in enumerate(order):
-                frac = (j + (i + 0.5) / n) / size
+                frac = (j + (i - start + 0.5) / n) / size
                 rows.insert(round(frac * (count - 1)), key)
             table = "".join(f"{keys[k]} {codes[k]}\n" for k in rows)
             text = (
@@ -68,6 +68,19 @@ def inputs(model, longest):
 
     tok = tokenizer(model)
     return {f"{b}-{k}": questions(tok, b, k) for b in BUDGETS if b <= longest for k in (1, 12)}
+
+
+def dataset(args):
+    """Use different orders and codes for additional long, twelve-key probes."""
+    count = getattr(args, "extra_queries", 0)
+    if count == 0:
+        return inputs(args.model, args.longest)
+    if count < 1:
+        raise ValueError("Expected a positive number of additional queries")
+    from minillm.tokenizer import tokenizer
+
+    rows = questions(tokenizer(args.model), args.longest, 12, count, start=REPEATS)
+    return {f"{args.longest}-12": rows}
 
 
 def measure(data, generate, policy, configuration, capacity):
@@ -102,7 +115,7 @@ def execute(args):
             raise ValueError("Length groups and requested context differ")
         generate, config, _ = rival.selected(args, limits=LIMITS, capacity=capacity)
         return measure(data, generate, rival.name_for(args), config, capacity)
-    data = inputs(args.model, args.longest)
+    data = dataset(args)
     if args.mode == "stage":
         return {
             g: [{"index": r["index"], "prompt": r["prompt"]} for r in rows]
@@ -185,7 +198,7 @@ def report(args):
     from .protocol import sequence
 
     tok = tokenizer(args.model)
-    data = inputs(args.model, args.longest)
+    data = dataset(args)
     capacity = args.longest + max(LIMITS)
     ours, other = [json.loads(p.read_bytes()) for p in args.files]
     if ours["configuration"] != POLICIES[ours["policy"]]:
@@ -257,6 +270,10 @@ if __name__ == "__main__":
             p.add_argument("--data", type=Path, required=True)
         else:
             p.add_argument("--model", type=Path, default=Path("models/qwen3-8b"))
+            p.add_argument(
+                "--extra-queries", type=int, default=0,
+                help="Fresh twelve-key queries at only the longest budget",
+            )
             p.add_argument("--out", type=Path, required=True)
         if mode == "run":
             for key in ("fork", "work", "pctree"):
