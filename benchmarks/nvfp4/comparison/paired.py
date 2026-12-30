@@ -98,16 +98,25 @@ def interval(values):
     return np.percentile(values, [2.5, 97.5]).tolist()
 
 
-def fastest(local, controls):
+def fastest(local, controls, *, measure="tokens"):
     """Rerun the race in each paired draw. Keep each engine's own tokens and time."""
     if not controls:
         raise ValueError("Expected at least one complete benchmark control")
+    if measure not in ("tokens", "correct"):
+        raise ValueError("Expected a token or correct-answer rate")
     indexes = [[r["index"] for r in group] for group in local]
+
+    def count(row):
+        if measure == "tokens":
+            return len(row["output_ids"])
+        if row["passed"] not in (0, 1):
+            raise ValueError("Expected binary task grades")
+        return int(row["passed"])
 
     def rates(groups):
         if [[r["index"] for r in group] for group in groups] != indexes:
             raise ValueError("Mismatched requests in benchmark controls")
-        strata = [[(len(r["output_ids"]), r["total_ms"]) for r in group] for group in groups]
+        strata = [[(count(r), r["total_ms"]) for r in group] for group in groups]
         tokens, ms = np.array([pair for group in strata for pair in group]).sum(axis=0)
         # resample resets the RNG for every engine, so the same request
         # indices are used across all contenders in each of the 10,000 draws.
@@ -120,12 +129,12 @@ def fastest(local, controls):
     winners = Counter(np.argmax(draws, axis=0))
     best = np.max(draws, axis=0)
     if np.any(best <= 0):
-        raise ValueError("No visible output in a bootstrap draw")
+        raise ValueError(f"No {measure} in a bootstrap draw")
     return {
         "competitors": dict(zip(names, speeds, strict=True)),
         "fastest": names[int(np.argmax(speeds))],
         "draws_won": {names[i]: n for i, n in winners.items()},
-        "candidate_tokens_s": own,
+        f"candidate_{measure}_s": own,
         "speedup": own / max(speeds),
         "speedup_95_reselecting_fastest": interval(samples / best),
     }
@@ -158,6 +167,9 @@ def relative(a, b, *, marks=None):
         pairs = [(x, y) for x, y in matches if fn(x) and fn(y)]
         if pairs:
             result[key] = ratio(pairs)
+    identical = [(x, y) for x, y in matches if sequence(x) == sequence(y)]
+    if identical:
+        result["identical_replies_and_stops"] = ratio(identical)
     grades = None
     if marks is not None:
         grades = list(marks)

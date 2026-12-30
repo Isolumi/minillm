@@ -592,3 +592,19 @@ def test_panel_rejects_missing_launch_and_changed_runtime(tmp_path):
     files[-1].write_text(json.dumps(raw))
     with pytest.raises(ValueError, match="frozen engine"):
         protocol.collect("a", files, inputs, plan=plan)
+
+
+def test_rerank_by_correct_answers_and_check_identical_output_subset():
+    own = [[dict(result([2], 1), passed=True), dict(result([4], 1), passed=True)]]
+    fast = [[dict(result([2], 1), passed=True), dict(result([1, 1, 1, 1], 2), passed=False)]]
+    good = [[dict(result([2], 2), passed=True), dict(result([4], 2), passed=True)]]
+    controls = {"long": fast, "accurate": good}
+    assert paired.fastest(own, controls)["fastest"] == "long"
+    race = paired.fastest(own, controls, measure="correct")
+    assert race["fastest"] == "accurate"
+    assert race["candidate_correct_s"] == 1000
+    assert race["speedup"] == 2
+    assert race["competitors"]["long"] == pytest.approx(1000 / 3)
+    identical = paired.relative(own, fast)["identical_replies_and_stops"]
+    assert identical["requests"] == 1
+    assert identical["speedup"] == 1

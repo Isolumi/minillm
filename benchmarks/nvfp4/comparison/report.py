@@ -120,6 +120,21 @@ def fresh_panel(plan, local, baseline, outputs, scores, prompts):
         own = [outputs[local][key] for key in keys]
         entrants = {name: [outputs[name][key] for key in keys] for name in controls}
         race = paired.fastest(own, entrants)
+
+        def graded(name, keys=keys):
+            return [
+                [
+                    dict(row, passed=mark)
+                    for row, mark in zip(outputs[name][key], scores[name][key], strict=True)
+                ]
+                for key in keys
+            ]
+
+        # A different engine may deliver the most correct answers per second.
+        # Charge the time of every failed or capped answer to its own engine.
+        race["fastest_correct"] = paired.fastest(
+            graded(local), {name: graded(name) for name in controls}, measure="correct"
+        )
         race["paired"] = {
             name: paired.relative(
                 own,
