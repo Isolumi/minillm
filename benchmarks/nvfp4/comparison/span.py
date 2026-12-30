@@ -18,6 +18,7 @@ from . import rival
 LIMITS = (1, 128)
 BUDGETS = (512, 1024, 2048, 4096, 8192, 16384)
 REPEATS = 8
+REFERENCE = {"precision": "fp16", "model_revision": rival.REQUEST["revision"], "rmsnorm": "triton"}
 
 
 def questions(tok, budget, size, n=REPEATS):
@@ -112,6 +113,20 @@ def execute(args):
 
     from ..benchmark import POLICIES, Engine, prepare_engine, variant
 
+    if args.policy == "reference":
+        from benchmarks.forktree.prepare import verify_target
+        from minillm.runner import Runner
+
+        verify_target(args.model)
+        with torch.inference_mode():
+            runner = Runner.from_pretrained(args.model, capacity=capacity, rmsnorm="triton")
+            return measure(
+                data,
+                lambda prompt, n: (runner.generate(prompt, n), {}),
+                args.policy,
+                REFERENCE,
+                capacity,
+            )
     args.local = False
     args.policies = [args.policy]
     with torch.inference_mode():
@@ -189,7 +204,17 @@ def report(args):
         "sha256": [hashlib.sha256(p.read_bytes()).hexdigest() for p in args.files],
         "groups": {},
     }
-    for trial in (ours, other):
+    controls = {}
+    for key, config in (("reference", REFERENCE), ("compact", POLICIES["compact"])):
+        path = getattr(args, key, None)
+        if path:
+            raw = path.read_bytes()
+            ctrl = json.loads(raw)
+            if ctrl["policy"] != key or ctrl["configuration"] != config:
+                raise ValueError(f"Unexpected configuration for {key}")
+            controls[key] = ctrl
+            result[key + "_sha256"] = hashlib.sha256(raw).hexdigest()
+    for trial in (ours, other, *controls.values()):
         if trial["capacity"] != capacity or set(trial["groups"]) != set(data):
             raise ValueError("Capacity or workloads differ")
     for g, rows in data.items():
@@ -209,6 +234,15 @@ def report(args):
             "cap1_speedup": y["mean_cap1_ms"] / x["mean_cap1_ms"],
             "cap128_speedup": y["mean_cap128_ms"] / x["mean_cap128_ms"],
         }
+        for key, ctrl in controls.items():
+            reference = ctrl["groups"][g]
+            entry = stats(tok, g, reference, rows, capacity)
+            for side, batch in (("candidate", a), ("rival", b)):
+                entry[side + "_equal_replies"] = sum(
+                    sequence(u) == sequence(v)
+                    for u, v in zip(reference["runs"]["128"], batch["runs"]["128"], strict=True)
+                )
+            result["groups"][g][key] = entry
     return result
 
 
@@ -227,8 +261,12 @@ if __name__ == "__main__":
         if mode == "run":
             for key in ("fork", "work", "pctree"):
                 p.add_argument("--" + key, type=Path, required=True)
-            p.add_argument("--policy", choices=("quick4", "spine4"), required=True)
+            p.add_argument(
+                "--policy", choices=("quick4", "spine4", "reference", "compact"), required=True
+            )
         elif mode == "report":
+            p.add_argument("--reference", type=Path)
+            p.add_argument("--compact", type=Path)
             p.add_argument("files", type=Path, nargs=2)
     args = cli.parse_args()
     if args.out.exists():

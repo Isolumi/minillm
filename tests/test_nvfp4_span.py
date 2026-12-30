@@ -61,3 +61,59 @@ def test_span_measure_checks_stops_answers_and_prefix_cache():
 def test_context_limits_precede_checkpoint_or_gpu_access(capacity):
     with pytest.raises(ValueError, match="context"):
         Prototype(None, None, capacity=capacity)
+
+
+def test_report_cross_checks_the_two_optional_controls(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from benchmarks.nvfp4.benchmark import POLICIES
+    from minillm import tokenizer
+
+    data = {"512-1": [{"index": 7, "prompt": [25] * 512, "answers": [100111]}]}
+    monkeypatch.setattr(span, "inputs", lambda model, longest: data)
+    monkeypatch.setattr(
+        tokenizer,
+        "tokenizer",
+        lambda _: SimpleNamespace(decode=lambda ids: str(ids[0])),
+    )
+
+    def record(label, config, code):
+        name = tmp_path / label
+        trial = span.measure(
+            data,
+            lambda prompt, n: ([code, span.rival.STOP[0]][:n], {}),
+            label,
+            config,
+            640,
+        )
+        name.write_text(json.dumps(trial))
+        return name
+
+    ours = record("spine4", POLICIES["spine4"], 100111)
+    rival = record(
+        "rival",
+        {
+            "max_model_len": 640,
+            "enable_prefix_caching": False,
+            "input_tokenizer_revision": span.rival.REQUEST["revision"],
+        },
+        100112,
+    )
+    args = SimpleNamespace(
+        model=None,
+        longest=512,
+        files=(ours, rival),
+        reference=record("reference", span.REFERENCE, 100111),
+        compact=record("compact", POLICIES["compact"], 100112),
+    )
+    report = span.report(args)
+    group = report["groups"]["512-1"]
+    assert group["compact"]["correct_positions"] == 0
+    assert group["reference"]["all_codes_in_order"] == 1
+    assert group["reference"]["candidate_equal_replies"] == 1
+    assert group["compact"]["candidate_equal_replies"] == 0
+    assert group["reference"]["rival_equal_replies"] == 0
+    assert group["compact"]["rival_equal_replies"] == 1
+    args.reference = args.compact
+    with pytest.raises(ValueError, match="configuration"):
+        span.report(args)

@@ -92,16 +92,19 @@ probe diagnostics.trees spine-widths --policy spine4 --suite mix
 
 ## Run whole requests at longer contexts
 
-[The length sweep](../comparison/span.py) uses synthetic order numbers and six-digit pickup codes. For each prompt budget, eight queries ask for one code and eight ask for twelve. The requested keys stay the same as the table grows and move through the prompt. Two independent requests cap output at 1 and 128 tokens, alternating their order. The first gives a wall-clock measurement through one visible token. On the longer runs MiniLLM also records first-token time, decisions per pass and decode milliseconds per pass. The grader extracts digit runs and checks each position and the full list in order.
+[The length sweep](../comparison/span.py) uses synthetic order numbers and six-digit pickup codes. For each prompt budget, eight queries ask for one code and eight ask for twelve. The requested keys stay the same as the table grows and move through the prompt. Two independent requests cap output at 1 and 128 tokens, alternating their order. The first gives a wall-clock measurement through one visible token. On the longer runs MiniLLM also records first-token time, decisions per pass and decode milliseconds per pass. The grader extracts digit runs and checks each position and the full list in order. Include the optional FP16 and FP8 controls to separate failures common to all four configurations from changes with the lower precision path. The report also counts exact reply and stop matches against both controls.
 
 ```bash
 span=benchmarks.nvfp4.comparison.span
 "$py" -m "$span" stage --out "$work/span-inputs.json"
-"$py" -m "$span" run "${paths[@]}" --policy spine4 --out "$work/span-own.json"
+for policy in spine4 reference compact; do
+    "$py" -m "$span" run "${paths[@]}" --policy "$policy" --out "$work/span-$policy.json"
+done
 "$vp" -m "$span" rival --path "$rival" --variant noasync \
     --data "$work/span-inputs.json" --out "$work/span-rival.json"
 "$py" -m "$span" report --out "$work/span-report.json" \
-    "$work/span-own.json" "$work/span-rival.json"
+    --reference "$work/span-reference.json" --compact "$work/span-compact.json" \
+    "$work/span-spine4.json" "$work/span-rival.json"
 ```
 
 The default sweep reserves 8,320 positions plus MiniLLM's 32 scratch slots. Add `--longest 16384` to all four commands for a larger run. The short-context comparison retains its original 1,152-position limit. Keep these results separate from the primary ratio. Prompt copying is useful on this synthetic task, and neither code lookup nor one warm launch represents general long-context quality.
