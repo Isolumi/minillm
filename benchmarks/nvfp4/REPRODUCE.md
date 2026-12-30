@@ -250,6 +250,17 @@ Compare the time for the entire pass. Measuring rotary alone charges the cost of
 
 Check the visible tokens, stop IDs, pass lengths and prompt lookups for each request before comparing times.
 
+### Try a prompt
+
+Once the weights and bridge are ready, [measure a single request](measure.py) with the same chat template and timer. This command runs locally on one GPU.
+
+```bash
+"$py" -m benchmarks.nvfp4.measure "${paths[@]}" --policies compact qkv4 \
+    --prompt "Which NBA team is based in Toronto?" --limit 2 --repeats 6
+```
+
+Each policy gets a warmup. The timed runs rotate which policy goes first. The timer starts with formatted token IDs and ends when generation completes. Throughput counts visible tokens. An end token can take a pass and adds no visible text. Agreement compares the token IDs and stopping decision with the first policy. A two-token cap leaves at most one decode decision, so use a longer answer to measure draft acceptance.
+
 ### Fit multiple policies in one process
 
 When two or more policies use compact scales, the benchmark [shares the packed scales and striped weights](matrix.py) for identical source tensors. Each policy keeps its own projection flags. The cache belongs to the experiment and goes away when its engine is released. A single-policy run skips the cache. To check sampling order or memory limits, compare the per-policy output tokens and block lengths against the same prompts run separately. Measure peak allocation with `torch.cuda.max_memory_allocated()` after warming all policies.
