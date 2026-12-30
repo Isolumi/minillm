@@ -289,6 +289,26 @@ def test_shared_rival_protocol_keeps_warmup_outside_measurement(tmp_path):
         rival.record(args, "engine", generate, {}, {})
 
 
+def test_external_prompts_do_not_move_model_paths(tmp_path):
+    inputs = tmp_path / "transfer.json"
+    prompts = [{"index": 4, "prompt": [20, 21]}]
+    inputs.write_text(json.dumps({"transfer": prompts}))
+    args = SimpleNamespace(path=tmp_path / "checkpoint", out=tmp_path, groups=["transfer"])
+    settings = {"model": str(args.path)}
+    rival.record(
+        args,
+        "engine",
+        lambda ids, n: ([ids[-1], rival.STOP[0]], {}),
+        settings,
+        {},
+        inputs_file=inputs,
+    )
+    trial = json.loads((tmp_path / "engine.transfer.results.json").read_bytes())
+    assert trial["input_sha"] == digest(prompts)
+    assert trial["configuration"] == settings
+    assert trial["rows"][0]["output_ids"] == [21]
+
+
 def test_kernel_variants_propagate_to_counter_and_timing_jobs(tmp_path, monkeypatch):
     import argparse
 
@@ -856,3 +876,39 @@ def test_trt_cublas_selection_only_applies_to_quantized_output_during_constructi
     assert selected == {id(m.output)}
     assert not m.output.enable_cuda_core
     assert all(child.enable_cuda_core for child in (m.embedding, m.lin, m.other, m.future))
+
+
+def test_swap_checks_every_tensor_before_mutating_the_captured_state(tmp_path, monkeypatch):
+    import torch
+    from safetensors.torch import save_file
+
+    from benchmarks.nvfp4.comparison.head_swap import exchange, matches
+
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
+    head, right, offsets = torch.ones(4, 2), torch.ones(4, 1), torch.arange(4)
+    model = SimpleNamespace(
+        lm_head=SimpleNamespace(weight=head),
+        model=SimpleNamespace(markov_head=SimpleNamespace(markov_w2=SimpleNamespace(weight=right))),
+        draft_id_to_target_id=offsets,
+    )
+    spec = SimpleNamespace(
+        model=model, _d2t_scatter_index=torch.zeros_like(offsets), _draft_scatter_buf=torch.ones(7)
+    )
+    worker = SimpleNamespace(model_runner=SimpleNamespace(speculator=spec))
+    tensors = {"lm_head.weight": head, "markov_head.markov_w2.weight": right, "d2t": offsets}
+    old, new = tmp_path / "old", tmp_path / "new"
+    save_file(tensors, old)
+    save_file({key: val + 1 for key, val in tensors.items()}, new)
+    offsets[1] = 5
+    with pytest.raises(ValueError, match="original DSpark"):
+        exchange(worker, old, new)
+    assert head.eq(1).all()
+    offsets[1] = 1
+    ptr = head.data_ptr()
+    assert exchange(worker, old, new)[0] == ptr
+    assert head.eq(2).all() and right.eq(2).all()
+    assert spec._d2t_scatter_index.tolist() == [1, 3, 5, 7]
+    assert torch.isneginf(spec._draft_scatter_buf).all()
+
+    row = {"index": 5, "output_ids": [42], "terminal_id": 7}
+    assert matches([row], [{**row, "terminal_id": None}]) == {"first": 1, "replies": 0}

@@ -219,6 +219,19 @@ for rows in 16384 32768 49152 65536; do
 done
 ```
 
+To isolate ranking from differences between independently initialized engines, keep one runtime open and swap the reduced readout in place. This [diagnostic](comparison/head_swap.py) checks every original tensor, the stored table hashes and the addresses of all live output tensors. It changes the two successor tables and the draft ID map, warms each setting and runs the same 30 prompts four times. Run both starting orders. Compare the complete IDs and the stop on every request. Use regular launches for the competitive ranking.
+
+```bash
+for first in input joint; do
+    flags=()
+    if [[ "$first" == joint ]]; then flags+=(--joint-ranking); fi
+    "$vp" -m benchmarks.nvfp4.comparison.head_swap --path "$rival" --draft-vocab 32768 \
+        "${flags[@]}" --out "$work/swap-$first.json"
+done
+```
+
+When changing datasets, keep the original model paths and pass `--inputs-file path/to/inputs.json` to `comparison.rival`. By default it reads `data.json` under `--path`. Independent launches can change floating-point results. A different output stream can change both the number of passes and the visible token count.
+
 ### Swap decoder weights between runtimes
 
 [Export](comparison/matched.py) MiniLLM's 252 calibrated projections into the NVIDIA checkpoint layout. [Load](comparison/crossover.py) the original NVIDIA projections in MiniLLM as the reverse check. The converters preserve E2M1 codes and E4M3 group factors, including signed zeros. The exported global weight scales use the FP32 format of the checkpoint. QKV and gate/up matrices can share a scale in both directions.

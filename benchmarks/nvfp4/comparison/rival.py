@@ -268,9 +268,9 @@ def measure(rows, limit, generate):
     return results
 
 
-def record(args, name, generate, settings, environment):
+def record(args, name, generate, settings, environment, *, inputs_file=None):
     """Time warmed, independent requests with the same boundaries in every runtime."""
-    inputs = json.loads((args.path / "data.json").read_bytes())
+    inputs = json.loads((inputs_file or args.path / "data.json").read_bytes())
     warm = [REQUEST["ids"], *json.loads((HERE / "warmup.json").read_bytes())]
     args.out.mkdir(parents=True, exist_ok=True)
     for group in args.groups:
@@ -318,11 +318,14 @@ def run(args):
         "mp": os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"],
         "packages": {k: version(k) for k in ("vllm", "torch", "triton", "flashinfer-python")},
     }
-    record(args, name_for(args), generate, settings, environment)
+    record(args, name_for(args), generate, settings, environment, inputs_file=args.inputs_file)
 
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     arguments(cli)
+    cli.add_argument(
+        "--inputs-file", type=Path, help="Change prompts while retaining the original model paths"
+    )
     cli.add_argument("--groups", nargs="+", default=["instructions", "math"])
     run(cli.parse_args())
