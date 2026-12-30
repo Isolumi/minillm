@@ -1,0 +1,54 @@
+"""Compare a forked split-attention query with the same logical chain in several layouts."""
+
+from types import SimpleNamespace
+
+import pytest
+import torch
+
+from benchmarks.nvfp4.diagnostics.split import Scratch
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@torch.inference_mode()
+def test_splitting_does_not_leak_siblings_or_depend_on_where_a_pass_starts():
+    device = "cuda"
+    rng = torch.Generator(device=device).manual_seed(5090)
+    query = torch.randn((32, 128), device=device, dtype=torch.half, generator=rng)
+    table = torch.randn((2, 4150, 8, 128), device=device, dtype=torch.half, generator=rng)
+    idx = torch.arange(32, device=device)
+    q = torch.empty((1, 32, 32, 128), dtype=torch.half, device=device)
+    tree = torch.zeros((3, 32), device=device, dtype=torch.long)
+    paths = torch.zeros((32, 32), device=device, dtype=torch.int32)
+    scratch = Scratch()
+    for end in [0, 30, 31, 62, 63, 64, 95, 96, 1024, 2047, 4096]:
+        k, v = table[:, : end + 1]
+        # Every KV head is shared by four adjacent query heads.
+        x = query.float().view(8, 4, 128)
+        scores = (x @ k.transpose(0, 1).float().transpose(1, 2)) * (128**-0.5)
+        ref = (scores.softmax(-1) @ v.transpose(0, 1).float()).view(32, 128)
+        seen = None
+        for length in [1, 2, 9, 16, 31, 32]:
+            if length > end + 1:
+                continue
+            start = end - length + 1
+            for fork in (False, True):
+                # Scatter the path into nonadjacent tree slots. Poison every
+                # sibling and all unwritten slots, including the tail of KV.
+                slots = (idx[:length] * 31) // max(length - 1, 1) if fork else idx[:length]
+                buf = torch.full_like(table, float("nan"))
+                buf[:, :start].copy_(table[:, :start])
+                buf[:, start + slots] = table[:, start : end + 1]
+                q.fill_(float("nan"))
+                q[0, slots] = query
+                tree.zero_()
+                tree[1, slots] = idx[:length]
+                paths.fill_(0)
+                paths[slots, :length] = slots.to(torch.int32)
+                cache = SimpleNamespace(keys=buf[0], values=buf[1])
+                y = scratch.apply(q, cache, idx + start, tree, paths if fork else None)
+                value = y.view(32, 32, 128)[slots[-1]].clone()
+                if seen is None:
+                    assert float((value.float() - ref).norm() / ref.norm()) < 0.001
+                    seen = value
+                else:
+                    assert torch.equal(value, seen), (end, length, fork)

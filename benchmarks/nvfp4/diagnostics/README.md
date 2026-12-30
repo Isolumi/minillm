@@ -130,6 +130,16 @@ done
     "$work/span-spine4.json" "$work/span-rival.json"
 ```
 
+### Split attention on long prefixes
+
+```bash
+probe diagnostics.split split --paired "$work/span-spine4.json"
+```
+
+[The split variant](split.py) divides committed key and value tiles among 32 thread blocks per KV head. Each block shares its tiles across all 32 queries and their four grouped heads. A second kernel merges the partial softmax results with a short suffix containing the ancestors of the current node. Its boundary depends on the absolute query position so regrouping the same tokens into different speculative passes leaves the computation unchanged.
+
+The extra reduction and buffer traffic can outweigh the savings for short contexts. This diagnostic also changes floating-point order. It counts whole replies that agree with the regular kernel and independently checks every selected token and stop against a contiguous causal replay with the split kernel. Compare pass times, wall times and task scores separately.
+
 The default sweep reserves 8,320 positions plus MiniLLM's 32 scratch slots. Add `--longest 16384` to all four commands for a larger run. The short-context comparison retains its original 1,152-position limit. Keep these results separate from the primary ratio. Prompt copying is useful on this synthetic task, and neither code lookup nor one warm launch represents general long-context quality.
 
 ## Which token ended the accepted path?
