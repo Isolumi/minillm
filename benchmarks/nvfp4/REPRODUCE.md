@@ -771,10 +771,10 @@ The [audit](comparison/audit.py) needs only Python and NumPy. It repeats the 10,
 
 ### Explain a holdout speed difference
 
-Use exactly the policy and rival settings frozen before measuring fresh prompts. For example, these commands assume a `mask4` trial in `fresh.json` and the vLLM run with a shared NVFP4 head. Supply the two timed groups to the counter replay. The extra math prompts contribute to grading only. Keep the profile, replay and bandwidth measurements outside timed generation.
+Use exactly the policy and rival settings frozen before measuring fresh prompts. For example, these commands assume a `pool4` trial in `fresh.json` and the vLLM run with a shared NVFP4 head. Supply the two timed groups to the counter replay. The extra math prompts contribute to grading only. Keep the profile, replay and bandwidth measurements outside timed generation.
 
 ```bash
-pick=mask4
+pick=pool4
 other=v_ds_15_512_fp8_noasync_head_nv4_shared
 for module in phases profile; do
     "$py" -m "benchmarks.nvfp4.$module" "${paths[@]}" "$work/fresh.json" \

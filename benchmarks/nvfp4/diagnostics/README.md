@@ -225,6 +225,21 @@ probe diagnostics.fp16 half-check --replay "$work/half.json" "$work/halfspine.js
 
 The replay packs a single causal chain into each group of 32 rows. It checks every decision on the original prefixes, including each stop token. Tree predictions must agree with their own linear replay. A one-row FP16 reference can round differently from a 32-row matrix multiply. Count those disagreements separately from differences after quantization.
 
+### Which part of inference changes the decisions?
+
+The [precision replay](precision.py) feeds the original FP16 reply to each target one causal block at a time, including the stop decision. It stores each prompt's KV on the host so both prompt paths can use all three decoders without loading two complete models at once. The 320 initial prompts need about 4.4 GB of extra host memory. This is a correctness experiment. It has no timed generation.
+
+```bash
+probe diagnostics.precision attribution --policy pool4 --reference "$work/fp16-full.json"
+# Use the independently generated FP16 replies on the fresh prompts.
+probe diagnostics.precision fresh-attribution --fresh --policy pool4 \
+    --reference "$work/fp16-fresh.json"
+```
+
+The first part of each route name describes prompt processing. The second describes the decoder. For example, `fp16_nvfp4` starts from the unquantized prompt's KV and uses the selected NVFP4 target for later decisions. `fp16_dense` runs the full FP16 output matrix on those same NVFP4 hidden states. On FP16 prompts the first token always comes from the original dense head. On FP8 prompts the NVFP4 route also uses its usual first-token selector. The two FP8 prompt paths must produce identical KV bytes.
+
+Compare each route with the one-row FP16 reference. Even `fp16_fp16` can disagree because the verifier processes blocks of 32. Count first-token differences separately. At each later prefix, a change can fix an earlier disagreement, break an agreement or change one wrong answer to another. The paired intervals resample whole prompts. These counts say where numerical differences matter on **fixed reference prefixes**. To measure actual task quality and identical replies, use independent generation.
+
 ## Would it help to switch drafters?
 
 Save the slot numbers reached at every possible prefix of each reply. The two files must come from the same trial with identical returned token IDs and stops.
