@@ -79,6 +79,59 @@ def model(trial, profile, read, reuse):
     }
 
 
+def precision_costs(trials, gb_s, goal):
+    """Price a single sweep of only the decoder matrices at three precisions."""
+    if not (math.isfinite(gb_s) and gb_s > 0 and math.isfinite(goal) and goal > 0):
+        raise ValueError("Invalid measured read rate or goal")
+    # Per layer: QKV, output projection, gate and up, down.
+    weights = 36 * 4096 * (6144 + 4096 + 2 * 12288 + 12288)
+    sizes = {"FP16": weights * 2, "FP8": weights, "NVFP4": weights // 16 * 9}
+    result = {
+        "scope": (
+            "Optimistic thought experiment. Stream the four decoder matrices per layer once at "
+            "the measured read rate. Keep each policy's prefill, replies and stops. All other "
+            "decode costs including attention, output head and drafting are free. This is "
+            "neither a hardware bound nor a prediction of acceptance at another precision."
+        ),
+        "projection_weights": weights,
+        "bytes": sizes,
+        "read_gb_s": gb_s,
+        "target_tokens_s": goal,
+        "policies": {},
+    }
+    for name, precision in (
+        ("half", "FP16"),
+        ("halfspine", "FP16"),
+        ("compact", "FP8"),
+        ("quick4", "NVFP4"),
+        ("spine4", "NVFP4"),
+    ):
+        if name not in trials:
+            continue
+        trial = trials[name]
+        d = trial["decode"]
+        visible = trial["visible_tokens"]
+        decode_ms = 1000 * (visible / goal - d["ttft_seconds"])
+        read_ms = sizes[precision] / 1e6 / gb_s
+        observed = d["decisions"] / d["passes"]
+        result["policies"][name] = {
+            "precision": precision,
+            "measured_decisions_per_pass": observed,
+            "measured_ms_per_pass": d["pass_ms"],
+            "projection_read_ms": read_ms,
+            "ms_available_at_current_progress": decode_ms / d["passes"] if decode_ms > 0 else None,
+            "decisions_per_pass_if_only_reading": (
+                read_ms * d["decisions"] / decode_ms if decode_ms > 0 else None
+            ),
+            "decisions_per_pass_at_current_cost": (
+                d["pass_ms"] * d["decisions"] / decode_ms if decode_ms > 0 else None
+            ),
+            "tokens_s_if_only_reading": visible
+            / (d["ttft_seconds"] + d["passes"] * read_ms / 1000),
+        }
+    return result
+
+
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     for key in ("study", "profile", "bandwidth", "reuse", "out"):
@@ -92,6 +145,13 @@ if __name__ == "__main__":
         raise ValueError("Profile must use the timed candidate")
     trial = study["timing"]["primary"][key]
     result = model(trial, profile["policies"][key]["mean_ms"], read, reuse)
+    result["precision"] = precision_costs(
+        study["timing"]["primary"],
+        read["read"]["gb_s"],
+        2 * max(study["selection"]["primary"]["competitors"].values()),
+    )
+    if result["precision"]["bytes"]["NVFP4"] != result["projection_timings"]["all"]["bytes"]:
+        raise ValueError("The projection payload does not match Qwen3-8B")
     with args.out.open("x") as dest:
         json.dump(result, dest, indent=2, allow_nan=False)
         dest.write("\n")

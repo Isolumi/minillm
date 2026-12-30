@@ -64,6 +64,8 @@ Use the selected policy and the exact trial recorded in the comparison report. T
 
 The read-rate scenarios ask what would happen if each packed projection took exactly as long as reading its weights and scales once at the measured sequential read rate. The calculation ignores extra traffic and overlap. A real kernel still needs to compute, and a real request must take an integer number of passes.
 
+The `precision` table compares the pass budget for twice the fastest measured primary token rate with the cost of streaming Qwen's 6,945,767,424 decoder projection weights once. Each FP16 weight uses two bytes, FP8 one, and each group of 16 NVFP4 weights uses eight bytes plus one scale byte. The estimate keeps prefill and treats every other part of decode as free. Compare this optimistic rate with the measured result at each precision. The bandwidth probe does not measure the model's physical DRAM traffic.
+
 ## Vary the proposals
 
 ```bash

@@ -292,3 +292,26 @@ def test_measured_weight_budget_changes_one_cost_at_a_time():
     reuse["down"]["scale_bytes"] += 1
     with pytest.raises(ValueError, match="payload"):
         model(trial, profile, read, reuse)
+
+
+def test_precision_costs_include_scale_bytes_and_charge_prompt_time():
+    from benchmarks.nvfp4.diagnostics.budget import precision_costs
+
+    trials = {
+        key: {
+            "visible_tokens": 100,
+            "decode": {"passes": 20, "decisions": 100, "pass_ms": 4, "ttft_seconds": 0.02},
+        }
+        for key in ("halfspine", "compact", "spine4")
+    }
+    data = precision_costs(trials, 1600, 1000)
+    assert data["bytes"]["FP16"] == 2 * data["bytes"]["FP8"]
+    assert data["bytes"]["NVFP4"] == data["bytes"]["FP8"] / 16 * 9
+    assert data["projection_weights"] == 6_945_767_424
+    p = data["policies"]["spine4"]
+    assert p["ms_available_at_current_progress"] == 4
+    assert p["decisions_per_pass_at_current_cost"] == 5
+    assert p["tokens_s_if_only_reading"] == pytest.approx(100 / (0.02 + p["projection_read_ms"] / 50))
+    assert data["policies"]["halfspine"]["decisions_per_pass_if_only_reading"] > 10
+    other = precision_costs(trials, 1600, 6000)
+    assert other["policies"]["spine4"]["decisions_per_pass_if_only_reading"] is None
