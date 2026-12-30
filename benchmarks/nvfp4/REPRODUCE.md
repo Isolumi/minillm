@@ -574,6 +574,23 @@ Stop the server before benchmarking. To test the real loader in an isolated proc
 
 The test checks every prompt ID, generated token, stop and accepted path. It sends HTTP over a private Unix socket and includes request parsing, tokenization, generation and response decoding. The load timer covers the server import and model setup after the benchmark process has initialized CUDA. It excludes process startup and the first client request. Neither the server nor the benchmark requires a listening TCP port for this test.
 
+#### Optional three-bit MLP
+
+The [two-table fit](diagnostics/three.md#can-each-group-choose-its-own-eight-values) changes all 36 decode MLPs. The FP8 prompt pass, attention weights and DSpine draft stay fixed. The server defaults to `MINILLM_NVFP4_MLP=nvfp4`. To use the faster experimental weights after fitting them, run
+
+```bash
+MINILLM_BACKEND=nvfp4 MINILLM_NVFP4_MLP=dual3 "$py" main.py
+```
+
+The loader verifies the fitted file hashes and checks each packed layer against its expanded weights before capturing the graphs. A missing fit stops startup. With the server stopped, replay the `all` plan from the [paired benchmark](diagnostics/three.md#does-the-speedup-preserve-answers).
+
+```bash
+"$py" -m benchmarks.nvfp4.diagnostics.loopback "${paths[@]}" --deployed --dual \
+    --policy prompt_tiles4 --trial "$work/paired-dual-mix-0.json" --out "$work/dual-http.json"
+```
+
+On 320 screening prompts the three-bit server matched every benchmark response, stop and pass boundary. The local client measured 1,694 visible tokens/s, including 0.85 ms median overhead per request. The [quality comparison](diagnostics/three.md#does-the-speedup-preserve-answers) uses separate FP16 answers.
+
 ### Separate shortlist misses from ranking mistakes
 
 Run the [offline replay](diagnostics/shortlist.py) on a saved 32-slot trial. It verifies the emitted sequence, stop decision, pass boundaries and prompt lookups before comparing scenarios.

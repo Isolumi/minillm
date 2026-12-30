@@ -12,7 +12,7 @@ import torch
 from benchmarks.forktree.native import CONTEXT
 from benchmarks.nvfp4 import benchmark as bm
 from benchmarks.nvfp4 import runtime
-from benchmarks.nvfp4.diagnostics.loopback import call, connection
+from benchmarks.nvfp4.diagnostics.loopback import call, connection, trial_policy
 from minillm.runner import ContextLimitExceeded, Runner
 
 
@@ -36,7 +36,62 @@ def test_requires_sm120_and_prepared_weights(monkeypatch, tmp_path):
         runtime._load(tmp_path, tmp_path, tmp_path, tmp_path)
 
 
-def test_loads_the_configured_artifacts_on_a_dedicated_stream(monkeypatch, tmp_path):
+def test_reject_unknown_mlp_and_incomplete_dual_fit(tmp_path):
+    paths = [tmp_path] * 4
+    with pytest.raises(ValueError, match="MINILLM_NVFP4_MLP"):
+        runtime._load(*paths, mlp="unknown")
+    (tmp_path / "calibration").mkdir()
+    for name in (
+        "forktree.so",
+        "nvfp4.so",
+        "spine.so",
+        "three.so",
+        "calibration/manifest.json",
+        "output.safetensors",
+        "masks.safetensors",
+        "spine.safetensors",
+    ):
+        (tmp_path / name).touch()
+    with pytest.raises(FileNotFoundError, match="three-dual/manifest.json"):
+        runtime._load(*paths, mlp="dual3")
+
+
+def test_dual_api_replay_requires_the_same_weights_and_mode(tmp_path, monkeypatch):
+    from benchmarks.nvfp4.diagnostics import three
+
+    work = tmp_path
+    (work / "three-dual").mkdir()
+    (work / "three-dual/manifest.json").write_text("fit")
+    (work / "three.so").write_bytes(b"lib")
+    args = Mock(dual=True, policy=runtime.POLICY, work=work)
+    config = {"base": runtime.POLICY, "mlp_bytes": 123}
+    settings = Mock(return_value=config)
+    monkeypatch.setattr(three, "settings", settings)
+    server = Mock()
+    metadata = {
+        "dual_tables": True,
+        "three_fit_sha": three.sha(work / "three-dual/manifest.json"),
+        "three_sha": three.sha(work / "three.so"),
+    }
+    trial = {"environment": metadata, "policies": {"all": config}}
+    assert trial_policy(args, trial, server) == "all"
+    settings.assert_called_once_with("all", server.engine.runner.engine)
+    for name, val in (
+        ("dual_tables", False),
+        ("three_fit_sha", "other"),
+        ("three_sha", "other"),
+    ):
+        with pytest.raises(ValueError, match="dual-table"):
+            trial_policy(args, dict(trial, environment={**metadata, name: val}), server)
+    args.dual = False
+    with pytest.raises(ValueError, match="DSpine"):
+        trial_policy(args, trial, server)
+
+
+@pytest.mark.parametrize("mlp", [None, "dual3"])
+def test_loads_the_configured_artifacts_on_a_dedicated_stream(
+    monkeypatch, tmp_path, mlp
+):
     engine = Mock(eos=(3, 7))
     load = Mock(return_value=engine)
     stream = object()
@@ -48,10 +103,14 @@ def test_loads_the_configured_artifacts_on_a_dedicated_stream(monkeypatch, tmp_p
     monkeypatch.setattr(runtime, "_load", load)
     for key in ("FORK", "PCTREE", "NVFP4"):
         monkeypatch.setenv(f"MINILLM_{key}_WORK", str(tmp_path / key))
+    if mlp is None:
+        monkeypatch.delenv("MINILLM_NVFP4_MLP", raising=False)
+    else:
+        monkeypatch.setenv("MINILLM_NVFP4_MLP", mlp)
     runner = runtime.NVFP4Runner.from_pretrained(tmp_path)
     assert runner.capacity == CONTEXT and runner.eos_ids == {3, 7}
     load.assert_called_once_with(
-        tmp_path, tmp_path / "FORK", tmp_path / "PCTREE", tmp_path / "NVFP4"
+        tmp_path, tmp_path / "FORK", tmp_path / "PCTREE", tmp_path / "NVFP4", mlp=mlp or "nvfp4"
     )
     guard.assert_called_once_with(stream)
     engine.generate.return_value = ([2, 3], {"block_lengths": [1]})

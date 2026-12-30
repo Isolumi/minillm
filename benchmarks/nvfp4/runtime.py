@@ -68,9 +68,11 @@ def _draft_vocab(engine, source):
     engine.mapping = interleave(vocabulary(left, engine.eos, COMPACT))
 
 
-def _load(model, fork, pctree, work):
+def _load(model, fork, pctree, work, *, mlp="nvfp4"):
+    if mlp not in ("nvfp4", "dual3"):
+        raise ValueError("MINILLM_NVFP4_MLP must be nvfp4 or dual3")
     cfg = bm.POLICIES[POLICY]
-    for path in (
+    required = [
         fork / "forktree.so",
         work / "nvfp4.so",
         work / "spine.so",
@@ -78,7 +80,10 @@ def _load(model, fork, pctree, work):
         work / "output.safetensors",
         work / "masks.safetensors",
         work / "spine.safetensors",
-    ):
+    ]
+    if mlp == "dual3":
+        required += [work / "three.so", work / "three-dual/manifest.json"]
+    for path in required:
         if not path.is_file():
             raise FileNotFoundError(
                 f"Missing {path}. See benchmarks/nvfp4/REPRODUCE.md for the SM120 build and fits."
@@ -115,7 +120,16 @@ def _load(model, fork, pctree, work):
                 parallel_prices=cfg["parallel_prices"],
             )
         }
+        if mlp == "dual3":
+            from .diagnostics import three
+
+            # The loader checks the refit against the untransformed block
+            # scales, then compares the packed MLP with its expanded form.
+            blocks = three.load_blocks(p, work, dual=True)
         bm.configure(p, POLICY)
+        if mlp == "dual3":
+            # Only the decode MLP changes. Keep the FP8 prefill plans intact.
+            p.target_blocks = three.select(p, blocks, "all").target_blocks
         shrink(p)
         bm.capture_spine(p, POLICY)
         torch.cuda.empty_cache()
@@ -152,7 +166,13 @@ class NVFP4Runner:
         # chooses a different worker thread for the next request.
         stream = torch.cuda.Stream()
         with torch.cuda.stream(stream):
-            engine = _load(Path(model_path), fork, pctree, work)
+            engine = _load(
+                Path(model_path),
+                fork,
+                pctree,
+                work,
+                mlp=os.getenv("MINILLM_NVFP4_MLP", "nvfp4"),
+            )
         return cls(engine, stream, capacity)
 
     @torch.inference_mode()

@@ -144,11 +144,32 @@ def summary(rows):
     }
 
 
+def trial_policy(args, trial, server):
+    if args.dual:
+        from . import three
+
+        meta = trial["environment"]
+        if (
+            meta.get("dual_tables") is not True
+            or meta.get("three_fit_sha")
+            != three.sha(args.work / "three-dual/manifest.json")
+            or meta.get("three_sha") != three.sha(args.work / "three.so")
+            or trial["policies"].get("all")
+            != three.settings("all", server.engine.runner.engine)
+        ):
+            raise ValueError(
+                "Expected the same dual-table trial and packed MLP weights"
+            )
+        return "all"
+    if trial["policies"].get(args.policy) != POLICIES[args.policy]:
+        raise ValueError("Expected the fitted DSpine benchmark")
+    return args.policy
+
+
 def replay(args, client, server, runner):
     raw = args.trial.read_bytes()
     trial = json.loads(raw)
-    if trial["policies"][args.policy] != POLICIES[args.policy]:
-        raise ValueError("Expected the fitted DSpine benchmark")
+    policy = trial_policy(args, trial, server)
     inputs = cases(args.fork, args.model)
     tok = server.engine.tokenizer
     # Prime the client, API thread, tokenizer and the first CUDA call on it.
@@ -157,7 +178,7 @@ def replay(args, client, server, runner):
     groups = {}
     for g in ("instructions", "math"):
         group = trial["groups"][g]
-        saved = group["rows"][args.policy]
+        saved = group["rows"][policy]
         validate(group, g, inputs[g], saved)
         batch = []
         for case, row in zip(inputs[g], saved, strict=True):
@@ -222,6 +243,7 @@ def deployed(args):
         os.environ,
         MINILLM_MODEL_PATH=str(args.model),
         MINILLM_BACKEND="nvfp4",
+        MINILLM_NVFP4_MLP="dual3" if args.dual else "nvfp4",
         MINILLM_CONTEXT_LENGTH=str(CONTEXT),
         MINILLM_FORK_WORK=str(args.fork),
         MINILLM_PCTREE_WORK=str(args.pctree),
@@ -270,6 +292,8 @@ def run(args):
         raise ValueError(
             "Run separately with calibrated weights and a fresh output path"
         )
+    if args.dual and not args.deployed:
+        raise ValueError("Use --deployed to test the dual-table MLP")
     args.policies = [args.policy]
     loader = deployed if args.deployed else prepared
     with loader(args) as (server, runner, stats), connection(server.app) as client:
@@ -279,7 +303,7 @@ def run(args):
             request(client, server, runner, "What is one plus one?", 8)
             data = request(client, server, runner, args.prompt, args.limit)
             print(data["text"])
-    data.update(stats, policy=args.policy)
+    data.update(stats, policy="dual_all" if args.dual else args.policy)
     with args.out.open("x") as f:
         json.dump(data, f, allow_nan=False, indent=2)
         f.write("\n")
@@ -291,6 +315,9 @@ if __name__ == "__main__":
     mode.add_argument("--trial", type=Path)
     mode.add_argument("--prompt")
     cli.add_argument("--limit", type=int, default=128)
+    cli.add_argument(
+        "--dual", action="store_true", help="Use the deployed three-bit MLP in all decoder layers"
+    )
     cli.add_argument(
         "--deployed", action="store_true", help="Use MINILLM_BACKEND=nvfp4"
     )
