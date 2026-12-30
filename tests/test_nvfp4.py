@@ -831,6 +831,9 @@ def test_bf16_draft_fusions_keep_residual_and_activation_rounding(lib):
 
     gate = Matrix(lib, sample(24576, 4096) * 0.02, 32, 5.25)
     down = Matrix(lib, sample(4096, 12288) * 0.01, 32, 20.5).streamed(parallel=True)
+    # Ensure the same operands are eligible for both scale layouts.
+    for m in (gate, down):
+        m.w[1].clamp_(64, 126)
     x = sample(1, 32, 4096).bfloat16()
     att = sample(1, 32, 4096)
     x[0, 0].zero_()
@@ -846,6 +849,20 @@ def test_bf16_draft_fusions_keep_residual_and_activation_rounding(lib):
     assert torch.equal(total, y)
     assert torch.equal(delta, reference)
     assert all(torch.equal(a, b) for a, b in zip(packed, down.x, strict=True))
+    # Draft and target use different rounding on both sides of SwiGLU.
+    gate.prefetch_gate = True
+    for compact in (False, True):
+        if compact:
+            gate.compact_scales()
+            down.compact_scales()
+            assert gate.scale_bits == down.scale_bits == 6
+            down.stripe_down()
+        for t in down.x:
+            t.fill_(0x55)
+        proposal, residual = gate.mlp(x, gain, att, down)
+        assert torch.equal(residual, total)
+        assert torch.equal(proposal, reference)
+        assert all(torch.equal(a, b) for a, b in zip(packed, down.x, strict=True))
     updated = total + reference.bfloat16()
     units = [torch.empty_like(total) for _ in range(2)]
     scales = [torch.empty(32, device="cuda") for _ in range(2)]

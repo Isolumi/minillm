@@ -5,7 +5,16 @@ import json
 import math
 from pathlib import Path
 
-COMPACT = ("packed4", "lean4", "stripe4", "ahead4", "rotary4", "prefix4", "nonterminal4")
+COMPACT = (
+    "packed4",
+    "lean4",
+    "stripe4",
+    "ahead4",
+    "rotary4",
+    "prefix4",
+    "nonterminal4",
+    "draft_mlp4",
+)
 PROJECTIONS = ("qkv", "out", "gate_up", "down")
 
 

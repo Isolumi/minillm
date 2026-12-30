@@ -190,6 +190,16 @@ done
 
 Check the returned IDs, terminal IDs and total pass counts. Pass boundaries can change even when all the replies agree.
 
+### Stream the draft MLP
+
+`draft_mlp4` applies the same six-bit scale check, down projection layout and gate prefetch to DSpine's five feed-forward layers. The [draft kernels](matrix.cu) retain BF16 residual rounding and use the original single activation scale estimate. Each matrix can fall back independently when its scales need the full byte. Compare this change with `nonterminal4` and check that the sequence of pass lengths also matches.
+
+```bash
+"${run[@]}" --suite mix --policies nonterminal4 draft_mlp4 --out "$work/draft-mlp.json"
+"$py" -m benchmarks.nvfp4.profile "${paths[@]}" --policies draft_mlp4 \
+    --out "$work/draft-mlp-profile.json" -- "$work/draft-mlp.json"
+```
+
 ### Measure the cost of storing scale factors
 
 The [MLP scale trial](diagnostics/scales.py) uses a separate copy of each eligible projection. It selects 16 E4M3 scale values per matrix using the histogram of the original fitted scales. A dynamic program minimizes error in the integer codes with extra weight on the upper end of the range. A matrix stays unchanged if its mean squared code error exceeds 0.8. The experiment reruns the original weight calibration over those 16 values on the same 60 development prompts.

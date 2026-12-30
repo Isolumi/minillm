@@ -103,6 +103,7 @@ POLICIES["ahead4"] = policy(POLICIES["stripe4"], prefetch_gate=True)
 POLICIES["rotary4"] = policy(POLICIES["ahead4"], native_rotary=True)
 POLICIES["prefix4"] = policy(POLICIES["rotary4"], prefix_tiles=True)
 POLICIES["nonterminal4"] = policy(POLICIES["prefix4"], exclude_draft_stops=True)
+POLICIES["draft_mlp4"] = policy(POLICIES["nonterminal4"], compact_draft_mlp=True)
 
 
 def uses_spine(name):
@@ -197,6 +198,13 @@ def configure(p, name, *, draft=True):
             p.basis = features, head.streamed(), digest
         if p.draft4:
             p.draft_blocks = [b.streamed(parallel=p.spine is not None) for b in p.draft_blocks]
+            if cfg.get("compact_draft_mlp"):
+                for block in p.draft_blocks:
+                    block.gate_up.compact_scales()
+                    block.gate_up.prefetch_gate = True
+                    block.down.compact_scales()
+                    if block.down.scale_bits == 6:
+                        block.down.stripe_down()
             p.feature4 = p.feature4.streamed()
             p.context4 = p.context4.streamed()
             p.draft_head4 = p.draft_head4.streamed()

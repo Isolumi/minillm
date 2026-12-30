@@ -159,7 +159,7 @@ class Matrix:
         return view
 
     def compact_scales(self):
-        """Recode just this 32-slot verifier view before graph capture."""
+        """Recode just this 32-row view before graph capture."""
         if self.rows != 32 or self.scale_bits != 8:
             raise ValueError("Expected a 32-row matrix with full scale bytes")
         packed = pack_six(self.w[1], self.n, self.k)
@@ -215,12 +215,12 @@ class Matrix:
         out = x if residual is None else torch.empty_like(x)
         if self.prefetch_gate:
             if (
-                (self.rows, self.n, x.dtype) != (32, 24576, FP)
+                (self.rows, self.n) != (32, 24576)
                 or residual is None
-                or not self.adaptive
+                or self.adaptive != (x.dtype == FP)
             ):
-                raise ValueError("Gate prefetch requires a calibrated 32-row target MLP")
-            op = self.lib.gate_rms
+                raise ValueError("Gate prefetch requires a 32-row target or draft MLP")
+            op = self.lib.gate_rms if self.adaptive else self.lib.draft_gate_rms
             op.argtypes = [C.c_void_p] * 7 + [C.c_float, C.c_void_p]
             check(
                 op(
@@ -249,10 +249,8 @@ class Matrix:
     verifier_rows = 32
 
     def gate_kernel(self, *, draft=False):
-        if draft and self.scale_bits != 8:
-            raise ValueError("The draft expects full E4M3 scale bytes")
         if draft:
-            op = self.lib.draft_gate
+            op = self.lib.six_draft_gate if self.scale_bits == 6 else self.lib.draft_gate
         elif self.scale_bits == 6:
             op = self.lib.six_gate_up
         else:

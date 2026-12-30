@@ -250,6 +250,19 @@ extern "C" int gate_rms(cudaStream_t stream, const Block<half> *x, const Block<h
     return cudaGetLastError();
 }
 
+// Same weight layout and hint as the target. Keep the draft's BF16
+// residual and its unrefined scale rule during the normalization.
+extern "C" int draft_gate_rms(cudaStream_t stream, const Block<__nv_bfloat16> *x,
+                              const Block<half> *r, const Block<__nv_bfloat16> *w,
+                              Block<__nv_bfloat16> *sum, unsigned *bits, uint8_t *scales,
+                              float inv, const char *weights) {
+    if (!r || !weights || !(inv > 0))
+        return -1;
+    normalize<true, __nv_bfloat16, false, false, true>
+        <<<32, 256, 0, stream>>>(x, r, w, sum, bits, scales, inv, weights);
+    return cudaGetLastError();
+}
+
 extern "C" int gate(cudaStream_t stream, const Block<half> *x, unsigned *bits, uint8_t *scales,
                     int m, float inv, int adaptive) {
     if (adaptive)
@@ -639,9 +652,10 @@ __global__ void distributed_six(const uint4 *x, const unsigned *sx, const uint4 
                                 PackedScales sw, half *y, int n, float alpha) {
     distributed_impl<N, K, Unroll, 32>(x, sx, w, sw, y, n, alpha);
 }
+template <bool Refine>
 __global__ void fused_mlp_six(const uint4 *x, const unsigned *sx, const uint4 *w, PackedScales sw,
                               unsigned *bits, uint8_t *scales, float inv, float alpha) {
-    fused_mlp_impl<32>(x, sx, w, sw, bits, scales, inv, alpha);
+    fused_mlp_impl<32, Refine>(x, sx, w, sw, bits, scales, inv, alpha);
 }
 
 extern "C" int six_project(cudaStream_t s, const uint4 *x, const unsigned *sx, const uint4 *w,
@@ -679,7 +693,17 @@ extern "C" int six_gate_up(cudaStream_t s, const uint4 *x, const unsigned *sx, c
     if (!(inv > 0 && alpha > 0))
         return -1;
     PackedScales z{sw};
-    fused_mlp_six<<<12288 / 16, 64, 0, s>>>(x, sx, w, z, bits, scales, inv, alpha);
+    fused_mlp_six<true><<<12288 / 16, 64, 0, s>>>(x, sx, w, z, bits, scales, inv, alpha);
+    return cudaGetLastError();
+}
+
+extern "C" int six_draft_gate(cudaStream_t s, const uint4 *x, const unsigned *sx, const uint4 *w,
+                              const unsigned *sw, unsigned *bits, uint8_t *scales, float inv,
+                              float alpha) {
+    if (!(inv > 0 && alpha > 0))
+        return -1;
+    PackedScales z{sw};
+    fused_mlp_six<false><<<12288 / 16, 64, 0, s>>>(x, sx, w, z, bits, scales, inv, alpha);
     return cudaGetLastError();
 }
 
