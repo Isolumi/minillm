@@ -173,9 +173,10 @@ def test_half_storage_bounds_fp8_products_for_every_contraction():
 def test_last_query_uses_all_prefix_keys_and_omits_future_mask(monkeypatch, n):
     from types import SimpleNamespace
 
-    from benchmarks.nvfp4.diagnostics import storage
+    from benchmarks.nvfp4 import prefill
 
     queries = torch.zeros((1, n, 32, 128), dtype=torch.float16)
+    queries[:, -1].fill_(3)
     cache = torch.zeros((2, n + 32, 8, 128), dtype=torch.float16)
     layer = SimpleNamespace(cache=SimpleNamespace(keys=cache[0], values=cache[1]), norms={})
 
@@ -186,12 +187,20 @@ def test_last_query_uses_all_prefix_keys_and_omits_future_mask(monkeypatch, n):
 
     def last(q, k, v, *, causal):
         assert not causal and q.size(1) == 1 and k.size(1) == v.size(1) == n
+        assert torch.all(q == 3)
         assert torch.all(v[0, -1] == 4)
         return q
 
-    monkeypatch.setattr(storage.kernels, "qkv", qkv)
-    result = storage.attend(layer, range(n), None, queries[0], None, last, last=True)
+    monkeypatch.setattr(prefill.K, "qkv", qkv)
+    result = prefill.prompt_attention(layer, range(n), None, queries[0], None, last, last=True)
     assert result.shape == (1, 1, 4096)
+
+    def all_rows(q, k, v, *, causal):
+        assert causal and q.size(1) == k.size(1) == v.size(1) == n
+        return q
+
+    result = prefill.prompt_attention(layer, range(n), None, queries[0], None, all_rows)
+    assert result.shape == (1, n, 4096)
 
 
 @torch.inference_mode()

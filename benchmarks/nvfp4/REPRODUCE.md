@@ -317,7 +317,11 @@ Use the **same fit** in both runs. Compare pass counts and time per pass separat
     --out "$work/graphs-reserve.json"
 ```
 
-Check all stored KV values against the FP8 control, then compare first-token times, full replies, stop IDs and pass lengths across the two policies. Capture uses a shared memory pool and finishes before timing starts. Each request fills an empty logical cache. Graph outputs must be read before replaying another graph in the pool. Count setup time separately for workloads that restart the engine frequently.
+Check all stored KV values against the FP8 control, then compare first-token times, full replies, stop IDs and pass lengths across the two policies. Each request fills an empty logical cache.
+
+Before timing, warm the largest length once. Capture each exact shape in descending order and [upload its CUDA graph](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__GRAPH.html) on the capture stream. A single request uses the shared memory pool at a time. Read its token before replaying another graph. The [setup measurements](diagnostics/README.md#memory-and-prefill) include this cost.
+
+In each fused graph, layer 36 writes the full prompt KV cache. Only the final query reads that cache. Its output passes through the attention output projection, residual connections and MLP. The draft already has all its features from earlier layers. The full-row path remains the control. Check the first token as well as KV because a different reduction order could change a close decision.
 
 ### Cache first-layer QKV for each token
 

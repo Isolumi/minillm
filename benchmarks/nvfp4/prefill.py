@@ -186,6 +186,20 @@ def restore_pack(y, scale, residual, weight):
     return x, (q, s)
 
 
+def prompt_attention(layer, pos, rot, z, scale, attention, *, last=False):
+    """Write all prompt keys and values, then select the queries we need."""
+    n = len(pos)
+    q = K.qkv(z[None], layer.norms, rot, pos, layer.cache, row_scale=scale)
+    if last:
+        q = q[:, -1:]
+    # A single final query must see the entire prefix. An upper-left
+    # causal mask on a one-row matrix would hide every key after the first.
+    y = attention(
+        q, layer.cache.keys[None, :n], layer.cache.values[None, :n], causal=not last and n > 1
+    )
+    return y.flatten(2).contiguous()
+
+
 def _prompt(p, ids, *, packed=None, fuse=False, attention=None):
     attend = sdpa if attention is None else attention
     if fuse and packed is not None:
@@ -204,14 +218,13 @@ def _prompt(p, ids, *, packed=None, fuse=False, attention=None):
                 z, scale = project(p, layer.qkv, x, layer.before)
             else:
                 z, scale = product(p, layer.qkv, *pending)
-            q = K.qkv(z[None], layer.norms, rot, pos, layer.cache, row_scale=scale)
-            y = attend(
-                q,
-                layer.cache.keys[None, :n],
-                layer.cache.values[None, :n],
-                causal=n > 1,
-            )
-            out = project(p, layer.out, y.flatten(2).contiguous())
+            # Only the final row feeds the LM head. Keep all rows whenever
+            # the draft needs features from this layer or a later layer.
+            last = fuse and i + 1 == len(p.layers) and i not in p.features
+            y = prompt_attention(layer, pos, rot, z, scale, attend, last=last)
+            if last:
+                x = x[:, -1:]
+            out = project(p, layer.out, y)
             if fuse:
                 x, gate = restore_pack(*out, x, layer.after)
                 up = product(p, layer.gate_up, *gate)
@@ -241,6 +254,21 @@ def _prompt(p, ids, *, packed=None, fuse=False, attention=None):
     return first
 
 
+def _upload(graph, stream):
+    """Move the executable to the device without running a throwaway prompt."""
+    if not hasattr(graph, "raw_cuda_graph_exec"):
+        graph.replay()
+        return
+    from cuda.bindings import runtime
+
+    (status,) = runtime.cudaGraphUpload(
+        runtime.cudaGraphExec_t(graph.raw_cuda_graph_exec()),
+        runtime.cudaStream_t(stream.cuda_stream),
+    )
+    if status != runtime.cudaError_t.cudaSuccess:
+        raise RuntimeError(f"Failed to upload prompt graph: {status}")
+
+
 class PromptGraphs:
     """Pre-capture exact shapes. One request at a time, on the engine's existing KV cache."""
 
@@ -253,9 +281,12 @@ class PromptGraphs:
         stream.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(stream):
             self.ids = torch.zeros((1, last), device="cuda", dtype=torch.long)
+            # The exact-length graphs share kernels and workspace. Warm the
+            # largest shape once, then capture the same operations at each size.
+            _prompt(p, self.ids, fuse=True)
+            stream.synchronize()
             for n in range(last, first - 1, -1):
                 ids = self.ids[:, :n]
-                _prompt(p, ids, fuse=True)
                 graph = torch.cuda.CUDAGraph()
                 with torch.cuda.graph(graph, pool=pool, stream=stream):
                     token = _prompt(p, ids, fuse=True)
@@ -263,7 +294,7 @@ class PromptGraphs:
                 if pool is None:
                     pool = graph.pool()
                 self.by_length[n] = graph, token
-                graph.replay()
+                _upload(graph, stream)
         stream.synchronize()
 
     def run(self, prompt):

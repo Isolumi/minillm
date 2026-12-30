@@ -60,22 +60,10 @@ class HalfLayer:
 
     def __call__(self, layer, x, pos, rot):
         z, scale = self.qkv.project(x, layer.before)
-        y = attend(layer, pos, rot, z, scale, self.attend)
+        y = prefill.prompt_attention(layer, pos, rot, z, scale, self.attend)
         x = prefill.restore(*self.out.project(y), x)
         up = self.gate.project(x, layer.after)
         return prefill.restore(*self.down(*prefill.gate_rows(*up, self.warps)), x)
-
-
-def attend(layer, pos, rot, z, scale, attention, *, last=False):
-    """Write every key and value, even if only one query consumes them now."""
-    n = len(pos)
-    q = kernels.qkv(z[None], layer.norms, rot, pos, layer.cache, row_scale=scale)
-    if last:
-        q = q[:, -1:]
-    y = attention(
-        q, layer.cache.keys[None, :n], layer.cache.values[None, :n], causal=not last and n > 1
-    )
-    return y.flatten(2).contiguous()
 
 
 class Last:
@@ -87,7 +75,7 @@ class Last:
     def __call__(self, layer, x, pos, rot):
         p = self.p
         z, scale = prefill.project(p, layer.qkv, x, layer.before)
-        y = attend(layer, pos, rot, z, scale, sdpa, last=True)
+        y = prefill.prompt_attention(layer, pos, rot, z, scale, sdpa, last=True)
         x = prefill.restore(*prefill.project(p, layer.out, y), x[:, -1:])
         up = prefill.project(p, layer.gate_up, x, layer.after)
         down = prefill.product(p, layer.down, *prefill.gate_rows(*up, p.prompt_gate))
@@ -105,7 +93,7 @@ class Mixed:
 
     def __call__(self, layer, x, pos, rot):
         z, scale = prefill.project(self.p, layer.qkv, x, layer.before)
-        y = attend(layer, pos, rot, z, scale, self.attend)
+        y = prefill.prompt_attention(layer, pos, rot, z, scale, self.attend)
         x = prefill.restore(*prefill.project(self.p, layer.out, y), x)
         return x + self.down(self.gate(x, layer.after), gate=True)
 

@@ -385,15 +385,21 @@ def test_prompt_graphs_reject_unsupported_lengths_before_allocating():
 def test_prompt_graphs_require_exact_length_and_read_the_current_input(monkeypatch):
     from benchmarks.nvfp4 import prefill
 
+    warmups = []
+
     def tiny(p, ids, *, fuse=False, packed=None, attention=None):
+        if not torch.cuda.is_current_stream_capturing():
+            warmups.append(ids.size(1))
         return ids[0].sum() + (1000 if fuse else 0) + (10 if attention is not None else 0)
 
     monkeypatch.setattr(prefill, "_prompt", tiny)
     p = SimpleNamespace(prompt_gate=32)
-    p.prompt_graphs = prefill.PromptGraphs(p, 16, 17)
-    for count, token in [(16, 3), (17, 5), (16, 9), (18, 2), (15, 7)]:
-        expected = token * count + (1000 if count in (16, 17) else 0)
+    p.prompt_graphs = prefill.PromptGraphs(p, 16, 18)
+    assert warmups == [18]
+    for count, token in [(16, 3), (18, 5), (17, 9), (16, 4), (17, 6), (19, 2), (15, 7)]:
+        expected = token * count + (1000 if 16 <= count <= 18 else 0)
         assert prefill.prefill(p, [token] * count) == expected
+    assert warmups == [18, 19, 15]
     assert prefill.prefill(p, [1] * 16, packed={}) == 16
     assert prefill.prefill(p, [1] * 16, attention=tiny) == 26
 
