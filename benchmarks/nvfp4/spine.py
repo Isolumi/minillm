@@ -466,9 +466,13 @@ class Draft:
                 packed = initial
             else:
                 packed, _ = block.qkv.norm(x, layer.before)
-            q = K.qkv(packed.to(BF), layer.norms, rot, pos, layer.cache)
-            y = self.attention(q, layer.cache, pos, causal=True)
-            att = block.out.project(y.view(WIDTH, -1))
+            if self.attention is None:
+                q = block.out.draft_rotate(packed, layer.norms, rot, pos, layer.cache)
+                att = block.out.draft_attention(q, layer.cache, pos)
+            else:
+                q = K.qkv(packed.to(BF), layer.norms, rot, pos, layer.cache)
+                y = self.attention(q, layer.cache, pos, causal=True)
+                att = block.out.project(y.view(WIDTH, -1))
             if p.fuse_draft:
                 delta, x = block.gate_up.mlp(x, layer.after, att, block.down)
                 state, query = self.bridge(x, i, p.buf, delta)

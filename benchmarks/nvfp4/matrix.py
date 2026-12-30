@@ -72,6 +72,12 @@ def _bind_matched(lib):
     lib.matched_attention.argtypes = lib.staged_attention.argtypes
 
 
+@cache
+def _bind_draft_tiles(lib):
+    lib.draft_rotary.argtypes = [C.c_void_p] * 11 + [C.c_int]
+    lib.draft_attention.argtypes = [C.c_void_p] * 7 + [C.c_float, C.c_void_p]
+
+
 def _storage(rows, k):
     # Tile-major, including the padding for the last draft tile.
     tiles = ((rows + 15) // 16, k // 64)
@@ -408,25 +414,29 @@ class Matrix:
         )
         return down._project(), out
 
-    def rotate(self, x, weights, rot, pos, cache):
-        """Normalize and rotate Q/K, then cache K/V at the physical tree slots."""
-        if (self.rows, self.n, self.k) != (32, 6144, 4096):
-            raise ValueError("Expected a 32-slot target QKV projection")
-        _require(x, (1, 32, 6144), (FP,))
+    @staticmethod
+    def _rotation(x, weights, rot, pos, cache, dtype):
+        _require(x, (1, 32, 6144), (FP, BF) if dtype == BF else (FP,))
         qs, ks = weights["q_norm.weight"], weights["k_norm.weight"]
         for w in (qs, ks):
-            _require(w, (128,), (FP,))
+            _require(w, (128,), (dtype,))
         c, s = rot
         for a in (c, s):
-            _require(a, (1, 32, 1, 128), (FP,))
+            _require(a, (1, 32, 1, 128), (dtype,))
         _require(pos, (32,), (torch.long,))
         capacity = cache.keys.size(0)
         if not SPAN <= capacity <= 32768:
             raise ValueError("Unexpected KV capacity")
         for t in (cache.keys, cache.values):
-            _require(t, (capacity, 8, 128), (FP,))
-        q = torch.empty((1, 32, 32, 128), device=x.device, dtype=x.dtype)
-        src = (x, qs, ks, c, s, pos, q, cache.keys, cache.values)
+            _require(t, (capacity, 8, 128), (dtype,))
+        q = torch.empty((1, 32, 32, 128), device=x.device, dtype=dtype)
+        return q, (x, qs, ks, c, s, pos, q, cache.keys, cache.values)
+
+    def rotate(self, x, weights, rot, pos, cache):
+        """Normalize and rotate Q/K, then cache K/V at the physical tree slots."""
+        if (self.rows, self.n, self.k) != (32, 6144, 4096):
+            raise ValueError("Expected a 32-slot target QKV projection")
+        q, src = self._rotation(x, weights, rot, pos, cache, FP)
         if self.output_bits is None:
             self.lib.rotate_qk.argtypes = [C.c_void_p] * 10
             check(self.lib.rotate_qk(*pointers(*src)))
@@ -439,6 +449,38 @@ class Matrix:
                 op.argtypes = [C.c_void_p] * 11
             check(op(*pointers(*src, self.output_bits)))
         return q
+
+    def draft_rotate(self, x, weights, rot, pos, cache):
+        """Read the BF16 lookup or FP16 projection and write BF16 queries, keys and values."""
+        if not self.staged_draft or (self.rows, self.k, self.n) != (32, 4096, 4096):
+            raise ValueError("Expected a staged 32-row DSpine output projection")
+        q, src = self._rotation(x, weights, rot, pos, cache, BF)
+        _require(self.w[0], (256, 64, 512), (torch.uint8,))
+        _bind_draft_tiles(self.lib)
+        check(self.lib.draft_rotary(*pointers(*src, self.w[0]), int(x.dtype == BF)))
+        return q
+
+    def draft_attention(self, q, cache, pos):
+        """Pack causal DSpine attention directly into the input to the output projection."""
+        if not self.staged_draft or (self.rows, self.k, self.n) != (32, 4096, 4096):
+            raise ValueError("Expected a staged 32-row DSpine output projection")
+        _require(q, (1, 32, 32, 128), (BF,))
+        _require(pos, (32,), (torch.long,))
+        span = cache.keys.size(0)
+        if not SPAN <= span <= 32768:
+            raise ValueError("Unexpected DSpine KV capacity")
+        for plane in (cache.keys, cache.values):
+            _require(plane, (span, 8, 128), (BF,))
+        _require(self.w[0], (256, 64, 512), (torch.uint8,))
+        _bind_draft_tiles(self.lib)
+        check(
+            self.lib.draft_attention(
+                *pointers(q, cache.keys, cache.values, pos, *self.x),
+                1 / self.activation_scale,
+                self.w[0].data_ptr(),
+            )
+        )
+        return self._project()
 
     def match_paths(self, tree, pos):
         """Schedule row pairs and resolve partial KV tiles once per verification pass."""

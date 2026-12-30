@@ -444,6 +444,21 @@ MINILLM_NVFP4_WORK="$work" "$py" -m pytest -q tests/test_nvfp4_paired.py
     --out "$work/paired-causal.json" "$work/paired.json" "$work/paired-reserve.json"
 ```
 
+### Fuse the draft attention and input packing
+
+`draft_tiles4` keeps the `paired4` verifier and changes the five DSpine layers. The first layer looks up BF16 queries, keys and values. Later projections produce FP16. [Rotation](rotary.cuh) rounds those values to BF16 before normalizing and rotating the queries and keys.
+
+The draft rows form a single causal chain. Two adjacent queries share KV reads, and eight warps divide the prefix into 16-key tiles. [Attention](verify.cuh) rounds its result to BF16 and packs it for the output projection inside the same kernel. Changing the order of the attention sum can change the proposals. Compare the number of passes as well as their cost and verify all returned tokens.
+
+```bash
+MINILLM_NVFP4_WORK="$work" "$py" -m pytest -q tests/test_nvfp4_draft_tiles.py
+"${run[@]}" --suite mix --policies paired4 draft_tiles4 --out "$work/tiles.json"
+"${run[@]}" --suite reserve --offset 1 --policies paired4 draft_tiles4 \
+    --out "$work/tiles-reserve.json"
+"$py" -m benchmarks.nvfp4.causal "${paths[@]}" --policy draft_tiles4 \
+    --out "$work/tiles-causal.json" "$work/tiles.json" "$work/tiles-reserve.json"
+```
+
 ### How much do verifier precision and the shortlist each buy?
 
 The [verifier comparison](diagnostics/verifier.py) keeps the fitted `sender4` drafter, 32 slots and tree planner. Interleave two choices of decode weights (NVFP4 or FP8) with two ways to choose a token (rescore 256 candidates or multiply by the full FP16 head). Every run in the first command uses the same FP8 prefill and shortlisted first token. The program checks that each request starts with the same token across all four runs.

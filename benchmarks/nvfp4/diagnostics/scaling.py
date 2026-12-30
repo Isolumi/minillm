@@ -81,7 +81,10 @@ def profile(p, prompt, row, mode):
             duration += sum(measured)
         return duration / (1000 * WINDOW)
 
-    draft = ("_draft_parts", "_draft_merge") if mode in DRAFT_SPLIT else ("_decode",)
+    if mode in DRAFT_SPLIT:
+        draft = ("_draft_parts", "_draft_merge")
+    else:
+        draft = ("draft::attend",) if p.spine.attention is None else ("_decode",)
     target = (
         ("_prefix", "_suffix") if mode in ("split_target", "split_both") else ("verifier::attend",)
     )

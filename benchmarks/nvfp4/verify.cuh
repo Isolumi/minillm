@@ -1,4 +1,4 @@
-// One block handles one or two nodes of one GQA group. Four warps
+// One block handles one or two nodes of one GQA group. Its warps
 // split the prefix into 16-key tiles in *logical* order. A depth-d query
 // reads exactly the committed prefix and d+1 entries on its branch.
 // Included after the 16-value NVFP4 encoder in matrix.cu.
@@ -7,11 +7,19 @@ constexpr int W = 4;
 using ID = int64_t;
 constexpr unsigned FULL = ~0u;
 
+template <class T>
 __device__ __forceinline__ void dot(float4 &d, uint4 a, uint2 b) {
-    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 "
-                 "{%0,%1,%2,%3},{%4,%5,%6,%7},{%8,%9},{%0,%1,%2,%3};"
-                 : "+f"(d.x), "+f"(d.y), "+f"(d.z), "+f"(d.w)
-                 : "r"(a.x), "r"(a.y), "r"(a.z), "r"(a.w), "r"(b.x), "r"(b.y));
+    static_assert(std::is_same_v<T, half> || std::is_same_v<T, __nv_bfloat16>);
+    if constexpr (std::is_same_v<T, half>)
+        asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 "
+                     "{%0,%1,%2,%3},{%4,%5,%6,%7},{%8,%9},{%0,%1,%2,%3};"
+                     : "+f"(d.x), "+f"(d.y), "+f"(d.z), "+f"(d.w)
+                     : "r"(a.x), "r"(a.y), "r"(a.z), "r"(a.w), "r"(b.x), "r"(b.y));
+    else
+        asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 "
+                     "{%0,%1,%2,%3},{%4,%5,%6,%7},{%8,%9},{%0,%1,%2,%3};"
+                     : "+f"(d.x), "+f"(d.y), "+f"(d.z), "+f"(d.w)
+                     : "r"(a.x), "r"(a.y), "r"(a.z), "r"(a.w), "r"(b.x), "r"(b.y));
 }
 __device__ __forceinline__ void copy16(uint4 *dest, const uint4 *src) {
     unsigned addr = __cvta_generic_to_shared(dest);
@@ -32,9 +40,14 @@ template <bool T> __device__ __forceinline__ uint4 readtile(const uint4 *p) {
                      : "memory");
     return r;
 }
-__device__ __forceinline__ unsigned pair_bits(float a, float b) {
-    __half2_raw u = __floats2half2_rn(a, b);
-    return unsigned(u.x) | (unsigned(u.y) << 16);
+template <class T> __device__ __forceinline__ unsigned pair_bits(float a, float b) {
+    if constexpr (std::is_same_v<T, half>) {
+        __half2_raw u = __floats2half2_rn(a, b);
+        return unsigned(u.x) | (unsigned(u.y) << 16);
+    } else {
+        __nv_bfloat162_raw u = __floats2bfloat162_rn(a, b);
+        return unsigned(u.x) | (unsigned(u.y) << 16);
+    }
 }
 // Shuffle a 16-by-8 probability fragment into the B operands for V.T @ P.
 __device__ __forceinline__ unsigned transpose(unsigned a, int g, int u) {
@@ -114,18 +127,19 @@ __global__ void match_paths(const ID *tree, const ID *pos, int *plan) {
     }
 }
 
-// W warps work on disjoint 16-token chunks of one causal sequence.
+// Warps work on disjoint 16-token chunks of one causal sequence.
 // K @ Q.T produces 16 rows of scores for four query heads that share a
 // KV head. Use the remaining four columns for the next node when paired.
 // This halves the reads of the common prefix. At the branch point each
 // query still reads its own ancestors in its original reduction order.
-template <int Nodes, int M, bool Ancestors, bool Prefix, bool Cache, bool Matched = false>
+template <int Nodes, int M, bool Ancestors, bool Prefix, bool Cache,
+          bool Matched = false, int Warps = W, class T>
 __device__ __forceinline__ float4 stripe(
-    const half *__restrict__ q, const half *__restrict__ key, const half *__restrict__ value,
+    const T *__restrict__ q, const T *__restrict__ key, const T *__restrict__ value,
     const ID *pos, const ID *tree, const int *path, int row, int h, int warp,
     uint4 (&tile)[2][256], float4 (&accum)[8], int4 pair = {}) {
     int lane = threadIdx.x % 32, g = lane / 4, u = lane % 4;
-    // A null index is the independent causal replay. Its rows form a chain.
+    // A null index denotes a chain, used for causal replay and DSpine proposals.
     int n = Matched ? pair.z : int(pos[0]);
     int other = Matched ? pair.y : row + 1;
     auto length = [&](int r) { return n + (path ? int(tree[M + r]) : r) + 1; };
@@ -200,7 +214,7 @@ __device__ __forceinline__ float4 stripe(
         // and update only its four MMA columns in that iteration.
         bool split = !full && Nodes == 2 && !share && base + 16 > n;
         int next_branch = split ? 1 - branch : 0;
-        int next = next_branch ? base : base + W * 16;
+        int next = next_branch ? base : base + Warps * 16;
         bool active = !split || branch == u / 2;
         int end = active ? (u < 2 ? first : second) : 0;
         load(base, 0, vs, branch, full);
@@ -211,7 +225,7 @@ __device__ __forceinline__ float4 stripe(
         for (int d = 0; d < 8; d++) {
             int i = lane % 16;
             auto k = readtile<false>(&tile[1][16 * i + ((2 * d + lane / 16) ^ (i & 7))]);
-            dot(score, k, qb[d]);
+            dot<T>(score, k, qb[d]);
         }
         __syncwarp();
         load(next, 1, ks, next_branch, full);
@@ -239,7 +253,8 @@ __device__ __forceinline__ float4 stripe(
         sy = sy * ry + y + w;
         mx = ax;
         my = ay;
-        uint2 pv = make_uint2(transpose(pair_bits(x, y), g, u), transpose(pair_bits(z, w), g, u));
+        uint2 pv = make_uint2(transpose(pair_bits<T>(x, y), g, u),
+                              transpose(pair_bits<T>(z, w), g, u));
         asm volatile("cp.async.wait_group 1;" ::: "memory");
         __syncwarp();
 #pragma unroll
@@ -251,7 +266,7 @@ __device__ __forceinline__ float4 stripe(
             v.y *= ry;
             v.z *= rx;
             v.w *= ry;
-            dot(v, a, pv);
+            dot<T>(v, a, pv);
         }
         __syncwarp();
         return make_int2(next, next_branch);
@@ -261,7 +276,7 @@ __device__ __forceinline__ float4 stripe(
     if constexpr (Prefix) {
         // The next key tile is already in flight by the end of this
         // iteration. Both tiles must lie entirely in the shared prefix.
-        for (; base + (W + 1) * 16 <= n; base += W * 16)
+        for (; base + (Warps + 1) * 16 <= n; base += Warps * 16)
             update(base, 0, true);
     }
     while (base < extent) {
@@ -278,10 +293,10 @@ __device__ __forceinline__ float4 stripe(
     return make_float4(mx, my, sx, sy);
 }
 
-// Both layouts use the same order to merge four partial softmaxes and
-// pack the FP16 result directly into the NVFP4 output projection input.
-template <int Nodes, int Threads, class Stats, class Values>
-__device__ __forceinline__ void merge(Stats stats, Values values, half *packed, unsigned *bits,
+// Reduce the partial softmaxes in warp order. Round to the input type
+// of the projection before packing for the NVFP4 multiplication.
+template <int Nodes, int Threads, int Warps = W, class Stats, class Values, class T>
+__device__ __forceinline__ void merge(Stats stats, Values values, T *packed, unsigned *bits,
                                       uint8_t *scales, float inv, int row, int h, int other = -1) {
     constexpr int pairs = 2 * Nodes;
     int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
@@ -290,13 +305,13 @@ __device__ __forceinline__ void merge(Stats stats, Values values, half *packed, 
         float ax = -1e30f, ay = -1e30f, sx = 0, sy = 0;
         float4 a = {};
 #pragma unroll
-        for (int j = 0; j < W; j++) {
+        for (int j = 0; j < Warps; j++) {
             auto v = stats(j, ix % pairs);
             ax = fmaxf(ax, v.x);
             ay = fmaxf(ay, v.y);
         }
 #pragma unroll
-        for (int j = 0; j < W; j++) {
+        for (int j = 0; j < Warps; j++) {
             auto v = stats(j, ix % pairs);
             float rx = exp2f(v.x - ax), ry = exp2f(v.y - ay);
             auto partial = values(j, ix);
@@ -308,33 +323,33 @@ __device__ __forceinline__ void merge(Stats stats, Values values, half *packed, 
             a.w += partial.w * ry;
         }
         auto y = packed + head * 128 + col;
-        y[0] = half(a.x / sx);
-        y[8] = half(a.z / sx);
-        y[128] = half(a.y / sy);
-        y[136] = half(a.w / sy);
+        y[0] = T(a.x / sx);
+        y[8] = T(a.z / sx);
+        y[128] = T(a.y / sy);
+        y[136] = T(a.w / sy);
     }
-    // Form the out-projection input without sending the FP16 result
+    // Form the out-projection input without sending the attention result
     // through global memory. One warp packs each 512-element group.
     __syncthreads();
     if (threadIdx.x < 32 * Nodes) {
-        auto a = reinterpret_cast<const Block<half> *>(packed)[threadIdx.x];
+        auto a = reinterpret_cast<const Block<T> *>(packed)[threadIdx.x];
         int target = other >= 0 && warp ? other : row + warp;
         encode<false>(a, bits, scales, target, h * 32 + lane, 4096, inv);
     }
 }
 
-template <int Nodes, int M = 32, bool Ancestors = false, bool Prefix = false,
-          bool Staged = false, bool Matched = false>
-__global__ void attend(const half *__restrict__ q, const half *__restrict__ key,
-                       const half *__restrict__ value, const ID *pos, const ID *tree,
-                       const int *path, unsigned *bits, uint8_t *scales, float inv,
-                       const char *weights = nullptr) {
+template <int Nodes, int M, bool Ancestors, bool Prefix, bool Staged, bool Matched, int Warps,
+          class T>
+__device__ __forceinline__ void attention(
+    const T *__restrict__ q, const T *__restrict__ key, const T *__restrict__ value, const ID *pos,
+    const ID *tree, const int *path, unsigned *bits, uint8_t *scales, float inv, const char *weights) {
+    constexpr bool draft = std::is_same_v<T, __nv_bfloat16>;
     // Keep a full dependency on rotation. The output projection may
     // start early but must wait for this grid before reading bits/scales.
     if constexpr (Staged)
         cudaTriggerProgrammaticLaunchCompletion();
-    __shared__ uint4 tiles[W][2][256];
-    __shared__ float4 stats[W][2 * Nodes];
+    __shared__ uint4 tiles[Warps][2][256];
+    __shared__ float4 stats[Warps][2 * Nodes];
     int row = (blockIdx.x / 8) * Nodes, h = blockIdx.x % 8, lane = threadIdx.x % 32,
         warp = threadIdx.x / 32, g = lane / 4, u = lane % 4;
     int4 pair = {};
@@ -343,16 +358,18 @@ __global__ void attend(const half *__restrict__ q, const half *__restrict__ key,
         row = pair.x;
     }
     float4 accum[8] = {};
-    auto state = stripe<Nodes, M, Ancestors, Prefix, false, Matched>(
+    auto state = stripe<Nodes, M, Ancestors, Prefix, draft, Matched, Warps>(
         q, key, value, pos, tree, path, row, h, warp, tiles[warp], accum, pair);
     if constexpr (Staged) {
-        // Rotation requested the first MiB. While merging the attention tiles,
-        // request another 3 MiB of the contiguous 8 MiB output weight plane.
+        // Prefetch part of the next 8 MiB weight plane during reduction.
+        // For Qwen, rotation has already requested the first MiB.
         constexpr unsigned bytes = 8192;
+        constexpr unsigned start = draft ? 0 : 1 << 20;
+        constexpr unsigned tiles_to_read = draft ? 512 : 384;
         static_assert(Nodes == 2 && M == 32 && Prefix && Ancestors);
         unsigned tile = blockIdx.x + 128 * threadIdx.x;
-        if (tile < 384) {
-            const char *p = weights + (1 << 20) + tile * bytes;
+        if (tile < tiles_to_read) {
+            const char *p = weights + start + tile * bytes;
             asm volatile("cp.async.bulk.prefetch.L2.global.L2::cache_hint [%0], %1, %2;"
                          : : "l"(p), "r"(bytes), "l"(stream_policy()));
         }
@@ -368,11 +385,22 @@ __global__ void attend(const half *__restrict__ q, const half *__restrict__ key,
     __syncthreads();
     // The key buffers are free after wait_group 0 and the block
     // barrier. Value buffers still hold the partial accumulators.
-    __shared__ __align__(16) half scratch[Ancestors ? 1 : 512 * Nodes];
-    auto packed = Ancestors ? reinterpret_cast<half *>(tiles[0][1]) : scratch;
+    __shared__ __align__(16) T scratch[Ancestors ? 1 : 512 * Nodes];
+    auto packed = Ancestors ? reinterpret_cast<T *>(tiles[0][1]) : scratch;
     auto moments = [&](int j, int i) { return stats[j][i]; };
     auto values = [&](int j, int i) { return reinterpret_cast<float4 *>(tiles[j][0])[i]; };
-    merge<Nodes, W * 32>(moments, values, packed, bits, scales, inv, row, h, Matched ? pair.y : -1);
+    merge<Nodes, Warps * 32, Warps>(moments, values, packed, bits, scales, inv, row, h,
+                                   Matched ? pair.y : -1);
+}
+
+template <int Nodes, int M = 32, bool Ancestors = false, bool Prefix = false,
+          bool Staged = false, bool Matched = false>
+__global__ void attend(const half *__restrict__ q, const half *__restrict__ key,
+                       const half *__restrict__ value, const ID *pos, const ID *tree,
+                       const int *path, unsigned *bits, uint8_t *scales, float inv,
+                       const char *weights = nullptr) {
+    attention<Nodes, M, Ancestors, Prefix, Staged, Matched, W>(
+        q, key, value, pos, tree, path, bits, scales, inv, weights);
 }
 
 } // namespace verifier

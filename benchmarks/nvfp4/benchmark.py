@@ -120,6 +120,7 @@ POLICIES["staged4"] = policy(POLICIES["pool4"], overlap_verifier=True)
 POLICIES["staged_draft4"] = policy(POLICIES["staged4"], overlap_draft=True)
 POLICIES["sender4"] = policy(POLICIES["staged_draft4"], fused_messages=True)
 POLICIES["paired4"] = policy(POLICIES["sender4"], match_rows=True)
+POLICIES["draft_tiles4"] = policy(POLICIES["paired4"], pack_draft_attention=True)
 
 
 def uses_spine(name):
@@ -222,6 +223,10 @@ def stream_draft(p, cfg, layouts=None):
                 block.down.stripe_down(layouts)
     if cfg.get("fused_messages"):
         p.spine.fuse_messages(p.draft_blocks[0].out.lib)
+    if cfg.get("pack_draft_attention"):
+        # The projection consumes the tiles directly. A split-attention
+        # diagnostic can still select an explicit BF16 attention function.
+        p.spine.attention = None
     if cfg.get("overlap_draft"):
         for index, block in enumerate(p.draft_blocks):
             if index:  # The first QKV is cached with the draft mask rows.

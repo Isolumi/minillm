@@ -116,8 +116,8 @@ extern "C" int staged_rotary(cudaStream_t stream, const verifier::Four *x, const
                              verifier::Four *k, verifier::Four *v, const char *out) {
     if (!out)
         return -1;
-    return staged::launch(stream, 96, 512, verifier::rotary<true, true>, x, qs, ks, cosine, sine,
-                          pos, q, k, v, out);
+    return staged::launch(stream, 96, 512, verifier::rotary<true, true, verifier::Four, verifier::Four>,
+                          x, qs, ks, cosine, sine, pos, q, k, v, out);
 }
 
 extern "C" int staged_attention(cudaStream_t stream, const half *q, const half *k, const half *v,
@@ -142,5 +142,42 @@ extern "C" int matched_attention(cudaStream_t stream, const half *q, const half 
         return -1;
     verifier::attend<2, 32, true, true, true, true>
         <<<128, 32 * verifier::W, 0, stream>>>(q, k, v, pos, tree, plan, bits, scales, inv, out);
+    return cudaGetLastError();
+}
+
+// DSpine's 32 rows form one causal chain. Two queries can always
+// share their keys and values. Each query masks its own future.
+namespace draft {
+constexpr int AttentionWarps = 8;
+__global__ void attend(const __nv_bfloat16 *q, const __nv_bfloat16 *k, const __nv_bfloat16 *v,
+                       const int64_t *pos, unsigned *bits, uint8_t *scales, float inv,
+                       const char *out) {
+    verifier::attention<2, 32, true, true, true, false, AttentionWarps>(
+        q, k, v, pos, nullptr, nullptr, bits, scales, inv, out);
+}
+} // namespace draft
+
+extern "C" int draft_rotary(cudaStream_t stream, const void *input, const verifier::DraftFour *qs,
+                            const verifier::DraftFour *ks, const verifier::DraftFour *cosine,
+                            const verifier::DraftFour *sine, const int64_t *pos, verifier::DraftFour *q,
+                            verifier::DraftFour *k, verifier::DraftFour *v, const char *out, int bf16) {
+    if (!out || (bf16 != 0 && bf16 != 1))
+        return -1;
+    using BF = verifier::DraftFour;
+    using FP = verifier::Four;
+    if (bf16)
+        return staged::launch(stream, 192, 256, verifier::rotary<true, true, BF, BF>,
+                              static_cast<const BF *>(input), qs, ks, cosine, sine, pos, q, k, v, out);
+    return staged::launch(stream, 192, 256, verifier::rotary<true, true, FP, BF>,
+                          static_cast<const FP *>(input), qs, ks, cosine, sine, pos, q, k, v, out);
+}
+
+extern "C" int draft_attention(cudaStream_t stream, const __nv_bfloat16 *q, const __nv_bfloat16 *k,
+                               const __nv_bfloat16 *v, const int64_t *pos, unsigned *bits,
+                               uint8_t *scales, float inv, const char *out) {
+    if (!out || !(inv > 0))
+        return -1;
+    draft::attend<<<128, 32 * draft::AttentionWarps, 0, stream>>>(
+        q, k, v, pos, bits, scales, inv, out);
     return cudaGetLastError();
 }

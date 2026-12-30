@@ -75,7 +75,7 @@ def draft_cost(names, times, head, planner):
     for index in projections:
         status[index] = "products"
     for i, name in enumerate(names[:final]):
-        if name == "_decode":
+        if name.removeprefix("void ") in ("_decode", "draft::attend"):
             status[i] = "attention"
         if name == "_unit":
             j = next(
