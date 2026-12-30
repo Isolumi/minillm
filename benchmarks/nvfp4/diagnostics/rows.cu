@@ -5,14 +5,18 @@
 template <int M>
 static int one(cudaStream_t s, const uint4 *x, const unsigned *sx, const uint4 *w,
                const unsigned *sw, half *y, int n, int k, float alpha) {
-    // Keep at most eight output fragments per warp.
-    constexpr int N = M <= 32 ? 32 : 16;
+    // A wider tile amortizes the K reduction. Limit unrolling at
+    // 64 slots to reduce pressure on the register file.
+    constexpr int N = 32;
+    constexpr int Q = M == 48 ? 2 : 4;
+    constexpr int O = M == 48 ? 4 : 2;
+    constexpr int Down = M == 48 ? 4 : (M == 64 ? 1 : 2);
     if (n == 6144 && k == 4096)
-        distributed<16, 4096, 4, M><<<n / 16, 256, 0, s>>>(x, sx, w, sw, y, n, alpha);
+        distributed<16, 4096, Q, M><<<n / 16, 256, 0, s>>>(x, sx, w, sw, y, n, alpha);
     else if (n == 4096 && k == 4096)
-        distributed<N, 4096, 2, M><<<n / N, 256, 0, s>>>(x, sx, w, sw, y, n, alpha);
+        distributed<N, 4096, O, M><<<n / N, 256, 0, s>>>(x, sx, w, sw, y, n, alpha);
     else if (n == 4096 && k == 12288)
-        distributed<N, 12288, 2, M><<<n / N, 256, 0, s>>>(x, sx, w, sw, y, n, alpha);
+        distributed<N, 12288, Down, M><<<n / N, 256, 0, s>>>(x, sx, w, sw, y, n, alpha);
     else if ((k == 1536 && n == 151936) || (k == 20480 && n == 4096))
         product<M, 16, 8, 1, true><<<n / 16, 256, 0, s>>>(x, sx, w, sw, y, n, k, alpha);
     else if (k == 4096 && n == 10240)

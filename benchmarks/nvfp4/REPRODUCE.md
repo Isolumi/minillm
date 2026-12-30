@@ -94,9 +94,11 @@ The benchmark times each whole request. The two profilers rerun those decisions 
 "$py" -m benchmarks.nvfp4.causal "${paths[@]}" --policy adaptive4 --out "$work/self-check.json" \
     "$work/primary.json" "$work/reserve.json"
 "$py" -m benchmarks.nvfp4.diagnostics.widths "${paths[@]}" --out "$work/widths.json"
-for name in quick4 spine4; do
+for name in quick4 spine4 adaptive4; do
     "$py" -m benchmarks.nvfp4.diagnostics.trees "${paths[@]}" --policy "$name" \
         --suite mix --out "$work/slots-$name.json"
+done
+for name in quick4 spine4; do
     "$py" -m benchmarks.nvfp4.headroom "${paths[@]}" "$work/primary.json" --policy "$name" \
         --widths "$work/widths.json" --paths "$work/$name-paths.json" --out "$work/$name-room.json"
 done
@@ -112,7 +114,9 @@ The `confidence`, `density`, `footprint`, `prompt` and `loopback` diagnostics ta
     --trial "$work/primary.json" --out "$work/http.json"
 ```
 
-The [live width comparison](diagnostics/trees.py) changes the number of verifier slots. The approximate output head always projects 32 rows at a time, padding the final group if necessary. Changing this matrix shape can change rounding, the shortlist and eventually the reply. We charge the padding to the wider and narrower runs. The fixed-prefix check compares hidden states, shortlist inputs, IDs and cache entries. The live run also checks full replies, stops and the original 32-slot pass boundaries.
+The [live width comparison](diagnostics/trees.py) changes the number of verifier slots. Each width uses [its own projection settings](diagnostics/rows.cu). At 48 and 64 slots, the attention output and MLP down projections accumulate 32 output channels in the same block. Up to two output fragments per warp share the work of reducing across the input dimension. The addition order stays fixed.
+
+The approximate output head always projects 32 rows at a time, padding the final group if necessary. Changing this matrix shape can change rounding, the shortlist and eventually the reply. We charge the padding to the wider and narrower runs. The fixed-prefix check compares hidden states, shortlist inputs, IDs and cache entries. The live run also checks full replies, stops and the original 32-slot pass boundaries.
 
 [Headroom](headroom.py) records what the draft would have proposed after **every** output prefix. It checks the 32-slot trace against every measured pass. A wider tree may leave a different prefix for the following pass. [Width pricing](diagnostics/prices.py) uses measured verification times at each cache length. [Recovery](diagnostics/recovery.py) asks what happens if we correctly add one more draft token at a given fraction of misses. It follows the resulting prefixes all the way to the stop or token limit. The reported break-even cost is the extra time we could spend on **each new pass** before losing the gain. The recovery and routing estimates assume access to information unavailable at generation time. Keep them separate from live throughput.
 

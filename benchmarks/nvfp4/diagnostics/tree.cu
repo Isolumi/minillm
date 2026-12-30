@@ -1,6 +1,7 @@
 // Live version of the wider-tree counterfactual. Slots are topologically
 // ordered, while each accepted chain is at most 32 tokens long.
 #include "../../pctree/diagnostics/extend.cu"
+#include "../prices.cuh"
 
 static_assert((M == 512 && D == 15) || (M == 128 && D == 31));
 constexpr int Chain = 32;
@@ -23,27 +24,44 @@ __global__ void ancestors(int width, const Id *tree, const int *parents, int *pa
     }
 }
 
-extern "C" int propose(cudaStream_t stream, const Id *root, const Id *ids, const BF *base,
-                       const BF *bias, Id *tree, int *parents, Node *nodes, float *edges,
-                       int width) {
+template <class Cost>
+static int propose_tree(cudaStream_t stream, const Id *root, const Id *ids, const BF *base,
+                        const BF *bias, Id *tree, int *parents, Node *nodes, float *edges,
+                        int width, Cost cost) {
     switch (width) {
     case 16:
-        extended<16><<<1, W, 0, stream>>>(root, ids, base, bias, nodes, edges);
+        extended<16><<<1, W, 0, stream>>>(root, ids, base, bias, nodes, edges, cost);
         break;
     case 32:
-        extended<32><<<1, W, 0, stream>>>(root, ids, base, bias, nodes, edges);
+        extended<32><<<1, W, 0, stream>>>(root, ids, base, bias, nodes, edges, cost);
         break;
     case 48:
-        extended<48><<<1, W, 0, stream>>>(root, ids, base, bias, nodes, edges);
+        extended<48><<<1, W, 0, stream>>>(root, ids, base, bias, nodes, edges, cost);
         break;
     case 64:
-        extended<64><<<1, W, 0, stream>>>(root, ids, base, bias, nodes, edges);
+        extended<64><<<1, W, 0, stream>>>(root, ids, base, bias, nodes, edges, cost);
         break;
     default:
         return -1;
     }
     write_slots<<<1, width, 0, stream>>>(width, nodes, tree, parents);
     return cudaGetLastError();
+}
+
+extern "C" int propose(cudaStream_t stream, const Id *root, const Id *ids, const BF *base,
+                       const BF *bias, Id *tree, int *parents, Node *nodes, float *edges,
+                       int width) {
+    return propose_tree(stream, root, ids, base, bias, tree, parents, nodes, edges, width,
+                        StandardCost{});
+}
+
+extern "C" int propose_priced(cudaStream_t stream, const Id *root, const Id *ids, const BF *base,
+                              const BF *bias, Id *tree, int *parents, Node *nodes, float *edges,
+                              const int *result, const float *terms, int width) {
+    if (M != 128 || D != 31 || !result || !terms)
+        return -1;
+    return propose_tree(stream, root, ids, base, bias, tree, parents, nodes, edges, width,
+                        TreePrices{result, terms});
 }
 
 extern "C" int index_paths(cudaStream_t stream, const Id *tree, const int *parents, int *paths,

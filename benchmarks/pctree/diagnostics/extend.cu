@@ -6,9 +6,17 @@
 struct Node {
     int id, depth, parent, rank;
 };
-template <int SLOTS>
+
+struct StandardCost {
+    __device__ __forceinline__ void operator()(const BF *v, const BF *b, float *row, float price,
+                                              int) const {
+        expand(v, b, row, price, 1.f / 1.4f);
+    }
+};
+
+template <int SLOTS, class Cost>
 __global__ void extended(const Id *root, const Id *ids, const BF *base, const BF *bias, Node *nodes,
-                         float *edges) {
+                         float *edges, Cost cost) {
     static_assert(SLOTS >= 16 && SLOTS <= 256 && SLOTS % 16 == 0);
     __shared__ int level[SLOTS], token[SLOTS];
     __shared__ float live[SLOTS];
@@ -28,7 +36,7 @@ __global__ void extended(const Id *root, const Id *ids, const BF *base, const BF
             break;
         if (depth < D) {
             float *row = edges + s * M;
-            expand(base + depth * M, bias + (depth * M + rank) * M, row, price, 1.f / 1.4f);
+            cost(base + depth * M, bias + (depth * M + rank) * M, row, price, depth);
             float val;
             int idx;
             cheapest(row, val, idx);
@@ -68,6 +76,6 @@ __global__ void extended(const Id *root, const Id *ids, const BF *base, const BF
 }
 extern "C" int wider(cudaStream_t stream, const Id *root, const Id *ids, const BF *base,
                      const BF *bias, Node *nodes, float *edges) {
-    extended<256><<<1, W, 0, stream>>>(root, ids, base, bias, nodes, edges);
+    extended<256><<<1, W, 0, stream>>>(root, ids, base, bias, nodes, edges, StandardCost{});
     return cudaGetLastError();
 }

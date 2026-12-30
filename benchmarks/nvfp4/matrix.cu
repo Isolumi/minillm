@@ -379,7 +379,7 @@ distributed_impl(const uint4 *__restrict__ x, const unsigned *__restrict__ sx,
     constexpr int Warps = 8, B = N / 16;
     int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
     constexpr int A = M / 16, fragments = 2 * A * B;
-    static_assert(M % 16 == 0 && fragments <= Warps);
+    static_assert(M % 16 == 0 && fragments <= 2 * Warps);
     float4 acc[A][B][2] = {};
     accumulate<M, N, Warps, Unroll, true, false>(x, sx, w, sw, K, acc);
     __shared__ float4 partial[Warps][fragments][32];
@@ -387,23 +387,34 @@ distributed_impl(const uint4 *__restrict__ x, const unsigned *__restrict__ sx,
     for (int f = 0; f < fragments; f++)
         partial[warp][f][lane] = acc[f / (2 * B)][(f / 2) % B][f % 2];
     __syncthreads();
-    constexpr int chunks = fragments * 32 / Warps;
-    if (lane >= chunks)
-        return;
-    int offset = warp * chunks + lane, f = offset / 32, slot = offset % 32;
-    int i = f / (2 * B), j = f / 2 % B, r = f % 2;
-    auto a = partial[0][f][slot];
+    auto store = [&](int f, int slot) {
+        int i = f / (2 * B), j = f / 2 % B, r = f % 2;
+        auto a = partial[0][f][slot];
 #pragma unroll
-    for (int t = 1; t < Warps; t++) {
-        auto b = partial[t][f][slot];
-        a.x += b.x;
-        a.y += b.y;
-        a.z += b.z;
-        a.w += b.w;
+        for (int t = 1; t < Warps; t++) {
+            auto b = partial[t][f][slot];
+            a.x += b.x;
+            a.y += b.y;
+            a.z += b.z;
+            a.w += b.w;
+        }
+        auto dst = y + (i * 16 + slot / 4) * n + blockIdx.x * N + j * 16 + r * 8 + 2 * (slot % 4);
+        *reinterpret_cast<half2 *>(dst) = __floats2half2_rn(a.x * alpha, a.y * alpha);
+        *reinterpret_cast<half2 *>(dst + 8 * n) = __floats2half2_rn(a.z * alpha, a.w * alpha);
+    };
+    if constexpr (M <= 32) {
+        constexpr int chunks = fragments * 32 / Warps;
+        if (lane < chunks) {
+            int offset = warp * chunks + lane;
+            store(offset / 32, offset % 32);
+        }
+    } else {
+        // Give each warp whole fragments. Wider tiles can have up to
+        // sixteen fragments per CTA, with two reductions per warp.
+#pragma unroll
+        for (int f = warp; f < fragments; f += Warps)
+            store(f, lane);
     }
-    auto dst = y + (i * 16 + slot / 4) * n + blockIdx.x * N + j * 16 + r * 8 + 2 * (slot % 4);
-    *reinterpret_cast<half2 *>(dst) = __floats2half2_rn(a.x * alpha, a.y * alpha);
-    *reinterpret_cast<half2 *>(dst + 8 * n) = __floats2half2_rn(a.z * alpha, a.w * alpha);
 }
 
 template <int N, int K, int Unroll, int M = 32>
@@ -426,7 +437,8 @@ fused_mlp_impl(const uint4 *__restrict__ x, const unsigned *__restrict__ sx,
     static_assert(M >= 16 && M <= 64 && M % 16 == 0);
     constexpr int A = M / 16;
     float4 acc[A][2][2] = {};
-    accumulate<M, 32, 2, 4, true, true>(x, sx, w, sw, 4096, acc);
+    constexpr int Unroll = M > 32 ? 2 : 4;
+    accumulate<M, 32, 2, Unroll, true, true>(x, sx, w, sw, 4096, acc);
     __shared__ float4 parts[2][A][2][2][32];
 #pragma unroll
     for (int f = 0; f < 4 * A; f++) {
@@ -439,20 +451,21 @@ fused_mlp_impl(const uint4 *__restrict__ x, const unsigned *__restrict__ sx,
         float v = float(half(a * alpha));
         return __hmul(half(v / (1.f + __expf(-v))), half(b * alpha));
     };
+    // Keep the ordinary 32-slot mapping. For other widths, assigning
+    // one eight-channel half to each warp also balances odd tile counts.
 #pragma unroll
-    for (int tile = warp; tile < A; tile += 2) {
-#pragma unroll
-        for (int r = 0; r < 2; r++) {
-            auto reduce = [&](int j) {
-                auto a = parts[0][tile][j][r][lane], b = parts[1][tile][j][r][lane];
-                return make_float4(a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w);
-            };
-            auto gate = reduce(0), up = reduce(1);
-            int row = tile * 16 + group;
-            buf[row][r * 4 + sub] = __halves2half2(combine(gate.x, up.x), combine(gate.y, up.y));
-            buf[row + 8][r * 4 + sub] =
-                __halves2half2(combine(gate.z, up.z), combine(gate.w, up.w));
-        }
+    for (int fragment = 0; fragment < A; fragment++) {
+        int tile = M == 32 ? warp : fragment;
+        int r = M == 32 ? fragment : warp;
+        auto reduce = [&](int j) {
+            auto a = parts[0][tile][j][r][lane], b = parts[1][tile][j][r][lane];
+            return make_float4(a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w);
+        };
+        auto gate = reduce(0), up = reduce(1);
+        int row = tile * 16 + group;
+        buf[row][r * 4 + sub] = __halves2half2(combine(gate.x, up.x), combine(gate.y, up.y));
+        buf[row + 8][r * 4 + sub] =
+            __halves2half2(combine(gate.z, up.z), combine(gate.w, up.w));
     }
     __syncthreads();
     if (threadIdx.x < M) {

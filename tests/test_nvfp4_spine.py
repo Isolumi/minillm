@@ -124,20 +124,20 @@ def test_wider_spine_tree_preserves_all_covered_ancestors(work, width):
         search.plan(root, ids, values, bias[:, :, :64], tree, query=query)
 
 
-def _scheduled_reference(root, scores, transitions, bands):
+def _scheduled_reference(root, scores, transitions, bands, width=32):
     """Build the same paths by pushing every child into a CPU heap."""
     from heapq import heappop, heappush
 
     pending = [(0.0, 0, -1, 0)]
     nodes = []
-    while len(nodes) < 32:
+    while len(nodes) < width:
         price, depth, parent, column = heappop(pending)
         token = root if parent < 0 else (depth - 1) * 128 + column
         slot = len(nodes)
         mask = (1 << slot) | (nodes[parent][3] if slot else 0)
         nodes.append((token, depth, parent, mask))
-        if slot == 31:
-            break
+        if slot + 1 == width or depth == 31:
+            continue
         inv, edge, mass, gap, constant = bands[0 if depth == 0 else 1 if depth < 4 else 2]
         logits = (scores[depth] + edge * transitions[depth, column]) * inv
         offset = logits.max()
@@ -160,19 +160,25 @@ def test_price_parameters_are_recorded_with_the_policy():
     assert fixed["temperature"] is None and adaptive["temperature"] is None
 
 
-def test_scheduled_tree_reads_previous_commit_and_resets(work):
+@pytest.mark.parametrize("slots", [None, 16, 32, 48, 64])
+def test_scheduled_tree_reads_previous_commit_and_resets(work, slots):
+    from benchmarks.nvfp4.diagnostics.trees import SpineTree
+
     torch.manual_seed(5090)
     p = SimpleNamespace(products=SimpleNamespace(lib=None))
     costs = spine.prices(adaptive=True)
     search = spine.Tree(p, work, costs=costs)
+    width = slots or 32
+    if slots is not None:
+        search = SpineTree(p, work, slots, costs=search.costs)
     ids = torch.arange(31 * 128, device="cuda").reshape(31, 128)
     scores = (torch.randn((31, 128)) * 3.25).bfloat16()
     bias = (torch.randn((31, 128, 128)) * 2.0).bfloat16()
     root = torch.tensor([5404], device="cuda")
     values, transitions = scores.cuda(), bias.cuda()
     query = torch.empty(31, 512, device="cuda")
-    tree = torch.empty(3, 32, device="cuda", dtype=torch.long)
-    expected = [_scheduled_reference(5404, scores.double(), bias.double(), v) for v in costs]
+    tree = torch.empty(3, width, device="cuda", dtype=torch.long)
+    expected = [_scheduled_reference(5404, scores.double(), bias.double(), v, width) for v in costs]
     assert len({tuple(sequence) for sequence in expected}) == 3
     for previous, mode in [(None, 0), (1, 1), (8, 1), (9, 2), (32, 2), (None, 0)]:
         if previous is None:
@@ -185,7 +191,13 @@ def test_scheduled_tree_reads_previous_commit_and_resets(work):
         assert tree[0].tolist() == list(tokens)
         assert tree[1].tolist() == list(depths)
         assert search.parents.tolist() == list(parents)
-        assert tree[2].tolist() == list(masks)
+        if slots is None:
+            assert tree[2].tolist() == list(masks)
+        else:
+            path = search.path(tree).tolist()
+            for i, mask in enumerate(masks):
+                ancestors = [j for j in range(i + 1) if mask & (1 << j)]
+                assert path[i][: depths[i] + 1] == ancestors
     costs[0][0][3] = -1
     with pytest.raises(ValueError, match="Invalid tree prices"):
         spine.Tree(p, work, costs=costs)
