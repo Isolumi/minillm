@@ -10,7 +10,7 @@ import torch
 
 from benchmarks.forktree.engine import REQUEST
 
-from ..benchmark import Engine, parser, prepare_engine, variant
+from ..benchmark import Engine, prepare_engine, spine_parser, variant
 from ..comparison.span import BUDGETS, LIMITS, inputs
 
 
@@ -89,19 +89,19 @@ def window(p, prompt):
 def run(args):
     if args.local or args.out.exists():
         raise ValueError("Use calibrated weights and a new output path")
-    args.policies = ["spine4"]
+    args.policies = [args.policy]
     data = inputs(args.model, args.longest)
     capacity = args.longest + max(LIMITS)
     base, w = prepare_engine(args, engine=partial(Engine, capacity=capacity))
     try:
-        p = variant(base, w, "spine4", args.pctree)
+        p = variant(base, w, args.policy, args.pctree)
         prompts = [
             REQUEST["ids"][:128],
             *[v[0]["prompt"] for k, v in data.items() if k.endswith("-1")],
         ]
         result = {
             "scope": "One prompt per length, no prefix reuse. Warm kernels. Report the median of seven synchronized wall times and the mean of three separate GPU profiles.",
-            "policy": "spine4",
+            "policy": args.policy,
             "capacity": capacity,
             "windows": [window(p, prompt) for prompt in prompts],
         }
@@ -113,7 +113,7 @@ def run(args):
 
 
 if __name__ == "__main__":
-    cli = parser(__doc__)
+    cli = spine_parser(__doc__)
     cli.add_argument("--longest", type=int, choices=BUDGETS[1:], default=8192)
     with torch.cuda.stream(torch.cuda.Stream()):
         run(cli.parse_args())

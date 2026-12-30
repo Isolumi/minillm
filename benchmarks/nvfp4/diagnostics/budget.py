@@ -105,6 +105,8 @@ def precision_costs(trials, gb_s, goal):
         ("compact", "FP8"),
         ("quick4", "NVFP4"),
         ("spine4", "NVFP4"),
+        ("fixed4", "NVFP4"),
+        ("adaptive4", "NVFP4"),
     ):
         if name not in trials:
             continue

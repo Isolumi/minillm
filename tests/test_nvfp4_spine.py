@@ -189,3 +189,23 @@ def test_scheduled_tree_reads_previous_commit_and_resets(work):
     costs[0][0][3] = -1
     with pytest.raises(ValueError, match="Invalid tree prices"):
         spine.Tree(p, work, costs=costs)
+
+
+@pytest.mark.parametrize("policy", ["spine4", "fixed4", "adaptive4"])
+def test_spine_diagnostics_capture_the_selected_planner(policy):
+    from benchmarks.nvfp4.benchmark import capture_spine, spine_parser
+
+    cli = spine_parser("measure")
+    args = cli.parse_args(["--policy", policy, "--out", "experiment.json"])
+    planners = {"fixed4": object(), "adaptive4": object()}
+    ordinary = object()
+    recorded = {}
+    p = SimpleNamespace(
+        spine=SimpleNamespace(search=ordinary), priced=planners, capture=recorded.update
+    )
+    capture_spine(p, args.policy)
+    assert recorded == {
+        "search": ordinary if policy == "spine4" else planners[policy],
+        "ordered": True,
+        "fast_context": True,
+    }

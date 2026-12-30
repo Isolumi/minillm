@@ -178,11 +178,15 @@ def configure(p, name, *, draft=True):
             p.draft_head4 = p.draft_head4.streamed()
 
 
+def capture_spine(p, name):
+    p.capture(search=p.priced.get(name, p.spine.search), ordered=True, fast_context=True)
+
+
 def variant(engine, weights, name, pctree):
     p = copy.copy(engine.depth if uses_spine(name) else engine)
     configure(p, name)
     if p.spine is not None:
-        p.capture(search=p.priced.get(name, p.spine.search), ordered=True, fast_context=True)
+        capture_spine(p, name)
         return p
     if not p.draft4:
         return capture(None, p, weights, CONTROL, None, pctree)
@@ -259,6 +263,13 @@ def parser(doc, *, output=True):
             "--local", action="store_true", help="Use uncalibrated weight scales (diagnostic only)"
         )
         cli.add_argument("--out", type=Path, required=True)
+    return cli
+
+
+def spine_parser(doc):
+    cli = parser(doc)
+    choices = [name for name in POLICIES if uses_spine(name)]
+    cli.add_argument("--policy", choices=choices, default="spine4")
     return cli
 
 

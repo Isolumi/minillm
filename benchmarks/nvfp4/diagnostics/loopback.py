@@ -20,7 +20,7 @@ import uvicorn
 from benchmarks.forktree.data import cases
 from minillm.runner import Runner
 
-from ..benchmark import POLICIES, configure, parser, prepare_engine
+from ..benchmark import POLICIES, capture_spine, configure, prepare_engine, spine_parser
 from ..comparison.protocol import STOPS, sequence, validate
 from .footprint import shrink
 from .frontend import reconstruct
@@ -145,7 +145,7 @@ def summary(rows):
 def replay(args, client, server, runner):
     raw = args.trial.read_bytes()
     trial = json.loads(raw)
-    if trial["policies"]["spine4"] != POLICIES["spine4"]:
+    if trial["policies"][args.policy] != POLICIES[args.policy]:
         raise ValueError("Expected the fitted DSpine benchmark")
     inputs = cases(args.fork, args.model)
     tok = server.engine.tokenizer
@@ -155,7 +155,7 @@ def replay(args, client, server, runner):
     groups = {}
     for g in ("instructions", "math"):
         group = trial["groups"][g]
-        saved = group["rows"]["spine4"]
+        saved = group["rows"][args.policy]
         validate(group, g, inputs[g], saved)
         batch = []
         for case, row in zip(inputs[g], saved, strict=True):
@@ -184,14 +184,14 @@ def replay(args, client, server, runner):
 def run(args):
     if args.local or "minillm.server" in sys.modules or args.out.exists():
         raise ValueError("Run separately with calibrated weights and a fresh output path")
-    args.policies = ["spine4"]
+    args.policies = [args.policy]
     base, weights = prepare_engine(args)
     p = base.depth
     del base, weights
     try:
-        configure(p, "spine4")
+        configure(p, args.policy)
         shrink(p)
-        p.capture(search=p.spine.search, ordered=True, fast_context=True)
+        capture_spine(p, args.policy)
         runner = Measured(p)
         # Reuse the unmodified HTTP implementation. Only this experiment's
         # process uses an alternative runner when importing the server.
@@ -207,6 +207,7 @@ def run(args):
                 request(client, server, runner, "What is one plus one?", 8)
                 data = request(client, server, runner, args.prompt, args.limit)
                 print(data["text"])
+        data["policy"] = args.policy
         with args.out.open("x") as f:
             json.dump(data, f, allow_nan=False, indent=2)
             f.write("\n")
@@ -215,7 +216,7 @@ def run(args):
 
 
 if __name__ == "__main__":
-    cli = parser(__doc__)
+    cli = spine_parser(__doc__)
     mode = cli.add_mutually_exclusive_group(required=True)
     mode.add_argument("--trial", type=Path)
     mode.add_argument("--prompt")

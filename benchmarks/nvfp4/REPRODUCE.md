@@ -68,7 +68,7 @@ layers=(stream4 rank4 tiled4 bucket4)
 
 ## Separate acceptance from verification cost
 
-Fit the two draft projections on the same 60 development prompts. The smaller DSpark projection uses 1,280 of the 2,048 fitted directions. The [DSpine checkpoint](https://huggingface.co/tencent/Qwen3-8B-DSpine-b16/tree/bdf1fb7373e72ef19139f66b4b259b9cac49bee6) supplies the five draft layers and the learned connections between adjacent guesses. We extrapolate it to 31 future positions. Both variants keep the 32-slot verifier and can choose from the full Qwen vocabulary at verification.
+Fit the two draft projections on the same 60 development prompts. The smaller DSpark projection uses 1,280 of the 2,048 fitted directions. The [DSpine checkpoint](https://huggingface.co/tencent/Qwen3-8B-DSpine-b16/tree/bdf1fb7373e72ef19139f66b4b259b9cac49bee6) supplies the five draft layers and the learned connections between adjacent guesses. We extrapolate it to 31 future positions. All three runs use 32 verification slots and the same Qwen output head. `quick4` uses DSpark. `spine4` and `adaptive4` share the DSpine weights. Only the rule for spending 31 guesses changes between the latter two.
 
 ```bash
 .venv/bin/hf download tencent/Qwen3-8B-DSpine-b16 \
@@ -78,20 +78,20 @@ Fit the two draft projections on the same 60 development prompts. The smaller DS
 "$py" -m benchmarks.nvfp4.spine_basis "${paths[@]}" --out "$work/spine.safetensors"
 export MINILLM_NVFP4_WORK="$work" MINILLM_PCTREE_WORK="$tree"
 "$py" -m pytest -q tests/test_nvfp4*.py
-"$py" -m benchmarks.nvfp4.check_prefill "${paths[@]}" --policy spine4 --out "$work/cache-check.json"
-"${run[@]}" --suite full --policies spine4 quick4 --out "$work/primary.json"
-"${run[@]}" --suite reserve --offset 1 --policies spine4 quick4 --out "$work/reserve.json"
-"${run[@]}" --suite mix --offset 1 --policies quick4 spine4 --out "$work/repeat.json"
+"$py" -m benchmarks.nvfp4.check_prefill "${paths[@]}" --policy adaptive4 --out "$work/cache-check.json"
+"${run[@]}" --suite full --policies adaptive4 spine4 quick4 --out "$work/primary.json"
+"${run[@]}" --suite reserve --offset 1 --policies adaptive4 spine4 quick4 --out "$work/reserve.json"
+"${run[@]}" --suite mix --offset 1 --policies quick4 spine4 adaptive4 --out "$work/repeat.json"
 for probe in profile phases; do
     "$py" -m "benchmarks.nvfp4.$probe" "${paths[@]}" "$work/primary.json" \
-        --policies spine4 quick4 --out "$work/$probe-final.json"
+        --policies adaptive4 spine4 quick4 --out "$work/$probe-final.json"
 done
 ```
 
 The benchmark times each whole request. The two profilers rerun those decisions separately. Use the wall times in the benchmark to report speed. The phase replay covers every pass. The kernel trace samples windows of eight passes. The [causal replay](causal.py) checks stop decisions too.
 
 ```bash
-"$py" -m benchmarks.nvfp4.causal "${paths[@]}" --policy spine4 --out "$work/self-check.json" \
+"$py" -m benchmarks.nvfp4.causal "${paths[@]}" --policy adaptive4 --out "$work/self-check.json" \
     "$work/primary.json" "$work/reserve.json"
 "$py" -m benchmarks.nvfp4.diagnostics.widths "${paths[@]}" --out "$work/widths.json"
 for name in quick4 spine4; do
@@ -103,6 +103,13 @@ done
 "$py" -m benchmarks.nvfp4.diagnostics.routing --trial "$work/primary.json" \
     --widths "$work/widths.json" --out "$work/routing.json" \
     "$work/quick4-paths.json" "$work/spine4-paths.json"
+```
+
+The `confidence`, `density`, `footprint`, `prompt` and `loopback` diagnostics take `--policy`. Use `--policy adaptive4` when checking the adaptive run. For example, replay the same requests through the local HTTP handler and check their replies and pass boundaries.
+
+```bash
+"$py" -m benchmarks.nvfp4.diagnostics.loopback "${paths[@]}" --policy adaptive4 \
+    --trial "$work/primary.json" --out "$work/http.json"
 ```
 
 The [live width comparison](diagnostics/trees.py) changes the number of verifier slots. The approximate output head always projects 32 rows at a time, padding the final group if necessary. Changing this matrix shape can change rounding, the shortlist and eventually the reply. We charge the padding to the wider and narrower runs. The fixed-prefix check compares hidden states, shortlist inputs, IDs and cache entries. The live run also checks full replies, stops and the original 32-slot pass boundaries.

@@ -14,7 +14,7 @@ from benchmarks.forktree.native import WIDTH
 from benchmarks.pctree.parallel import COMPACT, vocabulary
 from minillm.tokenizer import tokenizer
 
-from ..benchmark import POLICIES, configure, parser, prepare_engine
+from ..benchmark import POLICIES, configure, prepare_engine, spine_parser
 from ..comparison.protocol import sequence
 from ..engine import Engine
 
@@ -125,7 +125,7 @@ def run(args):
         raise FileExistsError(args.out)
     raw = args.trial.read_bytes()
     trial = json.loads(raw)
-    policies = ("quick4", "spine4")
+    policies = ("quick4", args.policy)
     if any(trial["policies"].get(name) != POLICIES[name] for name in policies):
         raise ValueError("Expected matched DSpark and DSpine trials")
     inputs = cases(args.fork, args.model)
@@ -172,6 +172,6 @@ def run(args):
 
 
 if __name__ == "__main__":
-    cli = parser(__doc__)
+    cli = spine_parser(__doc__)
     cli.add_argument("trial", type=Path)
     run(cli.parse_args())

@@ -9,7 +9,7 @@ import torch
 from benchmarks.forktree.data import cases
 from benchmarks.forktree.native import WIDTH
 
-from ..benchmark import POLICIES, parser, prepare_engine, variant
+from ..benchmark import POLICIES, prepare_engine, spine_parser, variant
 from ..comparison.protocol import sequence
 from ..profile import PASSES, windows
 from .layout import row_major
@@ -109,19 +109,20 @@ def replay(p, case, row, start):
 def run(args):
     src = args.trial.read_bytes()
     trial = json.loads(src)
-    if args.local or args.out.exists() or trial["policies"]["spine4"] != POLICIES["spine4"]:
+    wrong_policy = trial["policies"].get(args.policy) != POLICIES[args.policy]
+    if args.local or args.out.exists() or wrong_policy:
         raise ValueError("Expected a calibrated DSpine trial and a new output path")
     data = cases(args.fork, args.model)
-    args.policies = ["spine4"]
+    args.policies = [args.policy]
     base, weights = prepare_engine(args)
     try:
-        p = variant(base, weights, "spine4", args.pctree)
+        p = variant(base, weights, args.policy, args.pctree)
         counts = {
             key: weight_summary(getattr(b, key).w for b in p.target_blocks)
             for key in ("gate_up", "down")
         }
         observations = []
-        for _, case, row, start, _, _ in windows(trial, data, "spine4"):
+        for _, case, row, start, _, _ in windows(trial, data, args.policy):
             observations.extend(replay(p, case, row, start))
         ratios = {k: torch.stack([r[k] for r in observations]).double() for k in observations[0]}
         per_layer = {k: v.mean(0).tolist() for k, v in ratios.items()}
@@ -129,6 +130,7 @@ def run(args):
     finally:
         base.close()
     result = {
+        "policy": args.policy,
         "trial_sha": hashlib.sha256(src).hexdigest(),
         "scope": (
             "Each statistic averages across 36 layers and the same windows used by profile. "
@@ -148,6 +150,6 @@ def run(args):
 
 
 if __name__ == "__main__":
-    cli = parser(__doc__)
+    cli = spine_parser(__doc__)
     cli.add_argument("trial", type=Path)
     run(cli.parse_args())
