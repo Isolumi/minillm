@@ -206,6 +206,19 @@ def test_no_native_call_for_invalid_shape():
         Matrix(None, torch.empty(4096, 4096, dtype=torch.float16), 15, 1.0)
 
 
+def test_speed_factors_account_for_prompt_cost_and_cap_hits():
+    from benchmarks.forktree.report import rates
+    from benchmarks.nvfp4.report import throughput_factors
+
+    before = rates((12, 10, 12, 4, 8, 0, 0, 0, 0))
+    after = rates((16, 6, 15, 3, 3, 0, 0, 0, 0))
+    assert throughput_factors(before, after) == pytest.approx(
+        {"progress": 5 / 3, "pass_cost": 2, "decode_share": 0.625, "visible_per_decision": 16 / 15}
+    )
+    with pytest.raises(ValueError, match="throughput"):
+        throughput_factors(before, dict(after, tokens_s=100))
+
+
 def test_compare_permits_different_targets_but_never_different_drafts():
     from benchmarks.forktree.report import signature
     from benchmarks.nvfp4.benchmark import POLICIES

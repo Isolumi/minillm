@@ -90,6 +90,8 @@ done
 
 The benchmark times each whole request. The two profilers rerun those decisions separately. Use the wall times in the benchmark to report speed. The phase replay covers every pass. The kernel trace samples windows of eight passes. The [causal replay](causal.py) checks stop decisions too.
 
+Each paired comparison in the [step report](report.py) includes four `factors` whose product recovers the measured tokens/s ratio. `progress` measures the gain in decisions per pass. `pass_cost` divides the original decode pass time by the new one. `decode_share` accounts for prefill taking a different fraction of wall time. `visible_per_decision` accounts for capped replies, which have a prefill token and no sampled stop. A factor above one helps throughput. These are observed ratios, so changes in the generated text can also affect them.
+
 ```bash
 "$py" -m benchmarks.nvfp4.causal "${paths[@]}" --policy adaptive4 --out "$work/self-check.json" \
     "$work/primary.json" "$work/reserve.json"

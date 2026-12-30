@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 from itertools import pairwise
 from pathlib import Path
 
@@ -11,6 +12,27 @@ from benchmarks.pctree.report import GROUPS, aligned
 from minillm.tokenizer import DEFAULT_MODEL
 
 from .benchmark import CONTROL, FORK, HERE, MODES, POLICIES
+
+
+def throughput_factors(before, after):
+    """Factor a measured speedup using each run's own committed path and stops."""
+
+    def decode_share(row):
+        return row["passes"] * row["pass_ms"] / (1000 * row["seconds"])
+
+    # Visible tokens / second = decisions per pass / seconds per pass
+    # times the decode share of wall time and visible tokens per decision.
+    # Prefill produces the first token. A cap hit omits the final stop.
+    factors = {
+        "progress": after["decisions_per_pass"] / before["decisions_per_pass"],
+        "pass_cost": before["pass_ms"] / after["pass_ms"],
+        "decode_share": decode_share(after) / decode_share(before),
+        "visible_per_decision": (after["visible_tokens"] / after["decisions"])
+        / (before["visible_tokens"] / before["decisions"]),
+    }
+    if not math.isclose(math.prod(factors.values()), after["tokens_s"] / before["tokens_s"]):
+        raise ValueError("Pass accounting does not reproduce measured throughput")
+    return factors
 
 
 def validate(trials, control):
@@ -79,6 +101,7 @@ def report(files, fork, model, *, steps=None):
                 if change is None:
                     raise ValueError("No matched control")
                 out[policy] = {k: change[k] for k in ("baseline", "change_pct", "paired_95")}
+                out[policy]["factors"] = throughput_factors(change["baseline"], change["mean"])
             policies[policy].pop("vs", None)
         if out:
             result["paired"][group] = out
@@ -90,7 +113,8 @@ def report(files, fork, model, *, steps=None):
             delta = aligned(trials, GROUPS["mixed"], before, after)
             if delta is None:
                 raise ValueError(f"No shared primary trial for {before} and {after}")
-            result["steps"].append({"from": before, "to": after, **delta})
+            factors = throughput_factors(delta["baseline"], delta["mean"])
+            result["steps"].append({"from": before, "to": after, "factors": factors, **delta})
     return result
 
 
