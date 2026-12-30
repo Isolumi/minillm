@@ -1,4 +1,4 @@
-"""Profile vLLM's synchronous Qwen3-8B / DSpark loop outside the speed trial."""
+"""Profile synchronous vLLM Qwen3-8B passes outside the speed trial."""
 
 import argparse
 import hashlib
@@ -14,12 +14,36 @@ from benchmarks.nvfp4.comparison import rival, rival_counts
 PASSES = 8
 
 
-def split(events):
+def _draft_head(names, draft, xpress_passes):
+    """Find the vocabulary projection before any XPress refinement products."""
+    if not xpress_passes:
+        if len(draft) != 27:
+            raise ValueError("Unexpected matrix count for draft")
+        return draft[-1], None
+    # In the split path, the two input maps and one latent projection
+    # precede two MLP products per round. The last GEMM is not the head.
+    if len(draft) != 30 + 2 * xpress_passes:
+        raise ValueError("Unexpected matrix count for XPress")
+    start = [i for i, name in enumerate(names) if name == "_xpress_latent_kernel"]
+    end = [i for i, name in enumerate(names) if name == "_xpress_topc_argmax_to_blk_kernel"]
+    if len(start) != xpress_passes or len(end) != xpress_passes:
+        raise ValueError("Unexpected XPress refinement count")
+    previous = draft[29]
+    for j, (left, right) in enumerate(zip(start, end, strict=True)):
+        gate, down = draft[30 + 2 * j : 32 + 2 * j]
+        if not previous < left < gate < down < right:
+            raise ValueError("Unexpected XPress kernel order")
+        previous = right
+    return draft[26], (start[0], end[-1])
+
+
+def split(events, *, xpress_passes=0):
     """Require the exact captured graph layout before assigning any times.
 
     Inspect the target and draft matrix counts separately. A full pass
     contains 36 x 4 target matrices, 6 feature/cache maps, 5 x 4 draft
-    matrices, and one output matrix for each of the two models.
+    matrices, and one output matrix for each of the two models. XPress
+    runs its extra projections after the draft vocabulary projection.
     """
     starts = [i for i, (name, _, _) in enumerate(events) if name == "_prepare_pos_seq_lens_kernel"]
     if len(starts) != PASSES:
@@ -40,16 +64,17 @@ def split(events):
         layers = [i for i in products if i < pick]
         draft = [i for i in products if i > split_at]
         attn = [i for i, name in enumerate(names[:pick]) if "flash_fwd_splitkv" in name]
-        if not (len(layers) == 145 and len(attn) == 36 and len(draft) == 27):
+        if not (len(layers) == 145 and len(attn) == 36):
             raise ValueError("Unexpected matrix count or attention backend")
+        head, rounds = _draft_head(names, draft, xpress_passes)
         if any(not layers[4 * i] < j < layers[4 * i + 1] for i, j in enumerate(attn)) or not (
-            layers[-1] + 1 == pick < split_at < draft[-1]
+            layers[-1] + 1 == pick < split_at < head
         ):
             raise ValueError("Unexpected kernel order")
         what = dict(zip(layers[:-1], ["qkv", "out", "gate_up", "down"] * 36, strict=True))
         what.update(dict.fromkeys(attn, "attention"))
         what[layers[-1]] = "target_head"
-        what[draft[-1]] = "draft_head"
+        what[head] = "draft_head"
         for i, (name, a, b) in enumerate(step):
             if i in what:
                 label = what[i]
@@ -59,20 +84,23 @@ def split(events):
                 label = "activation_pack" if "cvt_fp16_to_fp4" in name else "other_target_and_setup"
             elif i < split_at:
                 label = "selection"
-            elif i < draft[-1]:
+            elif i < head:
                 label = "draft_and_features"
+            elif rounds and rounds[0] <= i <= rounds[1]:
+                label = "xpress_refinement"
             else:
                 label = "draft_search_and_update"
             totals[label] += (b - a) / (1000 * PASSES)
     return {**totals, "total": totals.total()}
 
 
-def summary(policy, proof, windows):
+def summary(policy, proof, windows, *, xpress_passes=0):
     samples = []
     for window in windows:
         events = window["events"]
         info = {k: window[k] for k in ("group", "index", "start", "prompt_len")}
-        samples.append({**info, "events": len(events), "mean_ms": split(events)})
+        times = split(events, xpress_passes=xpress_passes)
+        samples.append({**info, "events": len(events), "mean_ms": times})
     if len(samples) != 8:
         raise ValueError("Incomplete profiling run")
     mean = {k: sum(r["mean_ms"][k] for r in samples) / len(samples) for k in samples[0]["mean_ms"]}
@@ -177,7 +205,9 @@ def replay(args):
                 flush=True,
             )
             traces.append(trace)
-    result = summary(rival.name_for(args), proof, traces)
+    result = summary(
+        rival.name_for(args), proof, traces, xpress_passes=settings.get("xpress_passes", 0)
+    )
     args.out.write_text(json.dumps(result, allow_nan=False, indent=2) + "\n")
 
 

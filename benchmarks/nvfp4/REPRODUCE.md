@@ -646,6 +646,20 @@ xp=(--xpress --xpress-passes 6 --xpress-topc 256 --xpress-kernel split --variant
 
 Use `--xpress-topc` for shortlists from 32 to 1,024 candidates in powers of two. Use `--draft-bf16` to keep the draft backbone in BF16. Pass the same settings to `rival_counts` when replaying acceptance. The last command writes results under `v_xpress_6p_256c_split_fp8_noasync_head_nv4`.
 
+For example, compare four refinement rounds and 128 candidates with the six-round configuration above. Time the requests first, then replay them for pass counts and kernel durations.
+
+```bash
+xp=(--xpress --xpress-passes 4 --xpress-topc 128 --xpress-kernel split --variant noasync --lm-head nv4)
+"${v[@]}" "${xp[@]}" --out "$work/competitors" --groups instructions math
+xprun=("$work/competitors"/v_xpress_4p_128c_split_fp8_noasync_head_nv4.{instructions,math}.results.json)
+for module in rival_counts rival_trace; do
+    "$vp" -m "benchmarks.nvfp4.comparison.$module" --path "$rival" "${xp[@]}" \
+        --out "$work/xpress-$module.json" "${xprun[@]}"
+done
+```
+
+The split XPress path runs three more projections after the draft vocabulary scores and two MLP products per refinement round. The [profiler](comparison/rival_trace.py) checks the order of these kernels before assigning times. `xpress_refinement` covers the first latent update through the last candidate selection. The three setup projections count toward `draft_search_and_update`. Compare the total GPU duration separately from the wall time in the speed trial.
+
 ### Reduce the draft vocabulary
 
 [Export smaller DSpark checkpoints](comparison/prune.py) for [vLLM’s Qwen3 implementation](https://github.com/vllm-project/vllm/blob/v0.36.0/vllm/model_executor/models/qwen3_dspark.py). A smaller projection reads fewer weights, but the draft can miss a useful successor. Rank rows by the norm of the Markov input vector and always include both stop IDs. This is the [same selection rule](../pctree/parallel.py) as MiniLLM. It uses no prompts.

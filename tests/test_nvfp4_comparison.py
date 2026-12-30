@@ -565,6 +565,33 @@ def test_stock_vllm_trace_partitions_every_event_and_rejects_a_changed_layout():
         split(windows[:2] + windows[3:])
 
 
+def test_xpress_trace_finds_the_head_before_refinement_and_validates_each_round():
+    from benchmarks.nvfp4.comparison.rival_trace import PASSES, split
+
+    mm = "_ZN7cutlass"
+    one = ["_prepare_pos_seq_lens_kernel"]
+    one += [mm, "flash_fwd_splitkv", mm, mm, mm] * 36
+    one += [mm, "_gather_draft_sampled_kernel", "_prepare_dflash_inputs_kernel"]
+    one += [mm] * 26 + [mm + "_vocab"] + [mm] * 3
+    one += ["_xpress_latent_kernel", mm, "activation", mm, "_xpress_topc_argmax_to_blk_kernel"] * 2
+    one += ["update"]
+    events = [(name, 0, 3000 if name.endswith("_vocab") else 1000) for name in one * PASSES]
+    result = split(events, xpress_passes=2)
+    assert result["total"] == len(one) + 2
+    assert result["draft_head"] == 3
+    assert result["xpress_refinement"] == 10
+    assert result["draft_search_and_update"] == 4
+    with pytest.raises(ValueError, match="Unexpected matrix count"):
+        split(events, xpress_passes=3)
+    first = one.index("_xpress_latent_kernel")
+    events[first], events[first + 1] = events[first + 1], events[first]
+    with pytest.raises(ValueError, match="Unexpected XPress kernel order"):
+        split(events, xpress_passes=2)
+    events[first + 1] = ("missing", 0, 1000)
+    with pytest.raises(ValueError, match="Unexpected XPress refinement count"):
+        split(events, xpress_passes=2)
+
+
 def test_compiled_control_parallel_successors_are_a_greedy_chain():
     import torch
 
