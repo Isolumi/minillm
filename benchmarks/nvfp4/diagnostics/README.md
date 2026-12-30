@@ -267,6 +267,28 @@ probe diagnostics.fp16 half-check --replay "$work/half.json" "$work/halfspine.js
 
 The replay packs a single causal chain into each group of 32 rows. It checks every decision on the original prefixes, including each stop token. Tree predictions must agree with their own linear replay. A one-row FP16 reference can round differently from a 32-row matrix multiply. Count those disagreements separately from differences after quantization.
 
+### Can a second model save full-precision passes?
+
+The [redraft experiment](redraft.py) borrows an idea from [PivotDraft](https://arxiv.org/abs/2612.18073). A cheaper version of Qwen checks a draft, then DSpine proposes a continuation from the last predicted token. The full FP16 model checks the predicted path and its continuation together. Only that last pass can emit tokens.
+
+Build the calibrated four-bit weights and fitted DSpine proposal first. The two models occupy the same GPU and share the committed KV prefix. The preview writes into scratch positions after that prefix and advances its own cursor. FP16 replaces the scratch rows it uses before committing a path.
+
+```bash
+probe diagnostics.redraft redraft-mix --suite mix
+probe diagnostics.redraft redraft-reserve --suite reserve --offset 1
+probe diagnostics.fp16 redraft-check --replay "$work/redraft-mix.json" "$work/redraft-reserve.json"
+```
+
+* `halfspine` uses the original FP16 verifier. `fused` combines Q/K normalization, rotation and KV writes while keeping Q, K and V as separate FP16 products.
+* `once` adds one NVFP4 preview capped at 19 decisions. `twice` adds two, capped at 13 and 25 cumulative decisions. The last preview token becomes the root of the continuation. The entire verification tree still has 32 rows.
+* `guarded` replaces up to three leaves at the end of that tree with runner-up tokens. It uses the smallest gaps of at most 0.5 logits along the preview path. An alternate can see only its own ancestors and itself.
+
+The benchmark fails if any output or stop changes relative to `halfspine`. The replay then checks that common sequence against an independent linear traversal of FP16. For each variant, divide total decode time by committed decisions. A longer path helps only if it repays the extra GPU work.
+
+On 320 screening prompts, `guarded` reduced the number of full FP16 passes from 9,692 to 4,859. Time per pass rose from 12.30 to 18.65 ms, including the previews. End-to-end throughput rose from 455 to 592 visible tokens/s. On 160 reserve prompts it rose from 430 to 571. One preview was faster on math in both sets.
+
+All five variants agreed on every reply and stop. The 32-row linear replay matched all 89,653 decisions. The one-row FP16 runner matched **426 of 480** complete replies and stops. Changing the matrix shape and attention implementation can change rounding even within FP16.
+
 ### Which part of inference changes the decisions?
 
 The [precision replay](precision.py) feeds the original FP16 reply to each target one causal block at a time, including the stop decision. It stores each prompt's KV on the host so both prompt paths can use all three decoders without loading two complete models at once. The 320 initial prompts need about 4.4 GB of extra host memory. This is a correctness experiment. It has no timed generation.

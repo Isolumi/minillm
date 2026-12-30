@@ -43,6 +43,13 @@ class Half(Engine):
         if self.head.dtype != FP or any(t.dtype != FP for w, _ in self.layers for t in w.values()):
             raise ValueError("Expected FP16 parameters")
 
+    def _decode_qkv(self, a, sa, rot, slots, keys, values):
+        q, k, v = project(a, sa, self.normalize)
+        q, k = rotate(q, rot), rotate(k, rot)
+        keys.index_copy_(0, slots, k[0])
+        values.index_copy_(0, slots, v[0])
+        return q
+
     def forward(self, tokens, positions, slots, *, prefill=False):
         x = F.embedding(tokens, self.embedding)
         rot = [r.index_select(1, positions) for r in self.rot[FP]]
@@ -50,17 +57,16 @@ class Half(Engine):
         paths = None if prefill else K.paths(self.tree)
         for i, (w, sa) in enumerate(self.layers):
             a = self.normalize(x, w["input_layernorm.weight"])
-            q, k, v = project(a, sa, self.normalize)
-            q, k = rotate(q, rot), rotate(k, rot)
             keys, values = self.kv16[i]
             if prefill:
+                q, k, v = project(a, sa, self.normalize)
+                q, k = rotate(q, rot), rotate(k, rot)
                 n = len(positions)
                 keys[:n].copy_(k[0])
                 values[:n].copy_(v[0])
                 y = sdpa(q, k, v, causal=n > 1).flatten(2)
             else:
-                keys.index_copy_(0, slots, k[0])
-                values.index_copy_(0, slots, v[0])
+                q = self._decode_qkv(a, sa, rot, slots, keys, values)
                 y = K.ordered(q, keys, values, slots, self.tree, paths).view(1, WIDTH, 4096)
             x = x + F.linear(y, sa["o_proj.weight"])
             h = self.normalize(x, w["post_attention_layernorm.weight"])
