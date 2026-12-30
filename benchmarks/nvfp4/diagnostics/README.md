@@ -52,6 +52,8 @@ probe diagnostics.context context
 
 [Context](context.py) times all 36 attention calls on a synthetic chain with FP16 KV. It varies the prefix from 128 to 32,768 tokens and includes packing for the following projection. The paired and separate kernels must produce identical packed buffers. The FlashAttention control uses a lower-right causal mask, so it only works for this chain. Above 1,152 tokens these are kernel measurements outside the primary comparison's configured capacity.
 
+The phase replay also groups passes by the number of decisions committed. A pass with one decision accepts no draft tokens. Prompt copies use their own group. Each group reports the median, p95 and p99 of summed GPU event times. Milliseconds per decision divides total GPU time by all decisions in the group, including stops. These are internal timings. The API returns the completed reply in a single response.
+
 ### How much is one more accepted token worth?
 
 Use the selected policy and the exact trial recorded in the comparison report. The [budget calculation](budget.py) first reconstructs the observed wall time. It then changes one mean at a time, holding prompt cost, stop behavior and reply lengths constant.

@@ -361,6 +361,17 @@ def test_phases_include_copies_and_count_all_context_buckets():
     assert stats["all"]["verify_fraction"] == pytest.approx(3 / 3.8)
     assert stats["by_context"]["0-127"]["passes"] == 1
     assert stats["by_context"]["128-255"]["passes"] == 1
+    assert stats["all"]["gpu_ms_per_decision"] == pytest.approx(1.9)
+    assert stats["all"]["gpu_ms_percentiles"]["p95"] == pytest.approx(4.25)
+    assert stats["by_progress"]["1-1"]["milliseconds"]["propose"] == 1
+    assert stats["by_progress"]["prompt_copy"]["passes"] == 1
+
+    lengths = [1, 2, 4, 5, 8, 9, 16, 17, 32]
+    groups = breakdown([(100, n, False, step) for n in lengths])["by_progress"]
+    assert [g["passes"] for g in groups.values()] == [1, 2, 2, 2, 2]
+    assert groups["17-32"]["gpu_ms_per_decision"] == pytest.approx(8.6 / 49)
+    with pytest.raises(ValueError, match="number of decisions"):
+        breakdown([(100, 33, False, step)])
 
 
 def test_prompt_graphs_reject_unsupported_lengths_before_allocating():

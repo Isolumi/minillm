@@ -82,6 +82,8 @@ def analyze(p, prompt, row, limit):
 
 def summary(steps):
     means = {k: statistics.mean(ms[k] for _, _, _, ms in steps) for k in PHASES[:-1]}
+    totals = [sum(ms[k] for k in PHASES[:-1]) for _, _, _, ms in steps]
+    cuts = statistics.quantiles(totals, n=100, method="inclusive")
     return {
         "passes": len(steps),
         "copies": sum(c for _, _, c, _ in steps),
@@ -89,15 +91,28 @@ def summary(steps):
         "mean_context": statistics.mean(c for c, _, _, _ in steps),
         "milliseconds": means,
         "gpu_ms": sum(means.values()),
+        "gpu_ms_percentiles": {"p50": cuts[49], "p95": cuts[94], "p99": cuts[98]},
+        "gpu_ms_per_decision": sum(totals) / sum(n for _, n, _, _ in steps),
         "verify_fraction": means["verify"] / sum(means.values()),
     }
 
 
 def breakdown(steps):
-    # Partition at the KV length before the current root. Every pass counts once.
+    # Partition once by context and separately by realized progress. Copies
+    # skip the proposal graph, so they get their own progress bucket.
     bounds = (0, 128, 256, 384, 512, 1153)
+    by_progress = {
+        f"{a}-{b - 1}": summary(group)
+        for a, b in pairwise((1, 2, 5, 9, 17, 33))
+        if (group := [s for s in steps if not s[2] and a <= s[1] < b])
+    }
+    if copies := [s for s in steps if s[2]]:
+        by_progress["prompt_copy"] = summary(copies)
+    if sum(record["passes"] for record in by_progress.values()) != len(steps):
+        raise ValueError("Invalid number of decisions in a draft pass")
     return {
         "all": summary(steps),
+        "by_progress": by_progress,
         "by_context": {
             f"{a}-{b - 1}": summary(group)
             for a, b in pairwise(bounds)
