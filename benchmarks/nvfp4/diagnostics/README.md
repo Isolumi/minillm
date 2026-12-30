@@ -139,6 +139,26 @@ The final replay changes only prompt processing. It compares ordinary execution,
 
 [Prompt profiling](prompt.py) uses one cold logical prompt at each length. It measures seven synchronized requests through the first token and profiles three more calls separately. The GPU times include split reductions in the corresponding projections. The final interval includes the first token and the initial draft cache.
 
+### Can a prompt graph slow down decode?
+
+The [standalone CUDA test](graph_upload.cu) needs no weights or PyTorch. A probe graph runs 384 tiny kernels in sequence. Time the same probe before and after uploading two other graphs. Launch the second upload first, then the first. The three graphs write separate markers, which the program checks outside the timer.
+
+```bash
+nvcc -std=c++17 -O3 -arch=sm_120a benchmarks/nvfp4/diagnostics/graph_upload.cu \
+  -o "$work/graph-upload"
+"$work/graph-upload" 1
+"$work/graph-upload" 384
+```
+
+Each command starts a separate process. The table shows GPU microseconds per probe replay on one RTX 5090 with CUDA 13.5 and driver 620.85.02. Each cell is the median of 31 CUDA event measurements of 16 consecutive replays, after four warmup rounds.
+
+| Nodes in each upload | Before upload | Both uploaded | Second ran | First also ran |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 182.4 | 182.4 | 182.4 | 182.4 |
+| 384 | 182.4 | 226.8 | 226.7 | 182.4 |
+
+In the [engine](../prefill.py), the first explicit upload was a 192-token prompt. Replaying it once during startup saved 130 µs per decode pass across 320 requests. Putting the 16- or 96-token graph first in the upload queue moved the effect to that graph. The synthetic and model experiments measure different workloads. Treat this as a check for this CUDA stack and repeat it when changing drivers.
+
 ### Time a local HTTP request
 
 ```bash
