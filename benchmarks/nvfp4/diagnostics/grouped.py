@@ -6,7 +6,7 @@ import torch
 
 
 class Grouped:
-    """Replace only tree_pack in the ordinary projection library for a single stream."""
+    """Replace both paired attention entry points for a single stream."""
 
     def __init__(self, work, standard):
         self.standard = standard
@@ -20,6 +20,11 @@ class Grouped:
     def tree_pack(self, *args):
         if args[-1] != 3:
             raise ValueError("Grouped attention needs the 32-slot paired prefix kernel")
+        return self.pack(*args[:-1], self.scratch.data_ptr())
+
+    def staged_attention(self, *args):
+        # This entry point ends with the output-weight prefetch pointer.
+        # Grouped attention needs the same inputs and a reduction buffer.
         return self.pack(*args[:-1], self.scratch.data_ptr())
 
     def __getattr__(self, key):

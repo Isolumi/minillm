@@ -5,7 +5,28 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from benchmarks.nvfp4.diagnostics.split import Scratch
+from benchmarks.nvfp4.diagnostics.grouped import Grouped
+from benchmarks.nvfp4.diagnostics.split import Projection, Scratch
+
+
+def test_split_attention_preserves_verifier_output_schedule():
+    calls = []
+    inner = SimpleNamespace(stage_verifier=lambda: calls.append("staged"))
+    wrapped = Projection(SimpleNamespace(streamed=lambda *, parallel: inner), object())
+    wrapped.streamed(parallel=True).stage_verifier()
+    assert calls == ["staged"]
+
+
+def test_grouped_attention_handles_both_paired_entry_points():
+    grouped = object.__new__(Grouped)
+    grouped.standard = SimpleNamespace(staged_attention=lambda *args: pytest.fail("used default"))
+    grouped.scratch = SimpleNamespace(data_ptr=lambda: 314)
+    grouped.pack = lambda *args: args
+    inputs = tuple(range(10))
+    assert grouped.tree_pack(*inputs, 3) == (*inputs, 314)
+    assert grouped.staged_attention(*inputs, 12345) == (*inputs, 314)
+    with pytest.raises(ValueError, match="paired"):
+        grouped.tree_pack(*inputs, 2)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")

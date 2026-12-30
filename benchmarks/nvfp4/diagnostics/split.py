@@ -254,6 +254,11 @@ class Projection:
     def compact_scales(self, layouts=None):
         self.projection.compact_scales(layouts)
 
+    def stage_verifier(self):
+        # The split kernels replace attention, but the output projection
+        # still uses the selected verifier's packed weights and schedule.
+        self.projection.stage_verifier()
+
     def attend(self, q, cache, pos, tree, paths, *, paired=False):
         return self.projection.project(self.scratch.apply(q, cache, pos, tree, paths))
 
