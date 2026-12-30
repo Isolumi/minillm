@@ -95,6 +95,58 @@ The [stager](comparison/stage.py) checks both NVIDIA weight shards and adapts on
 
 To test NVFP4 draft projections, run [quantize_draft.py](comparison/quantize_draft.py) with `--path "$rival" --model models/qwen3-8b` in the separate TensorRT Edge-LLM 0.12.2 environment. Then run `rival.py` with `--precision nv4_body` at lengths 13 and 15. That version keeps the original BF16 embedding and output head because the vLLM DSpark loader used here expects an unquantized output head.
 
+### Scheduling and matrix backend controls
+
+Keep vLLM in one process. The default command above uses interactivity mode. Change one setting at a time and give each distinct configuration its own result name. For example, the following runs disable async scheduling with one sequence, then override the automatically selected linear kernels.
+
+```bash
+"${v[@]}" --variant noasync --out "$work/competitors"
+for backend in b12x b12x_all flashinfer_b12x torch flashinfer_cudnn; do
+  "${v[@]}" --variant noasync --backend "$backend" --out "$work/competitors" \
+      --groups pilot_instructions pilot_math
+done
+```
+
+`b12x` requests the native SM120 implementation for W4A4 projections only. `b12x_all` requests it across precisions. Check the loaded kernels in the runtime log. An unsupported engine combination is a failed attempt and has no speed score. The pilot contains 12 development instructions and 18 development math questions. Only complete runs on the same test groups are eligible to set the comparison speed.
+
+## Other runtimes
+
+Each runtime runs on the same otherwise idle card in a separate Python 3.12 environment. Use the staged IDs and checkpoints from the vLLM section. All the [Python runners](comparison/rival.py) warm up before the measured requests, ask for greedy token IDs, disable prefix reuse and include the first token and the terminal decision in wall time. They leave out the terminal ID when counting visible tokens. Use a new output directory for each repeat.
+
+| Runtime | Torch | Transformers | FlashInfer |
+| --- | --- | --- | --- |
+| SGLang 1.0.1 | 2.15.0 | 5.19.0 | 0.7.7 |
+| TensorRT-LLM 1.3.0 | 2.14.0 | 5.5.4 | 0.6.18 |
+
+The [SGLang and TensorRT-LLM controls](comparison/servers.py) use the same target weights, BF16 KV and draft checkpoint. SGLang uses FP8 draft projections. TensorRT-LLM uses its DSpark implementation with the vanilla draft attention backend. Check the exact module versions above before running the commands.
+
+```bash
+server=(-m benchmarks.nvfp4.comparison.servers)
+for length in 7 11 15; do
+    "$work/sg/bin/python" "${server[@]}" sglang --path "$rival" --length "$length" \
+        --out "$work/competitors" --groups instructions math
+done
+"$work/trt/bin/python" "${server[@]}" tensorrt_llm --path "$rival" --length 15 \
+    --out "$work/competitors" --groups instructions math
+```
+
+The [TensorRT Edge-LLM control](comparison/edge.py) uses version 0.12.2 with TensorRT 11.5.0.63 on CUDA 13. Build against the original NVIDIA target metadata and the complete NVFP4 DSpark export from [quantize_draft.py](comparison/quantize_draft.py). The conversion environment had ModelOpt 0.45.0 and Transformers 5.17.0. The engine builder requires a chat template even though the benchmark supplies preformatted IDs.
+
+```bash
+"$py" -c 'import json, pathlib, sys
+pathlib.Path(sys.argv[1], "chat_template.jinja").write_text(
+    json.loads(pathlib.Path("models/qwen3-8b/tokenizer_config.json").read_bytes())["chat_template"]
+)' "$work/nvidia"
+tensorrt-edgellm-build --model-dir "$work/nvidia" --engine-dir "$work/quick32" \
+    --spec-type dspark --draft-model-dir "$rival/draft_nvfp4" --max-input-len 1024 \
+    --max-kv-cache-capacity 1280 --max-batch-size 1 --max-spec-verify-tokens 32
+python -m benchmarks.nvfp4.comparison.edge --engine "$work/quick32" \
+    --checkpoint "$work/nvidia" --draft "$rival/draft_nvfp4" --width 32 --topk 6 \
+    --path "$rival" --out "$work/competitors"
+```
+
+The [llama.cpp control](comparison/llama.md) uses a pinned C++ build and passes the same prompt IDs through its server context.
+
 ## Grade separately
 
 Use the [pinned Google IFEval checker](https://github.com/google-research/google-research/tree/b58316bfe718ba898b4a6f332624186b17140061/instruction_following_eval) in an isolated Python environment. The checker sees decoded replies after timing ends. It receives no model or GPU.

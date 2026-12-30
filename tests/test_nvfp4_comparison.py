@@ -4,7 +4,14 @@ from types import SimpleNamespace
 import pytest
 
 from benchmarks.forktree.data import digest
-from benchmarks.nvfp4.comparison import paired, protocol, rival, rival_counts, stage
+from benchmarks.nvfp4.comparison import (
+    edge,
+    paired,
+    protocol,
+    rival,
+    rival_counts,
+    stage,
+)
 
 
 def result(ids, elapsed=1, stop=151645):
@@ -15,6 +22,42 @@ def test_offline_scoring_never_exports_answers():
     item = {"index": 42, "prompt": [1, 2, 3], "expected": "42", "tag": "format"}
     data = stage.export({"dev_math": [item], "dev_instructions": [item]})
     assert data["pilot_math"] == data["dev_math"] == [{"index": 42, "prompt": [1, 2, 3]}]
+
+
+def test_edge_replay_removes_warmup_and_counts_only_returned_decisions():
+    cases = [{"index": 42, "prompt": [21, 22, 23]}]
+    config = {"verify_tokens": 64}
+    batch = {
+        "input_sha": digest(cases),
+        "configuration": config,
+        "limit": 512,
+        "prefix_reuse": False,
+        "rows": [result([18, 12, 19])],
+    }
+    counters = SimpleNamespace(
+        total_iterations=2,
+        total_proposed_draft_tokens=30,
+        total_accepted_draft_tokens=4,
+        total_generated_tokens=6,
+    )
+    runtime = SimpleNamespace(get_spec_decode_generation_metrics=lambda: counters)
+
+    def generate(prompt, limit):
+        assert prompt == [21, 22, 23] and limit == 512
+        counters.total_iterations += 1
+        counters.total_proposed_draft_tokens += 15
+        counters.total_accepted_draft_tokens += 2
+        counters.total_generated_tokens += 3
+        return [18, 12, 19, 151645], {}
+
+    check = edge.replay(batch, cases, config, generate, runtime)
+    assert check["decisions_per_pass"] == 3
+    assert check["raw"] == {"passes": 1, "proposed": 15, "accepted": 2, "generated": 3}
+    with pytest.raises(ValueError, match="configuration"):
+        edge.replay(batch, cases, {}, generate, runtime)
+    batch["rows"][0]["terminal_id"] = 151643
+    with pytest.raises(ValueError, match="greedy reply"):
+        edge.replay(batch, cases, config, generate, runtime)
 
 
 def test_time_ratios_and_throughput_differ_with_output_lengths():
@@ -51,7 +94,12 @@ def test_averaging_checks_each_reply_and_stop():
 
 def test_pass_budget_uses_visible_tokens_and_averages_ttft():
     # Three visible IDs and a stop. The first decision belongs to prefill.
-    row = dict(result([1, 2, 3], 12), ttft_ms=4, block_lengths=[2, 1], lookup_rounds=[True, False])
+    row = dict(
+        result([1, 2, 3], 12),
+        ttft_ms=4,
+        block_lengths=[2, 1],
+        lookup_rounds=[True, False],
+    )
     rows = protocol.average([[row], [dict(row, ttft_ms=2, total_ms=10)]])
     budget = paired.decode_budget(rows, 500)
     assert budget["decisions_per_pass"] == 1.5
@@ -122,7 +170,14 @@ def test_transfer_uses_only_complete_unique_first_turns_in_context():
 
     items = [
         {"category": "qa", "turns": [first, "unused"]}
-        for first in ["a", "a", "... FULL BENCHMARK DATA ...", "b", "c" * 640, "d" * 641]
+        for first in [
+            "a",
+            "a",
+            "... FULL BENCHMARK DATA ...",
+            "b",
+            "c" * 640,
+            "d" * 641,
+        ]
     ]
     rows, skipped = select(items, lambda x: list(x.encode()), {(ord("b"),)})
     assert skipped == {"duplicate": 2, "too_long": 1, "withheld": 1}
@@ -183,3 +238,62 @@ def test_replay_uses_absolute_position_and_counts_only_drafted_passes():
     assert result["decisions_per_pass"] == 4
     assert result["accepted_per_draft_pass"] == 2
     assert result["mean_pass_ms_with_override"] == 4
+
+
+def test_rival_rejects_overrun_and_cached_tokens():
+    prompts = [{"index": 42, "prompt": [1]}]
+    for ids, cached in (([1, 2, *rival.STOP[:1]], 0), ([1, 2], 1)):
+        with pytest.raises(ValueError):
+            rival.measure(prompts, 2, lambda p, n, ids=ids, c=cached: (ids, {"cached_tokens": c}))
+
+
+def test_shared_rival_protocol_keeps_warmup_outside_measurement(tmp_path):
+    inputs = {
+        "instructions": [{"index": 0, "prompt": [1]}],
+        "math": [{"index": 3, "prompt": [2]}],
+    }
+    (tmp_path / "data.json").write_text(json.dumps(inputs))
+    args = SimpleNamespace(path=tmp_path, out=tmp_path, groups=list(inputs))
+    budgets = []
+
+    def generate(prompt, limit):
+        budgets.append(limit)
+        return [3, rival.STOP[0]], {}
+
+    rival.record(args, "engine", generate, {}, {})
+    for group, rows in inputs.items():
+        data = json.loads((tmp_path / f"engine.{group}.results.json").read_bytes())
+        assert data["warmups"] == (budgets.count(32) if group == "instructions" else 0)
+        assert data["input_sha"] == digest(rows)
+        assert data["rows"][0]["output_ids"] == [3]
+    assert budgets.count(32) > 0 and budgets[-2:] == [512, 512]
+    with pytest.raises(FileExistsError):
+        rival.record(args, "engine", generate, {}, {})
+
+
+def test_kernel_variants_propagate_to_counter_and_timing_jobs(tmp_path, monkeypatch):
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    rival.arguments(parser)
+    args = parser.parse_args(
+        [
+            "--path",
+            str(tmp_path),
+            "--out",
+            str(tmp_path),
+            "--variant",
+            "noasync",
+            "--backend",
+            "b12x",
+        ]
+    )
+    assert rival.name_for(args) == "v_ds_15_512_fp8_noasync_b12x"
+    monkeypatch.setattr(rival, "load", lambda *args, **opts: opts)
+    options = rival.selected(args, counters=True)
+    assert options == {
+        "topk": 512,
+        "variant": "noasync",
+        "backend": "b12x",
+        "counters": True,
+    }

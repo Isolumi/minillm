@@ -22,6 +22,20 @@ def arguments(cli):
     cli.add_argument("--topk", type=int, choices=(128, 256, 512, 1024), default=512)
     cli.add_argument("--precision", choices=("fp8", "nv4_body"), default="fp8")
     cli.add_argument(
+        "--backend",
+        choices=(
+            "auto",
+            "b12x",
+            "b12x_all",
+            "flashinfer_b12x",
+            "cutlass",
+            "torch",
+            "flashinfer_cudnn",
+        ),
+        default="auto",
+        help="Override NVFP4 linears only, except b12x_all which also requests B12X for FP8",
+    )
+    cli.add_argument(
         "--variant",
         choices=("interactivity", "default", "noasync", "triton_adapt", "infer"),
         default="interactivity",
@@ -30,7 +44,21 @@ def arguments(cli):
 
 def name_for(args):
     base = f"v_ds_{args.length}_{args.topk}_{args.precision}"
-    return base if args.variant == "interactivity" else f"{base}_{args.variant}"
+    if args.variant != "interactivity":
+        base += f"_{args.variant}"
+    return base if args.backend == "auto" else f"{base}_{args.backend}"
+
+
+def selected(args, **options):
+    return load(
+        args.path.resolve(),
+        args.length,
+        args.precision,
+        topk=args.topk,
+        variant=args.variant,
+        backend=args.backend,
+        **options,
+    )
 
 
 def load(
@@ -42,6 +70,7 @@ def load(
     counters=False,
     limits=(32, 128, 512),
     variant="interactivity",
+    backend="auto",
 ):
     os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"
     from vllm import LLM, SamplingParams
@@ -78,6 +107,10 @@ def load(
         settings["attention_backend"] = "FLASHINFER"
     elif variant != "interactivity":
         raise ValueError(f"Unexpected vLLM variant {variant}")
+    if backend == "b12x_all":
+        settings["linear_backend"] = "b12x"
+    elif backend != "auto":
+        settings["kernel_config"] = {"linear_backend_per_quant": {"nvfp4_w4a4": backend}}
     if counters:
         settings["per_request_spec_decode_metrics"] = "summary"
     model = LLM(**settings)
@@ -127,7 +160,12 @@ def measure(rows, limit, generate):
         output, feedback = generate(prompt, limit)
         elapsed = (time.perf_counter() - start) * 1000
         stop = output.pop() if output and output[-1] in STOP else None
-        if set(output).intersection(STOP) or (stop is None and len(output) != limit):
+        if (
+            feedback.get("cached_tokens", 0)
+            or set(output).intersection(STOP)
+            or len(output) + int(stop is not None) > limit
+            or (stop is None and len(output) != limit)
+        ):
             raise ValueError("Expected the terminal ID or the token limit")
         results.append(
             dict(
@@ -142,14 +180,11 @@ def measure(rows, limit, generate):
     return results
 
 
-def run(args):
+def record(args, name, generate, settings, environment):
+    """Time warmed, independent requests with the same boundaries in every runtime."""
     inputs = json.loads((args.path / "data.json").read_bytes())
     warm = [REQUEST["ids"], *json.loads((HERE / "warmup.json").read_bytes())]
     args.out.mkdir(parents=True, exist_ok=True)
-    name = name_for(args)
-    generate, settings, _ = load(
-        args.path.resolve(), args.length, args.precision, topk=args.topk, variant=args.variant
-    )
     for group in args.groups:
         path = args.out / f"{name}.{group}.results.json"
         if path.exists():
@@ -171,12 +206,7 @@ def run(args):
             "engine": name,
             "group": group,
             "configuration": settings,
-            "environment": {
-                "mp": os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"],
-                "packages": {
-                    k: version(k) for k in ("vllm", "torch", "triton", "flashinfer-python")
-                },
-            },
+            "environment": environment,
             "greedy": True,
             "thinking": False,
             "batch_size": 1,
@@ -192,6 +222,15 @@ def run(args):
         with path.open("x") as file:
             json.dump(trial, file, allow_nan=False)
         print(group, len(records), flush=True)
+
+
+def run(args):
+    generate, settings, _ = selected(args)
+    environment = {
+        "mp": os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"],
+        "packages": {k: version(k) for k in ("vllm", "torch", "triton", "flashinfer-python")},
+    }
+    record(args, name_for(args), generate, settings, environment)
 
 
 if __name__ == "__main__":

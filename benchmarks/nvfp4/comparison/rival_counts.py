@@ -27,7 +27,13 @@ def check_inputs(batch, cases, settings):
     for key in ("num_speculative_tokens", "dspark_draft_topk", "quantization", "method"):
         if config["speculative_config"][key] != settings["speculative_config"][key]:
             raise ValueError(f"Changed {key}")
-    for key in ("async_scheduling", "attention_backend", "performance_mode"):
+    for key in (
+        "async_scheduling",
+        "attention_backend",
+        "performance_mode",
+        "linear_backend",
+        "kernel_config",
+    ):
         if config.get(key) != settings.get(key):
             raise ValueError(f"Changed {key}")
     ids = json.dumps([(r["index"], r["prompt"]) for r in cases], separators=(",", ":"))
@@ -37,14 +43,7 @@ def check_inputs(batch, cases, settings):
 
 def replay(args):
     inputs = json.loads((args.path / "data.json").read_bytes())
-    generate, settings, model = rival.load(
-        args.path.resolve(),
-        args.length,
-        args.precision,
-        topk=args.topk,
-        counters=True,
-        variant=args.variant,
-    )
+    generate, settings, model = rival.selected(args, counters=True)
     generate(rival.REQUEST["ids"], 32)
     results = {}
     for path in args.files:

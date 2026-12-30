@@ -5,7 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from . import rival
+from . import edge, rival
 
 LIMITS = (1, 8, 32, 128)
 GROUPS = ("instructions", "math")
@@ -47,14 +47,10 @@ def local(args):
 
 def external(args):
     data = json.loads((args.path / "data.json").read_bytes())
-    generate, config, _ = rival.load(
-        args.path.resolve(),
-        args.length,
-        args.precision,
-        topk=args.topk,
-        limits=LIMITS,
-        variant=args.variant,
-    )
+    if args.mode == "edge":
+        generate, config, _ = edge.load(args)
+        return measure(edge.name_for(args), config, data, generate)
+    generate, config, _ = rival.selected(args, limits=LIMITS)
     return measure(rival.name_for(args), config, data, generate)
 
 
@@ -98,7 +94,7 @@ def report(args):
         raise ValueError("Candidate configuration changed")
     config = ext["configuration"]
     if (
-        config["enable_prefix_caching"]
+        config.get("enable_prefix_caching", config.get("prefix_reuse")) is not False
         or config["input_tokenizer_revision"] != rival.REQUEST["revision"]
         or config["checkpoint_revision"] != rival.NVREV
         or config["draft_revision"] != rival.DSREV
@@ -128,6 +124,7 @@ if __name__ == "__main__":
     modes = cli.add_subparsers(dest="mode", required=True)
     env = modes.add_parser("rival")
     rival.arguments(env)
+    edge.arguments(modes.add_parser("edge"))
     own = modes.add_parser("run")
     own.add_argument("--work", type=Path, required=True)
     own.add_argument("--pctree", type=Path, required=True)
@@ -139,7 +136,7 @@ if __name__ == "__main__":
         p.add_argument("--model", type=Path)
         p.add_argument("--out", type=Path, required=True)
     args = cli.parse_args()
-    if args.mode != "rival":
+    if args.mode in ("run", "report"):
         from minillm.tokenizer import DEFAULT_MODEL
 
         args.model = args.model or DEFAULT_MODEL
@@ -147,7 +144,7 @@ if __name__ == "__main__":
     if args.out.exists():
         raise FileExistsError(args.out)
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    result = {"report": report, "run": local, "rival": external}[args.mode](args)
+    result = {"report": report, "run": local, "rival": external, "edge": external}[args.mode](args)
     with args.out.open("x") as f:
         json.dump(result, f, indent=2 if args.mode == "report" else None, allow_nan=False)
         f.write("\n")

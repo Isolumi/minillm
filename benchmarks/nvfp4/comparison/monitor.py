@@ -129,9 +129,7 @@ def local(args):
 
 def external(args):
     data = json.loads((args.path / "data.json").read_bytes())
-    run, info, _ = rival.load(
-        args.path.resolve(), args.length, args.precision, topk=args.topk, variant=args.variant
-    )
+    run, info, _ = rival.selected(args)
     expected = {}
     name = rival.name_for(args)
     for path in args.files:
