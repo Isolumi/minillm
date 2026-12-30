@@ -65,6 +65,7 @@ class Engine(Prototype):
     deferred = False
     basis = None
     tiled = False
+    match_rows = False
     fused = False
     fuse_draft = False
     exclude_draft_stops = False
@@ -168,7 +169,11 @@ class Engine(Prototype):
         self.search.plan(self.buf, scores, self.tree)
 
     def _paths(self):
-        return K.paths(self.tree) if self.ordered else None
+        if not self.ordered:
+            return None
+        if self.match_rows:
+            return self.target_blocks[0].out.match_paths(self.tree, self.pos)
+        return K.paths(self.tree)
 
     def _verify(self):
         if not self.target4:

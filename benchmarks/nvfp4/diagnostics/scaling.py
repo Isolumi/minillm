@@ -40,6 +40,7 @@ def build(engine, buffers, mode, policy, grouped=None):
     if mode in ("grouped_target", "grouped_both"):
         if grouped is None or not POLICIES[policy].get("prefix_tiles"):
             raise ValueError("Grouped attention requires the paired prefix kernel")
+        p.match_rows = False  # The grouped kernel uses consecutive pairs.
         for block in p.target_blocks:
             block.out.lib = grouped
     if mode in DRAFT_SPLIT:

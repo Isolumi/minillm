@@ -62,6 +62,16 @@ def _bind_staged_draft(lib):
     lib.staged_draft_norm.argtypes = lib.staged_norm.argtypes
 
 
+MATCHED_SHAPE = (33, 64)  # 16 int4 descriptors, then 32 padded rows of KV offsets
+
+
+@cache
+def _bind_matched(lib):
+    _bind_staged(lib)
+    lib.match_paths.argtypes = [C.c_void_p] * 4
+    lib.matched_attention.argtypes = lib.staged_attention.argtypes
+
+
 def _storage(rows, k):
     # Tile-major, including the padding for the last draft tile.
     tiles = ((rows + 15) // 16, k // 64)
@@ -430,6 +440,17 @@ class Matrix:
             check(op(*pointers(*src, self.output_bits)))
         return q
 
+    def match_paths(self, tree, pos):
+        """Schedule row pairs and resolve partial KV tiles once per verification pass."""
+        if not self.staged or not self.prefix_tiles or self.rows != 32:
+            raise ValueError("Matching requires staged 32-slot prefix attention")
+        _require(tree, (3, 32), (torch.long,))
+        _require(pos, (32,), (torch.long,))
+        _bind_matched(self.lib)
+        plan = torch.empty(MATCHED_SHAPE, device=tree.device, dtype=torch.int32)
+        check(self.lib.match_paths(*pointers(tree, pos, plan)))
+        return plan
+
     def attend(self, q, cache, pos, tree, paths, *, paired=False):
         """One or two nodes per block and KV head. A null path selects contiguous causal replay."""
         if self.rows != self.verifier_rows or self.k != 4096 or self.n != 4096:
@@ -442,8 +463,11 @@ class Matrix:
             _require(t, (span, 8, 128), (FP,))
         _require(pos, (self.rows,), (torch.long,))
         _require(tree, (3, self.rows), (torch.long,))
+        matched = paths is not None and paths.shape == MATCHED_SHAPE
+        if matched and not self.staged:
+            raise ValueError("Matched paths require staged attention")
         if paths is not None:
-            _require(paths, (self.rows, 32), (torch.int32,))
+            _require(paths, MATCHED_SHAPE if matched else (self.rows, 32), (torch.int32,))
         if self.prefix_tiles and not self.share_ancestors:
             raise ValueError("Full prefix tiles require ancestor sharing")
         if self.share_ancestors and (not paired or self.rows != 32):
@@ -456,7 +480,12 @@ class Matrix:
             if not self.prefix_tiles:
                 raise ValueError("Staged attention requires paired prefix tiles")
             _require(self.w[0], (256, 64, 512), (torch.uint8,))
-            check(self.lib.staged_attention(*args, self.w[0].data_ptr()))
+            if matched:
+                _bind_matched(self.lib)
+                op = self.lib.matched_attention
+            else:
+                op = self.lib.staged_attention
+            check(op(*args, self.w[0].data_ptr()))
         else:
             mode = 2 + int(self.prefix_tiles) if self.share_ancestors else int(paired)
             check(self.lib.tree_pack(*args, mode))

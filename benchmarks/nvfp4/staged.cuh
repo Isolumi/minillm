@@ -129,3 +129,18 @@ extern "C" int staged_attention(cudaStream_t stream, const half *q, const half *
         <<<128, 32 * verifier::W, 0, stream>>>(q, k, v, pos, tree, path, bits, scales, inv, out);
     return cudaGetLastError();
 }
+
+extern "C" int match_paths(cudaStream_t stream, const int64_t *tree, const int64_t *pos, int *plan) {
+    verifier::match_paths<<<33, 32, 0, stream>>>(tree, pos, plan);
+    return cudaGetLastError();
+}
+
+extern "C" int matched_attention(cudaStream_t stream, const half *q, const half *k, const half *v,
+                                 const int64_t *pos, const int64_t *tree, const int *plan,
+                                 unsigned *bits, uint8_t *scales, float inv, const char *out) {
+    if (!out || !plan || !(inv > 0))
+        return -1;
+    verifier::attend<2, 32, true, true, true, true>
+        <<<128, 32 * verifier::W, 0, stream>>>(q, k, v, pos, tree, plan, bits, scales, inv, out);
+    return cudaGetLastError();
+}

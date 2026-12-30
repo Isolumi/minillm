@@ -410,7 +410,7 @@ Require the same draft pass lengths, copy decisions, replies and stops for both 
     --out "$work/draft-reserve.json"
 "$py" -m benchmarks.nvfp4.causal "${paths[@]}" --policy staged_draft4 \
     --out "$work/draft-causal.json" "$work/draft.json" "$work/draft-reserve.json"
-"```
+```
 
 Check the same pass lengths, copy decisions, replies and stops as before. The scheduling change can save only a small fraction of the cost of a pass, so compare timings on the same prompts in both launch orders.
 
@@ -428,6 +428,21 @@ MINILLM_NVFP4_WORK="$work" "$py" -m pytest -q tests/test_nvfp4_sender.py
 ```
 
 Changing draft precision can change the proposed tokens and pass boundaries. Check complete replies and stops against `staged_draft4`, then check each decision against the same quantized Qwen verifier on the contiguous prefix. Agreement with the FP16 reference is a separate measurement.
+
+### Reuse the tree across attention layers
+
+`paired4` changes only how Qwen reads the same tree. Two consecutive slots can belong to different branches. A query at a parent and a query at its descendant can share every key and value tile, since the parent masks the extra positions. The [planner](verify.cuh) walks the tree backwards, pairing each free slot with its nearest available ancestor. Leftover queries share the committed prefix and each reads its own branch.
+
+The last partial prefix tile and the branch need an address lookup. The planner builds those addresses once for all 36 layers. Every output still goes to its original slot. Test the packed bytes across changed trees and prefix lengths, then compare pass boundaries, copies, replies and stops.
+
+```bash
+MINILLM_NVFP4_WORK="$work" "$py" -m pytest -q tests/test_nvfp4_paired.py
+"${run[@]}" --suite mix --policies sender4 paired4 --out "$work/paired.json"
+"${run[@]}" --suite reserve --offset 1 --policies sender4 paired4 \
+    --out "$work/paired-reserve.json"
+"$py" -m benchmarks.nvfp4.causal "${paths[@]}" --policy paired4 \
+    --out "$work/paired-causal.json" "$work/paired.json" "$work/paired-reserve.json"
+```
 
 ### How much do verifier precision and the shortlist each buy?
 

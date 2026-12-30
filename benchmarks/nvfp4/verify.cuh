@@ -51,31 +51,99 @@ __device__ __forceinline__ int physical(int logical, int n, int end, const int *
     return n + path[logical - n];
 }
 
+// One plan per tree, reused by all 36 layers and eight KV heads. The
+// first 64 words hold 16 int4 descriptors. Each of the 32 remaining
+// rows maps a partial prefix tile and the visible branch to KV slots.
+constexpr int STRIDE = 64;
+__global__ void match_paths(const ID *tree, const ID *pos, int *plan) {
+    int lane = threadIdx.x, row = blockIdx.x, n = pos[0];
+    if (row < 32) {
+        unsigned path = unsigned(tree[64 + row]);
+        int start = n & 15, count = __popc(path);
+        int *dest = plan + STRIDE * (row + 1);
+        if (lane < start)
+            dest[lane] = n - start + lane;
+        if ((path >> lane) & 1u)
+            dest[start + __popc(path & ((1u << lane) - 1))] = n + lane;
+        // Padding must point at a finite value even in masked columns.
+        for (int i = lane; i < STRIDE; i += 32)
+            if (i >= start + count)
+                dest[i] = 0;
+        return;
+    }
+
+    // Parents precede children. Walk from the largest free slot toward
+    // the root, preferring the nearest unpaired ancestor. Two unrelated
+    // nodes can still share full prefix tiles and split on the suffix.
+    unsigned mask = unsigned(tree[64 + lane]), remaining = FULL, singles = 0;
+    int next = 0, first = 0, second = 0;
+#pragma unroll 1
+    while (remaining) {
+        int child = 31 - __clz(remaining);
+        remaining &= ~(1u << child);
+        unsigned available = __shfl_sync(FULL, mask, child) & remaining;
+        if (available) {
+            int parent = 31 - __clz(available);
+            remaining &= ~(1u << parent);
+            if (lane == next) {
+                first = parent;
+                second = child;
+            }
+            ++next;
+        } else {
+            singles |= 1u << child;
+        }
+    }
+    bool shared = lane < next;
+#pragma unroll 1
+    while (singles) {
+        int a = __ffs(singles) - 1;
+        singles &= singles - 1;
+        int b = __ffs(singles) - 1;
+        singles &= singles - 1;
+        if (lane == next) {
+            first = a;
+            second = b;
+        }
+        ++next;
+    }
+    if (lane < 16) {
+        int a = int(tree[32 + first]) + 1, b = int(tree[32 + second]) + 1;
+        int lengths = a | (b << 8) | (int(shared) << 16);
+        reinterpret_cast<int4 *>(plan)[lane] = make_int4(first, second, n, lengths);
+    }
+}
+
 // W warps work on disjoint 16-token chunks of one causal sequence.
 // K @ Q.T produces 16 rows of scores for four query heads that share a
 // KV head. Use the remaining four columns for the next node when paired.
 // This halves the reads of the common prefix. At the branch point each
 // query still reads its own ancestors in its original reduction order.
-template <int Nodes, int M, bool Ancestors, bool Prefix, bool Cache>
+template <int Nodes, int M, bool Ancestors, bool Prefix, bool Cache, bool Matched = false>
 __device__ __forceinline__ float4 stripe(
     const half *__restrict__ q, const half *__restrict__ key, const half *__restrict__ value,
     const ID *pos, const ID *tree, const int *path, int row, int h, int warp,
-    uint4 (&tile)[2][256], float4 (&accum)[8]) {
+    uint4 (&tile)[2][256], float4 (&accum)[8], int4 pair = {}) {
     int lane = threadIdx.x % 32, g = lane / 4, u = lane % 4;
     // A null index is the independent causal replay. Its rows form a chain.
-    int n = pos[0];
+    int n = Matched ? pair.z : int(pos[0]);
+    int other = Matched ? pair.y : row + 1;
     auto length = [&](int r) { return n + (path ? int(tree[M + r]) : r) + 1; };
-    int first = length(row), second = Nodes == 2 ? length(row + 1) : first;
+    int first = Matched ? n + (pair.w & 255) : length(row);
+    int second = Matched ? n + ((pair.w >> 8) & 255) : (Nodes == 2 ? length(other) : first);
     int extent = max(first, second);
     // For an ancestor and a descendant the longer path contains both
     // prefixes. The shorter node still masks everything past its own
     // end. Topological order rules out the reverse relationship.
     bool share = false;
-    if constexpr (Ancestors) {
+    if constexpr (Matched) {
+        static_assert(Nodes == 2 && M == 32 && Ancestors && Prefix);
+        share = (pair.w >> 16) != 0;
+    } else if constexpr (Ancestors) {
         static_assert(Nodes == 2);
-        share = !path || (first < second && path[32 * (row + 1) + first - n - 1] == row);
+        share = !path || (first < second && path[32 * other + first - n - 1] == row);
     }
-    int query = row + (Nodes == 2 ? g / 4 : 0);
+    int query = Nodes == 2 && g >= 4 ? other : row;
     auto ks = reinterpret_cast<const uint4 *>(key + 128 * h);
     auto vs = reinterpret_cast<const uint4 *>(value + 128 * h);
     auto qq = reinterpret_cast<const unsigned *>(q + (query * 32 + h * 4 + g % 4) * 128);
@@ -92,11 +160,12 @@ __device__ __forceinline__ float4 stripe(
     auto load = [&](int base, int buf, const uint4 *src, int branch, bool full) {
         if (full || base < extent) {
             int end = branch || share ? second : first;
-            const int *map = path ? path + 32 * (row + (branch | int(share))) : nullptr;
+            int source_row = branch || share ? other : row;
+            const int *map = path ? path + 32 * source_row : nullptr;
             // On a branch tile each half warp needs the same physical row.
             // Look up all 16 rows together, then broadcast two at a time.
             int slot = 0;
-            if constexpr (Prefix)
+            if constexpr (Prefix && !Matched)
                 if (!full && base + 16 > n)
                     slot = physical(base + lane, n, end, map);
 #pragma unroll
@@ -104,7 +173,9 @@ __device__ __forceinline__ float4 stripe(
                 int j = i * 2 + lane / 16, c = lane % 16;
                 int idx = base + j;
                 if (!full && base + 16 > n) {
-                    if constexpr (Prefix)
+                    if constexpr (Matched)
+                        idx = path[STRIDE * (1 + source_row) + base - (n & ~15) + j];
+                    else if constexpr (Prefix)
                         idx = __shfl_sync(FULL, slot, j);
                     else
                         idx = physical(idx, n, end, map);
@@ -211,7 +282,7 @@ __device__ __forceinline__ float4 stripe(
 // pack the FP16 result directly into the NVFP4 output projection input.
 template <int Nodes, int Threads, class Stats, class Values>
 __device__ __forceinline__ void merge(Stats stats, Values values, half *packed, unsigned *bits,
-                                      uint8_t *scales, float inv, int row, int h) {
+                                      uint8_t *scales, float inv, int row, int h, int other = -1) {
     constexpr int pairs = 2 * Nodes;
     int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
     for (int ix = threadIdx.x; ix < 128 * Nodes; ix += Threads) {
@@ -247,12 +318,13 @@ __device__ __forceinline__ void merge(Stats stats, Values values, half *packed, 
     __syncthreads();
     if (threadIdx.x < 32 * Nodes) {
         auto a = reinterpret_cast<const Block<half> *>(packed)[threadIdx.x];
-        encode<false>(a, bits, scales, row + warp, h * 32 + lane, 4096, inv);
+        int target = other >= 0 && warp ? other : row + warp;
+        encode<false>(a, bits, scales, target, h * 32 + lane, 4096, inv);
     }
 }
 
 template <int Nodes, int M = 32, bool Ancestors = false, bool Prefix = false,
-          bool Staged = false>
+          bool Staged = false, bool Matched = false>
 __global__ void attend(const half *__restrict__ q, const half *__restrict__ key,
                        const half *__restrict__ value, const ID *pos, const ID *tree,
                        const int *path, unsigned *bits, uint8_t *scales, float inv,
@@ -265,9 +337,14 @@ __global__ void attend(const half *__restrict__ q, const half *__restrict__ key,
     __shared__ float4 stats[W][2 * Nodes];
     int row = (blockIdx.x / 8) * Nodes, h = blockIdx.x % 8, lane = threadIdx.x % 32,
         warp = threadIdx.x / 32, g = lane / 4, u = lane % 4;
+    int4 pair = {};
+    if constexpr (Matched) {
+        pair = reinterpret_cast<const int4 *>(path)[blockIdx.x / 8];
+        row = pair.x;
+    }
     float4 accum[8] = {};
-    auto state = stripe<Nodes, M, Ancestors, Prefix, false>(
-        q, key, value, pos, tree, path, row, h, warp, tiles[warp], accum);
+    auto state = stripe<Nodes, M, Ancestors, Prefix, false, Matched>(
+        q, key, value, pos, tree, path, row, h, warp, tiles[warp], accum, pair);
     if constexpr (Staged) {
         // Rotation requested the first MiB. While merging the attention tiles,
         // request another 3 MiB of the contiguous 8 MiB output weight plane.
@@ -295,7 +372,7 @@ __global__ void attend(const half *__restrict__ q, const half *__restrict__ key,
     auto packed = Ancestors ? reinterpret_cast<half *>(tiles[0][1]) : scratch;
     auto moments = [&](int j, int i) { return stats[j][i]; };
     auto values = [&](int j, int i) { return reinterpret_cast<float4 *>(tiles[j][0])[i]; };
-    merge<Nodes, W * 32>(moments, values, packed, bits, scales, inv, row, h);
+    merge<Nodes, W * 32>(moments, values, packed, bits, scales, inv, row, h, Matched ? pair.y : -1);
 }
 
 } // namespace verifier

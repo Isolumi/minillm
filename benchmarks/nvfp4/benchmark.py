@@ -119,6 +119,7 @@ POLICIES["pool4"] = policy(POLICIES["mask4"], buckets=spine.POOLS)
 POLICIES["staged4"] = policy(POLICIES["pool4"], overlap_verifier=True)
 POLICIES["staged_draft4"] = policy(POLICIES["staged4"], overlap_draft=True)
 POLICIES["sender4"] = policy(POLICIES["staged_draft4"], fused_messages=True)
+POLICIES["paired4"] = policy(POLICIES["sender4"], match_rows=True)
 
 
 def uses_spine(name):
@@ -246,6 +247,7 @@ def configure(p, name, *, draft=True, graph_factory=PromptGraphs):
     p.fuse_draft = cfg.get("fuse_draft", False)
     p.exclude_draft_stops = cfg.get("exclude_draft_stops", False)
     p.tiled = "attention_warps" in cfg
+    p.match_rows = cfg.get("match_rows", False)
     p.use_buckets = "output_buckets" in cfg
     p.basis = p.bases.get(cfg.get("output_rank"))
     p.draft4 = draft and MODES[name][1]

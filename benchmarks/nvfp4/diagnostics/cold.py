@@ -89,6 +89,7 @@ def run(args):
         configure(p, args.policy)
         # These cold, long shapes never use the short-prompt graphs.
         p.prompt_graphs = None
+        p.match_rows = False  # Grouped attention uses consecutive pairs.
         grouped = Grouped(args.work, p.target_blocks[0].out.lib)
         for block in p.target_blocks:
             block.out.lib = grouped

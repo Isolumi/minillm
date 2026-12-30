@@ -16,6 +16,7 @@ import triton
 import triton.language as tl
 
 from benchmarks.forktree.diagnostics.causal import predictions
+from benchmarks.forktree.kernels import paths as ordered_paths
 from minillm.tokenizer import tokenizer
 
 from ..benchmark import (
@@ -258,6 +259,11 @@ class Projection:
         # The split kernels replace attention, but the output projection
         # still uses the selected verifier's packed weights and schedule.
         self.projection.stage_verifier()
+
+    def match_paths(self, tree, pos):
+        # Split attention assigns blocks to individual queries. It needs
+        # logical ancestors even when its paired control precomputes addresses.
+        return ordered_paths(tree)
 
     def attend(self, q, cache, pos, tree, paths, *, paired=False):
         return self.projection.project(self.scratch.apply(q, cache, pos, tree, paths))
