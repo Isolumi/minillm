@@ -328,9 +328,10 @@ def run(args):
     cfg = POLICIES[args.policy]
     if (
         cfg.get("previous_pass_cutoff") != HISTORY[-1] - 1
+        or cfg.get("pair_bonus")
         or trial["policies"].get(args.policy) != cfg
     ):
-        raise ValueError("Expected a timed adaptive run")
+        raise ValueError("Expected an adaptive run with only previous-pass length as history")
     args.policies = [args.policy]
     inputs = cases(args.fork, args.model, remaining=args.fresh)
     labels = ("fresh_instructions", "fresh_math") if args.fresh else MIX

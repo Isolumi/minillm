@@ -108,6 +108,7 @@ POLICIES["bridge4"] = policy(POLICIES["draft_mlp4"], fit_bridge=True)
 POLICIES["preview4"] = policy(POLICIES["bridge4"], prefetch_output=True)
 POLICIES["qkv4"] = policy(POLICIES["preview4"], prefetch_qkv=True)
 POLICIES["extended4"] = policy(POLICIES["qkv4"], prompt_last=LONGEST)
+POLICIES["recycle4"] = policy(POLICIES["qkv4"], pair_bonus=3.0)
 
 
 def uses_spine(name):
@@ -165,7 +166,12 @@ def prepare_engine(args, *, engine=Engine, draft=True):
                     p.depth, args.work / "bridge.safetensors"
                 )
             p.depth.priced = {
-                k: spine.Tree(p.depth, args.work, costs=POLICIES[k]["tree_prices"])
+                k: spine.Tree(
+                    p.depth,
+                    args.work,
+                    costs=POLICIES[k]["tree_prices"],
+                    pair_bonus=POLICIES[k].get("pair_bonus", 0.0),
+                )
                 for k in args.policies
                 if "tree_prices" in POLICIES[k]
             }

@@ -8,6 +8,7 @@ import copy
 import ctypes as C
 import hashlib
 import json
+import math
 
 import torch
 import torch.nn.functional as F
@@ -172,7 +173,7 @@ def prices(*, adaptive):
 
 
 class Tree(Search):
-    def __init__(self, p, work, *, costs=None):
+    def __init__(self, p, work, *, costs=None, pair_bonus=0.0):
         super().__init__(p.products.lib, None)
         self.plan_lib = C.CDLL(str((work / "spine.so").resolve()))
         self.plan_lib.setup.argtypes = [C.c_int] * 3
@@ -190,6 +191,14 @@ class Tree(Search):
                 raise ValueError("Invalid tree prices")
             self.costs = terms.cuda()
             self.plan_lib.plan_priced.argtypes = [C.c_void_p] * 9
+        self.pairs = None
+        if pair_bonus:
+            if self.costs is None or not math.isfinite(pair_bonus) or pair_bonus < 0:
+                raise ValueError("A finite positive pair bonus requires scheduled prices")
+            self.pair_bonus = float(pair_bonus)
+            self.pairs = torch.empty((WIDTH, 2), dtype=torch.int32, device="cuda")
+            self.plan_lib.save_pairs.argtypes = [C.c_void_p] * 5
+            self.plan_lib.plan_recycled.argtypes = [C.c_void_p] * 10 + [C.c_float]
 
     def reset(self, prompt, first, limit):
         super().reset(prompt, first, limit)
@@ -197,6 +206,13 @@ class Tree(Search):
             # The commit kernel overwrites this count after every pass, even
             # for prompt lookups. Never carry it across request boundaries.
             self.result[:1].zero_()
+
+    def commit(self, tree, choices, pos, lengths, root, cache, eos):
+        super().commit(tree, choices, pos, lengths, root, cache, eos)
+        if self.pairs is not None:
+            # Record only token IDs. Qwen's verification and the committed KV
+            # prefix are independent of any hints used to propose the next tree.
+            check(self.plan_lib.save_pairs(*pointers(self.pairs, tree, self.parents, choices)))
 
     def plan(self, root, ids, values, bias, tree, *, query):
         if (
@@ -217,6 +233,13 @@ class Tree(Search):
         args = (root, ids, values, bias, tree, self.parents)
         if self.costs is None:
             check(self.plan_lib.plan_tree(*pointers(*args), WIDTH - 1, 1.4))
+        elif self.pairs is not None:
+            check(
+                self.plan_lib.plan_recycled(
+                    *pointers(*args, self.result, self.costs, self.pairs),
+                    self.pair_bonus,
+                )
+            )
         else:
             check(self.plan_lib.plan_priced(*pointers(*args, self.result, self.costs)))
 

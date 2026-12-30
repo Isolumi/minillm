@@ -41,18 +41,25 @@ __device__ void cheapest(float *row, float &value, int &index) {
 
 // The defaults give an edge cost of -log p(child | parent). Other
 // nonnegative penalties can use the same prefix search and tie ordering.
-template <bool Adjust = false>
+template <bool Adjust = false, bool Hints = false>
 __device__ __forceinline__ void expand(const BF *base, const BF *bias, float *row, float price,
                                        float inv_temp, float transition = 1.f,
                                        float mass_scale = 1.f, float gap_scale = 1.f,
-                                       float depth_cost = 0.f) {
+                                       float depth_cost = 0.f, unsigned matches = 0,
+                                       float bonus = 0.f) {
     float logits[R];
     float peak = -CUDART_INF_F;
 #pragma unroll
     for (int j = 0; j < R; j++) {
         int i = threadIdx.x + W * j;
         float edge = Adjust ? transition * float(bias[i]) : float(bias[i]);
-        logits[j] = (float(base[i]) + edge) * inv_temp;
+        float value = float(base[i]) + edge;
+        if constexpr (Hints) {
+            static_assert(R <= 32);
+            if (matches & (1u << j))
+                value += bonus;
+        }
+        logits[j] = value * inv_temp;
         peak = fmaxf(peak, logits[j]);
     }
 #pragma unroll

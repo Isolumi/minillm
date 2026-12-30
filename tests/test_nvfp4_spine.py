@@ -156,7 +156,7 @@ def test_wider_spine_tree_preserves_all_covered_ancestors(work, width):
         search.plan(root, ids, values, bias[:, :, :64], tree, query=query)
 
 
-def _scheduled_reference(root, scores, transitions, bands, width=32):
+def _scheduled_reference(root, scores, transitions, bands, width=32, hints=()):
     """Build the same paths by pushing every child into a CPU heap."""
     from heapq import heappop, heappush
 
@@ -171,7 +171,11 @@ def _scheduled_reference(root, scores, transitions, bands, width=32):
         if slot + 1 == width or depth == 31:
             continue
         inv, edge, mass, gap, constant = bands[0 if depth == 0 else 1 if depth < 4 else 2]
-        logits = (scores[depth] + edge * transitions[depth, column]) * inv
+        logits = scores[depth] + edge * transitions[depth, column]
+        for previous, child, bonus in set(hints):
+            if previous == token and child // 128 == depth:
+                logits[child % 128] += bonus
+        logits *= inv
         offset = logits.max()
         base = price + constant + mass * float((logits - offset).exp().sum().log())
         for i, d in enumerate((offset - logits).tolist()):
@@ -235,13 +239,67 @@ def test_scheduled_tree_reads_previous_commit_and_resets(work, slots):
         spine.Tree(p, work, costs=costs)
 
 
-@pytest.mark.parametrize("policy", ["spine4", "fixed4", "adaptive4"])
+def test_recycling_matches_parent_child_pairs_and_forgets_the_previous_request(work, monkeypatch):
+    from benchmarks.forktree.native import Search
+    from benchmarks.nvfp4.benchmark import POLICIES
+
+    cfg = POLICIES["recycle4"]
+    assert cfg == dict(POLICIES["qkv4"], pair_bonus=3.0)
+    p = SimpleNamespace(products=SimpleNamespace(lib=None))
+    bands = cfg["tree_prices"]
+    planner = spine.Tree(p, work, costs=bands, pair_bonus=cfg["pair_bonus"])
+    tree = torch.zeros((3, 32), device="cuda", dtype=torch.long)
+    choices = torch.zeros(32, device="cuda", dtype=torch.long)
+    # The first slot is the old root. Slot 2 repeats a pair and slot 5
+    # is unused prompt-copy padding. Slot 3 has an unrelated parent token.
+    tree[0, :6] = tree.new_tensor([5404, 5404, 5404, 77, 1, 5404])
+    choices[:6] = choices.new_tensor([1, 2, 2, 0, 130, 3])
+    planner.parents.fill_(-1)
+    planner.parents[1:5].fill_(0)
+
+    # Drive the real GPU recording step independently of the target KV copy.
+    def commit(search, *args):
+        search.result[0] = 1
+
+    monkeypatch.setattr(Search, "commit", commit)
+    planner.commit(tree, choices, None, None, None, None, None)
+    assert planner.pairs[:6, 0].tolist() == [5404, 5404, 5404, 77, 1, -1]
+    hints = [(5404, 1, 3), (5404, 2, 3), (77, 0, 3), (1, 130, 3)]
+    torch.manual_seed(814)
+    scores = (torch.randn((31, 128)) * 3).bfloat16()
+    scores[:2] -= 20
+    scores[0, :4] = torch.tensor([1.75, 0.0, -1.0, 1.5])
+    scores[1, [0, 2]] = torch.tensor([1.5, 0.5], dtype=torch.bfloat16)
+    bias = (torch.randn((31, 128, 128)) * 0.25).bfloat16()
+    root = choices.new_tensor([5404])
+    ids = torch.arange(31 * 128, device="cuda").view(31, 128)
+    query = torch.empty(31, 512, device="cuda")
+    for previous in (1, 9, 0):
+        if previous:
+            planner.result[0] = previous
+        else:
+            planner.reset([1, 2], 5404, 512)
+        planner.plan(root, ids, scores.cuda(), bias.cuda(), tree, query=query)
+        expected = _scheduled_reference(
+            5404, scores.double(), bias.double(), bands[2 if previous == 9 else int(bool(previous))],
+            hints=hints if previous else (),
+        )
+        tokens, depths, parents, masks = zip(*expected, strict=True)
+        assert tokens[1] == (1 if previous else 0)
+        assert tree.tolist() == [list(tokens), list(depths), list(masks)]
+        assert planner.parents.tolist() == list(parents)
+    for costs, bonus in [(None, 1), (bands, -1), (bands, float("nan"))]:
+        with pytest.raises(ValueError, match="pair bonus"):
+            spine.Tree(p, work, costs=costs, pair_bonus=bonus)
+
+
+@pytest.mark.parametrize("policy", ["spine4", "fixed4", "adaptive4", "recycle4"])
 def test_spine_diagnostics_capture_the_selected_planner(policy):
     from benchmarks.nvfp4.benchmark import capture_spine, spine_parser
 
     cli = spine_parser("measure")
     args = cli.parse_args(["--policy", policy, "--out", "experiment.json"])
-    planners = {"fixed4": object(), "adaptive4": object()}
+    planners = {"fixed4": object(), "adaptive4": object(), "recycle4": object()}
     ordinary = object()
     recorded = {}
     p = SimpleNamespace(

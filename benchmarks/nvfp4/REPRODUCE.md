@@ -261,6 +261,19 @@ Check the visible tokens, stop IDs, pass lengths and prompt lookups for each req
 
 The [length sweep](diagnostics/prompts.py) repeats a fixed sequence of IDs. It compares the first token and every written KV entry at all 959 lengths. It then alternates order across ten timed pairs at 36 lengths, including the default path at 242. Report the median time at each length separately from the complete request benchmark. Only three of the 320 requests have more than 192 input tokens.
 
+### Reuse predictions from the previous tree
+
+`recycle4` uses the same 32-slot verifier as `qkv4`. Each row Qwen checks supplies a pair of IDs, the token at that node and Qwen's prediction after it. Even a rejected branch can provide a useful hint. The [planner](prices.cu) keeps just the last tree's pairs on the GPU, costing 256 bytes per active request. When the same pair appears in the next draft, the planner adds 3 to its score before applying the temperature. Duplicate hints count once. The first draft ignores the previous request, and prompt-copy padding contributes no hints.
+
+Qwen still chooses every token. Check all visible token IDs and stop decisions against `qkv4`. Different pass boundaries are expected. Compare both time per pass and time to finish the reply.
+
+```bash
+"${run[@]}" --suite mix --policies recycle4 qkv4 --out "$work/recycle.json"
+"${run[@]}" --suite reserve --policies qkv4 recycle4 --offset 1 --out "$work/recycle-reserve.json"
+```
+
+The idea is related to [Token Recycling](https://arxiv.org/abs/2408.08696). Here the pairs adjust the order of DSpine's existing candidates. Continue using `qkv4` for offline replay tools that model only the previous pass length. A different tree changes the predictions available for reuse.
+
 ### Try a prompt
 
 Once the weights and bridge are ready, [measure a single request](measure.py) with the same chat template and timer. This command runs locally on one GPU.

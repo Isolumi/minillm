@@ -18,6 +18,7 @@ COMPACT = (
     "preview4",
     "qkv4",
     "extended4",
+    "recycle4",
 )
 PROJECTIONS = ("qkv", "out", "gate_up", "down")
 
