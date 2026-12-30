@@ -1,11 +1,52 @@
-"""Coverage and fallback checks for short-prompt FP8 GEMMs."""
+"""Coverage, fallback and graph reuse for short prompts."""
 
+from copy import copy
 from types import SimpleNamespace
 
 import pytest
 import torch
 
 from benchmarks.nvfp4 import prompt_tiles as pt
+
+
+def test_multi_policy_captures_only_share_identical_serial_prefills(monkeypatch):
+    from benchmarks.nvfp4 import benchmark as bm
+
+    monkeypatch.setattr(bm, "PromptGraphs", lambda *_: object())
+    graphs = bm.comparison_graphs
+    p = SimpleNamespace(
+        shared_prompts={},
+        prompt_stream=None,
+        prompt_plans=object(),
+        prompt_last=192,
+        prompt_gate=32,
+        mask=123,
+        reduced_first=True,
+        deferred=True,
+        use_buckets=True,
+        basis=(None, None, "head"),
+        pos=torch.zeros(2),
+        lengths=torch.zeros(2),
+        buf=torch.zeros(2),
+        cache=torch.zeros(2),
+    )
+    first = graphs(p, 16, 192)
+    q = copy(p)
+    q.spine = object()  # A different draft scorer does not change prompt work.
+    assert graphs(q, 16, 192) is first
+    assert graphs(q, 17, 192) is not first
+    assert graphs(q, 16, 191) is not first
+    for field, value in vars(p).items():
+        if field in {"shared_prompts", "prompt_stream"}:
+            continue
+        r = copy(p)
+        replacement = value.clone() if isinstance(value, torch.Tensor) else None
+        setattr(r, field, replacement)
+        assert graphs(r, 16, 192) is not first, field
+    q.prompt_stream = object()
+    assert graphs(q, 16, 192) is not graphs(q, 16, 192)
+    del p.shared_prompts
+    assert graphs(p, 16, 192) is not graphs(p, 16, 192)
 
 
 def test_prompt_tiles_leave_the_verifier_alone():

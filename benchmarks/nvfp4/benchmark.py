@@ -185,6 +185,8 @@ def prepare_engine(args, *, engine=Engine, draft=True):
                 p.prompt_tiles = Tiles(p.plans, p.layers)
         if draft and any(uses_spine(k) for k in args.policies):
             p.depth = spine.install(p, args.work)
+            if sum("prompt_graphs" in POLICIES[k] for k in args.policies) > 1:
+                p.depth.shared_prompts = {}
             if tables:
                 p.depth.first_draft = first.build(
                     p.depth.embedding, p.depth.draft_blocks[0].qkv, p.depth.dlayers[0].before
@@ -317,9 +319,38 @@ def capture_spine(p, name):
     p.capture(search=p.priced.get(name, p.spine.search), ordered=True, fast_context=True)
 
 
+def comparison_graphs(p, first, last):
+    """Reuse captures only across serial policy variants of one DSpine engine."""
+    shared = getattr(p, "shared_prompts", None)
+    if shared is None or p.prompt_stream is not None:
+        return PromptGraphs(p, first, last)
+    # These variants are shallow copies of the same immutable prompt layers.
+    # The capture writes one shared request's positions, token buffer and KV.
+    # The first token uses the same output basis even when draft scoring differs.
+    key = (
+        first,
+        last,
+        p.prompt_plans,
+        p.prompt_last,
+        p.prompt_gate,
+        p.mask,
+        p.reduced_first,
+        p.deferred,
+        p.use_buckets,
+        p.basis[2] if p.basis is not None else None,
+        p.pos,
+        p.lengths,
+        p.buf,
+        p.cache,
+    )
+    if key not in shared:
+        shared[key] = PromptGraphs(p, first, last)
+    return shared[key]
+
+
 def variant(engine, weights, name, pctree):
     p = copy.copy(engine.depth if uses_spine(name) else engine)
-    configure(p, name)
+    configure(p, name, graph_factory=comparison_graphs)
     if p.spine is not None:
         capture_spine(p, name)
         return p
