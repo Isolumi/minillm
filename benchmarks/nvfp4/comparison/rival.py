@@ -8,6 +8,11 @@ import time
 from importlib.metadata import version
 from pathlib import Path
 
+if __package__:
+    from . import xpress
+else:
+    import xpress
+
 HERE = Path(__file__).resolve().parent
 REQUEST = json.loads((HERE.parents[1] / "baseline/request.json").read_bytes())
 NVREV = "ccd10a893cbca613259517c3efe08e151ddf2b8e"
@@ -17,6 +22,20 @@ EAGLE_REV = "1bd6def50bb39f63760358017b4ce070929a5fb7"
 EAGLE_FILES = {
     "config.json": "84870e0313ac492b78fd0d96de0f1e2958c230a32ca47d0295158f9d3c21981a",
     "model.safetensors": "ca1fa9bba3eaa6a42848d6f7aede55ec0cc3a72e23381ee58afb8d594917a69a",
+}
+DFLASH2 = {
+    "zeng": {
+        "source": "zeng164/Qwen3-8B-speculator.dflash2-block16-H20",
+        "revision": "fcf2d20449fa5086698f5329d756055770db7fed",
+        "config.json": "942baabdd83501a9e1ba148064f01e7eb3584b67ca0e9ce351d4925966da96c7",
+        "model.safetensors": "526eb795e968850842ba60998b36b3f4a09b2068031ee28b1bf8a34ab956f27b",
+    },
+    "arbora": {
+        "source": "arbora-anon/arbora-qwen3-8b-dflash2-drafter",
+        "revision": "ef1fa978d60db1c04434164a954e446d81245fd6",
+        "config.json": "bfd907930f3e728674b637d06f26d3e0e5ef1164731c2e66a9eb87ca23da82c4",
+        "model.safetensors": "b0167d7452c5f3f3c931e3581a7a04f9df1ab233ee16499b4195bec1058b2adc",
+    },
 }
 STOP = REQUEST["stop_ids"]
 VOCAB = 151936
@@ -33,6 +52,12 @@ def arguments(cli):
     draft = cli.add_mutually_exclusive_group()
     draft.add_argument("--eagle3", action="store_true", help="Use Red Hat's Qwen3-8B EAGLE3 draft")
     draft.add_argument("--dspine", action="store_true", help="Use DSpine with its own BF16 head")
+    draft.add_argument("--dflash2", choices=DFLASH2, help="Use a Qwen3-8B DFlash2 checkpoint")
+    draft.add_argument("--xpress", action="store_true", help="Use the Qwen3-8B XPress draft")
+    cli.add_argument("--xpress-passes", type=int, choices=range(1, 16))
+    cli.add_argument("--xpress-topc", type=int, choices=(32, 64, 128, 256, 512, 1024))
+    cli.add_argument("--xpress-kernel", choices=xpress.TILES)
+    cli.add_argument("--draft-bf16", action="store_true", help="Keep XPress or DFlash2 in BF16")
     cli.add_argument("--shared-head", action="store_true")
     cli.add_argument("--draft-vocab", type=int, choices=REDUCED)
     cli.add_argument(
@@ -77,9 +102,30 @@ def eagle_settings(directory, length):
     return {"method": "eagle3", "model": str(directory), "num_speculative_tokens": length}
 
 
+def dflash2_settings(path, key, length, *, bf16=False):
+    record = DFLASH2[key]
+    directory = path / f"dflash2_{key}"
+    for file in ("config.json", "model.safetensors"):
+        with (directory / file).open("rb") as source:
+            if hashlib.file_digest(source, "sha256").hexdigest() != record[file]:
+                raise ValueError(f"Changed DFlash2 {file}")
+    # The checkpoint's architecture selects vLLM's DFlash2 model and selector.
+    spec = {"method": "dflash", "model": str(directory), "num_speculative_tokens": length}
+    if not bf16:
+        spec["quantization"] = "fp8"
+    return spec
+
+
 def name_for(args):
     if args.eagle3:
         base = f"v_eagle3_{args.length}"
+    elif args.xpress:
+        dtype = "bf16" if args.draft_bf16 else "fp8"
+        count, topc, tile = xpress_options(args)
+        base = f"v_xpress_{count}p_{topc}c_{tile}_{dtype}"
+    elif args.dflash2:
+        dtype = "bf16" if args.draft_bf16 else "fp8"
+        base = f"v_dflash2_{args.dflash2}_{args.length}_{dtype}"
     elif args.dspine:
         base = f"v_spine_{args.length + 1}k16_separate"
     else:
@@ -99,12 +145,22 @@ def name_for(args):
     return f"{base}_shared" if args.shared_head else base
 
 
+def xpress_options(args):
+    return args.xpress_passes or 6, args.xpress_topc or 256, args.xpress_kernel or "split"
+
+
 def selected(args, **options):
     if args.dspine and args.length not in (15, 23, 31):
         raise ValueError("Use a DSpine draft with 15, 23 or 31 guesses")
     if not args.dspine and args.length > 15:
         raise ValueError("Only the extended DSpine configurations support more than 15 guesses")
-    if args.eagle3 or args.dspine:
+    if args.draft_bf16 and not (args.dflash2 or args.xpress):
+        raise ValueError("Choose an XPress or DFlash2 checkpoint to keep its draft in BF16")
+    if args.xpress and args.length != 15:
+        raise ValueError("The XPress mixer requires one anchor and 15 guesses")
+    if not args.xpress and (args.xpress_passes or args.xpress_topc or args.xpress_kernel):
+        raise ValueError("XPress tuning requires --xpress")
+    if args.eagle3 or args.dspine or args.dflash2 or args.xpress:
         if (
             args.joint_ranking
             or args.draft_vocab
@@ -114,8 +170,13 @@ def selected(args, **options):
             or args.topk != 512
             or args.variant == "triton_adapt"
         ):
-            raise ValueError("EAGLE3 and DSpine use their own draft weights and output heads")
-        options["eagle3" if args.eagle3 else "dspine"] = True
+            raise ValueError("Use the draft's own settings with EAGLE3, DSpine, XPress or DFlash2")
+        if args.xpress:
+            options.update(xpress_config=xpress_options(args), draft_bf16=args.draft_bf16)
+        elif args.dflash2:
+            options.update(dflash2=args.dflash2, draft_bf16=args.draft_bf16)
+        else:
+            options["eagle3" if args.eagle3 else "dspine"] = True
     if args.joint_ranking:
         if not args.draft_vocab:
             raise ValueError("Joint ranking requires a reduced vocabulary")
@@ -165,6 +226,9 @@ def load(
     matched=False,
     eagle3=False,
     dspine=False,
+    dflash2=None,
+    xpress_config=None,
+    draft_bf16=False,
     capacity=1152,
     trace=False,
 ):
@@ -186,6 +250,12 @@ def load(
     if eagle3:
         spec = eagle_settings(path / "eagle3", draft_length)
         revision = EAGLE_REV
+    elif xpress_config:
+        spec = xpress.setup(path, *xpress_config, bf16=draft_bf16)
+        revision = xpress.REVISION
+    elif dflash2:
+        spec = dflash2_settings(path, dflash2, draft_length, bf16=draft_bf16)
+        revision = DFLASH2[dflash2]["revision"]
     elif dspine:
         # vLLM dispatches the DFlash loader by the draft's architecture.
         spec = {
@@ -285,6 +355,12 @@ def load(
     )
     if draft_vocab:
         info["draft_vocabulary"] = selection
+    if xpress_config:
+        info["draft_source"] = xpress.SOURCE
+        info["xpress_passes"] = xpress_config[0]
+        info["xpress_kernel"] = xpress.TILES[xpress_config[2]]
+    if dflash2:
+        info["draft_source"] = DFLASH2[dflash2]["source"]
     if dspine:
         info["draft_has_bf16_head"] = True
     if matched:

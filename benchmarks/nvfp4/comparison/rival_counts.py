@@ -44,6 +44,9 @@ def check_inputs(batch, cases, settings):
         "head_export",
         "shared_head",
         "draft_has_bf16_head",
+        "draft_source",
+        "xpress_passes",
+        "xpress_kernel",
         "draft_vocabulary",
         "decoder",
     ):

@@ -1194,3 +1194,133 @@ def test_screening_repeats_are_separate_from_fresh_runs(tmp_path, monkeypatch):
     plan["families"].clear()
     with pytest.raises(ValueError, match="screening runtime"):
         protocol.collect("other", paths, prompts, plan=plan, screening={})
+
+
+def test_dflash2_uses_pinned_draft_and_validates_precision(tmp_path, monkeypatch):
+    import argparse
+    import hashlib
+
+    parser = argparse.ArgumentParser()
+    rival.arguments(parser)
+    base = ["--path", str(tmp_path), "--out", str(tmp_path)]
+    args = parser.parse_args([*base, "--dflash2", "zeng", "--length", "11", "--lm-head", "nv4"])
+    monkeypatch.setattr(rival, "load", lambda *pos, **opts: opts)
+    options = rival.selected(args, counters=True)
+    assert options["dflash2"] == "zeng" and options["counters"]
+    assert rival.name_for(args) == "v_dflash2_zeng_11_fp8_head_nv4"
+    directory = tmp_path / "dflash2_zeng"
+    directory.mkdir()
+    for key in ("model.safetensors", "config.json"):
+        (directory / key).write_bytes(key.encode())
+        monkeypatch.setitem(rival.DFLASH2["zeng"], key, hashlib.sha256(key.encode()).hexdigest())
+    spec = rival.dflash2_settings(tmp_path, "zeng", args.length)
+    assert spec == {
+        "model": str(directory),
+        "method": "dflash",
+        "num_speculative_tokens": 11,
+        "quantization": "fp8",
+    }
+    args.draft_bf16 = True
+    assert rival.selected(args)["draft_bf16"]
+    assert rival.name_for(args) == "v_dflash2_zeng_11_bf16_head_nv4"
+    assert "quantization" not in rival.dflash2_settings(tmp_path, "zeng", args.length, bf16=True)
+    (directory / "config.json").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="Changed DFlash2 config.json"):
+        rival.dflash2_settings(tmp_path, "zeng", 11)
+    args.shared_head = True
+    with pytest.raises(ValueError, match="DFlash2"):
+        rival.selected(args)
+    with pytest.raises(ValueError, match="DFlash2 checkpoint"):
+        rival.selected(parser.parse_args([*base, "--draft-bf16"]))
+
+
+def test_xpress_staging_keeps_the_checkpoint_and_binds_the_iteration_count(tmp_path, monkeypatch):
+    import argparse
+    import hashlib
+
+    from benchmarks.nvfp4.comparison import xpress
+
+    model = tmp_path / "xpress"
+    model.mkdir()
+    contents = b'{"xpress_num_passes":6,"block_size":16}'
+    (model / "config.json").write_bytes(contents)
+    (model / "model.safetensors").write_bytes(b"data")
+    monkeypatch.setattr(xpress, "WEIGHTS", hashlib.sha256(b"data").hexdigest())
+    monkeypatch.setattr(xpress, "CONFIG", hashlib.sha256(contents).hexdigest())
+    assert xpress.stage(tmp_path, 6) == model
+    stage = xpress.stage(tmp_path, 3)
+    assert stage == xpress.stage(tmp_path, 3)
+    assert (stage / "model.safetensors").samefile(model / "model.safetensors")
+    assert (model / "config.json").read_bytes() == contents
+    assert json.loads((stage / "config.json").read_bytes()) == {
+        "xpress_num_passes": 3,
+        "block_size": 16,
+    }
+    (stage / "config.json").write_text("{}")
+    with pytest.raises(ValueError, match="Stale"):
+        xpress.stage(tmp_path, 3)
+    (model / "model.safetensors").write_bytes(b"wrong")
+    with pytest.raises(ValueError, match="weights"):
+        xpress.stage(tmp_path, 6)
+    parser = argparse.ArgumentParser()
+    rival.arguments(parser)
+    args = parser.parse_args(
+        ["--path", str(tmp_path), "--out", str(tmp_path), "--xpress", "--xpress-passes", "3"]
+    )
+    assert rival.name_for(args) == "v_xpress_3p_256c_split_fp8"
+    monkeypatch.setattr(rival, "load", lambda *pos, **opts: opts)
+    assert rival.selected(args)["xpress_config"] == (3, 256, "split")
+    args.length = 11
+    with pytest.raises(ValueError, match="15 guesses"):
+        rival.selected(args)
+    args.xpress = False
+    with pytest.raises(ValueError, match="tuning requires"):
+        rival.selected(args)
+
+
+def test_xpress_split_uses_the_existing_gemm_path_and_preserves_captured_storage():
+    import torch
+
+    from benchmarks.nvfp4.comparison import xpress
+
+    class Head:
+        def __init__(self):
+            self._fused_buf = {}
+
+        def process_weights_after_loading(self):
+            self._fused_buf.update(wg_t=torch.tensor([[4, 5]]), wu_t=torch.tensor([[6, 7]]))
+
+    module = SimpleNamespace(xpress_latent_pass=lambda **kw: kw)
+    xpress.adapt(module, Head, "split")
+    refiner = Head()
+    refiner.process_weights_after_loading()
+    combined = refiner._fused_buf["wgu_t"]
+    assert combined.tolist() == [[4, 5, 6, 7]]
+    combined.zero_()
+    refiner.process_weights_after_loading()
+    assert refiner._fused_buf["wgu_t"] is combined
+    assert combined.tolist() == [[4, 5, 6, 7]]
+    assert module.xpress_latent_pass() == {"kc": 128, "rc": 32, "do_mlp": False, "num_stages": 1}
+    with pytest.raises(RuntimeError, match="fresh process"):
+        xpress.adapt(module, Head, "small")
+
+
+def test_xpress_fp8_restores_request_and_slot_axes_without_recomputing_logits():
+    import torch
+
+    from benchmarks.nvfp4.comparison import xpress
+
+    class Model:
+        def compute_draft_logits(self, hidden_states):
+            return self.scores
+
+    xpress.preserve_batch(Model)
+    model = Model()
+    hidden = torch.empty(2, 16, 5)
+    model.scores = torch.arange(32 * 7).view(32, 7)
+    batched = model.compute_draft_logits(hidden)
+    assert batched.shape == (2, 16, 7)
+    assert batched.data_ptr() == model.scores.data_ptr()
+    assert torch.equal(batched[1, 3], model.scores[19])
+    model.scores = batched
+    assert model.compute_draft_logits(hidden) is batched

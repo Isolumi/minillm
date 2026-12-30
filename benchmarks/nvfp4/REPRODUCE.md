@@ -601,6 +601,51 @@ The draft considers 16 successors at each step. The two longer configurations ex
 
 All three NVFP4 lengths returned identical replies and stops on the pilot. Their speeds were within 0.3% of each other. Repeat the loop with `--groups instructions math` to give each setting the full 320 requests.
 
+### Give vLLM a DFlash2 draft
+
+Both the [H20 draft](https://huggingface.co/zeng164/Qwen3-8B-speculator.dflash2-block16-H20) and the [Arbora draft](https://huggingface.co/arbora-anon/arbora-qwen3-8b-dflash2-drafter) use the [vLLM DFlash2 model](https://github.com/vllm-project/vllm/blob/v0.36.0/vllm/model_executor/models/qwen3_dflash2.py). The checkpoint selects that implementation through the `dflash` method. The runner checks the configuration and weight files. Keep the target, stop rules, concurrency and prefix settings from the other vLLM trials.
+
+```bash
+.venv/bin/hf download zeng164/Qwen3-8B-speculator.dflash2-block16-H20 config.json model.safetensors \
+    --revision fcf2d20449fa5086698f5329d756055770db7fed --local-dir "$rival/dflash2_zeng"
+.venv/bin/hf download arbora-anon/arbora-qwen3-8b-dflash2-drafter config.json model.safetensors \
+    --revision ef1fa978d60db1c04434164a954e446d81245fd6 --local-dir "$rival/dflash2_arbora"
+for head in fp8 nv4; do
+    for depth in 7 11 13 15; do
+        "${v[@]}" --dflash2 zeng --length "$depth" --lm-head "$head" --variant noasync \
+            --groups pilot_instructions pilot_math --out "$work/competitors"
+    done
+    "${v[@]}" --dflash2 zeng --draft-bf16 --lm-head "$head" --variant noasync \
+        --groups pilot_instructions pilot_math --out "$work/competitors"
+    "${v[@]}" --dflash2 arbora --lm-head "$head" --variant noasync \
+        --groups pilot_instructions pilot_math --out "$work/competitors"
+done
+```
+
+Omit `--groups` for the 320-request run. Give `rival_counts` the same draft and head arguments. For the 15-token FP8 draft with the FP8 head the result key is `v_dflash2_zeng_15_fp8_noasync_head_fp8`. Early 15-token pilot files use `v_dm-fp8-native` for the H20 checkpoint and `v_ar-fp8-native` for Arbora. The draft revision in each file identifies the weights.
+
+### Refine parallel predictions with XPress
+
+[Qwen3-8B-XPress-b16](https://huggingface.co/UIUC-SSAIL/Qwen3-8B-XPress-b16/tree/278146509737924005a8e15d64787a32b27bb7ad) predicts 15 positions beside the current token. A Jacobi pass updates all 15 guesses in parallel using the previous guesses as context. Extra passes cost time even when the guesses have already settled. Measure both the iteration count and the shortlist per position.
+
+On this 5090, the default fused launch in [vLLM 0.36](https://github.com/vllm-project/vllm/blob/v0.36.0/vllm/v1/worker/gpu/spec_decode/xpress/kernels.py) requested more shared memory than one block could use. The [runner](comparison/xpress.py) sets smaller tiles in the benchmark process. `split` calls the existing separate MLP path with stacked gate and up weights. `small` keeps the MLP fused. For an FP8 head, restore the batch and slot axes of the logits with a view. These are tuned vLLM runs. Each configuration gets a new interpreter. A separate configuration directory links the pinned weights when the pass count changes.
+
+```bash
+.venv/bin/hf download UIUC-SSAIL/Qwen3-8B-XPress-b16 config.json model.safetensors \
+    --revision 278146509737924005a8e15d64787a32b27bb7ad --local-dir "$rival/xpress"
+for head in nv4 fp8; do
+    for passes in 2 3 4 6; do
+        "${v[@]}" --xpress --xpress-passes "$passes" --xpress-topc 256 \
+            --variant noasync --lm-head "$head" --out "$work/competitors" \
+            --groups pilot_instructions pilot_math
+    done
+done
+xp=(--xpress --xpress-passes 6 --xpress-topc 256 --xpress-kernel split --variant noasync --lm-head nv4)
+"${v[@]}" "${xp[@]}" --out "$work/competitors" --groups instructions math
+```
+
+Use `--xpress-topc` for shortlists from 32 to 1,024 candidates in powers of two. Use `--draft-bf16` to keep the draft backbone in BF16. Pass the same settings to `rival_counts` when replaying acceptance. The last command writes results under `v_xpress_6p_256c_split_fp8_noasync_head_nv4`.
+
 ### Reduce the draft vocabulary
 
 [Export smaller DSpark checkpoints](comparison/prune.py) for [vLLM’s Qwen3 implementation](https://github.com/vllm-project/vllm/blob/v0.36.0/vllm/model_executor/models/qwen3_dspark.py). A smaller projection reads fewer weights, but the draft can miss a useful successor. Rank rows by the norm of the Markov input vector and always include both stop IDs. This is the [same selection rule](../pctree/parallel.py) as MiniLLM. It uses no prompts.
