@@ -203,7 +203,7 @@ def prepare_engine(args, *, engine=Engine, draft=True):
         raise
 
 
-def configure(p, name, *, draft=True):
+def configure(p, name, *, draft=True, graph_factory=PromptGraphs):
     p.target4 = MODES[name][0]
     cfg = POLICIES[name]
     p.cached_inputs = cfg.get("first_qkv", False)
@@ -261,7 +261,7 @@ def configure(p, name, *, draft=True):
             p.feature4 = p.feature4.streamed()
             p.context4 = p.context4.streamed()
             p.draft_head4 = p.draft_head4.streamed()
-    p.prompt_graphs = PromptGraphs(p, *cfg["prompt_graphs"]) if cfg.get("prompt_graphs") else None
+    p.prompt_graphs = graph_factory(p, *cfg["prompt_graphs"]) if cfg.get("prompt_graphs") else None
 
 
 def capture_spine(p, name):

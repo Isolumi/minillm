@@ -151,3 +151,22 @@ def test_minute_repeats_after_idle_without_clock_polling(monkeypatch):
             assert bool(segment["clocks"]) is polled
             assert len(segment["requests"]) == 6
             assert all(bool(r[1]) is polled for r in segment["requests"])
+
+
+def test_capture_payback_counts_all_requests_and_separates_fusion():
+    from benchmarks.nvfp4.diagnostics.footprint import payback
+
+    # Two covered calls save 4 ms total compared with ordinary prefill.
+    # The other six have no graph. Fusion alone is slightly faster here.
+    report = payback(0.1, 8, [[5.0, 2.0, 2.0], [4.0, 2.5, 3.0]])
+    assert report["covered"] == 2
+    assert report["captured_mean_ms"] == 2.5
+    assert report["vs_ordinary"] == {
+        "faster": 2,
+        "mean_saved_ms_per_request": 0.5,
+        "requests_to_recover_capture": 200,
+    }
+    assert report["vs_fused"]["requests_to_recover_capture"] is None
+    assert payback(0.3, 6, []) == {"covered": 0, "requests": 6}
+    with pytest.raises(ValueError):
+        payback(0.3, 0, [[1, 1, 1]])

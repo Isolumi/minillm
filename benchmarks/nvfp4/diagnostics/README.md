@@ -125,10 +125,15 @@ probe diagnostics.trees spine-widths --policy spine4 --suite mix
 
 ```bash
 probe diagnostics.footprint memory "$work/change-draft.json"
+probe diagnostics.footprint memory-pool --policy pool4 "$work/pools.json"
 probe diagnostics.prompt prompts
 ```
 
 [Footprint](footprint.py) records the allocator before and after discarding matrices needed only by comparison policies. It then captures the DSpine graphs and checks every output, stop and pass length from the initial 320 requests. PyTorch can reserve more memory than the live tensor bytes. The device-wide free-memory counter also includes costs outside PyTorch. The preparation and capture times assume a warm filesystem and prebuilt binaries.
+
+For a policy with prompt graphs, configuration time includes building one graph per supported length. The report breaks out that cost and times decode graph capture separately. Add preparation, configuration and decode capture to estimate setup. Each run starts with cached weights and compiled extensions on disk.
+
+The final replay changes only prompt processing. It compares ordinary execution, fused kernels and graph replay on the same prompts. Each path must produce the same first ID. The estimate for how many requests recover the setup cost includes prompts outside the capture range, which save zero time. Compare with fused kernels to isolate the value of replay itself.
 
 [Prompt profiling](prompt.py) uses one cold logical prompt at each length. It measures seven synchronized requests through the first token and profiles three more calls separately. The GPU times include split reductions in the corresponding projections. The final interval includes the first token and the initial draft cache.
 
