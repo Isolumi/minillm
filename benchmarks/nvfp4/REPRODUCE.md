@@ -239,6 +239,10 @@ While [rotating the queries and keys](rotary.cuh), `preview4` asks L2 for the fi
 
 Compare the time for the entire pass. Measuring rotary alone charges the cost of issuing the hint and misses any benefit to the next projection.
 
+### Fit multiple policies in one process
+
+When two or more policies use compact scales, the benchmark [shares the packed scales and striped weights](matrix.py) for identical source tensors. Each policy keeps its own projection flags. The cache belongs to the experiment and goes away when its engine is released. A single-policy run skips the cache. To check sampling order or memory limits, compare the per-policy output tokens and block lengths against the same prompts run separately. Measure peak allocation with `torch.cuda.max_memory_allocated()` after warming all policies.
+
 ### Measure the cost of storing scale factors
 
 The [MLP scale trial](diagnostics/scales.py) uses a separate copy of each eligible projection. It selects 16 E4M3 scale values per matrix using the histogram of the original fitted scales. A dynamic program minimizes error in the integer codes with extra weight on the upper end of the range. A matrix stays unchanged if its mean squared code error exceeds 0.8. The experiment reruns the original weight calibration over those 16 values on the same 60 development prompts.

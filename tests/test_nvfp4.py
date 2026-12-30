@@ -901,3 +901,24 @@ def test_down_stripes_move_weight_and_scale_tiles_together():
         stripe_down(w[:, :-1], s)
     with pytest.raises(ValueError, match="down projection"):
         stripe_down(w, s[1:])
+
+
+@torch.inference_mode()
+def test_comparison_shares_only_the_same_immutable_weight_layout(lib):
+    from benchmarks.nvfp4.matrix import Layouts
+
+    layouts = Layouts()
+    weight = torch.randn(4096, 12288, device="cuda", dtype=torch.float16)
+    original = Matrix(lib, weight, 32, 5.25)
+    original.w[1].random_(64, 127)
+    left, right, independent = [original.streamed(parallel=True) for _ in range(3)]
+    for matrix in (left, right):
+        matrix.compact_scales(layouts)
+    independent.compact_scales(Layouts())
+    assert left.w[1] is right.w[1] and independent.w[1] is not right.w[1]
+    left.stripe_down(layouts)
+    assert not right.striped and right.w[0] is original.w[0]
+    right.stripe_down(layouts)
+    assert left.w[0] is right.w[0] and left.w[1] is right.w[1]
+    assert left.w[0] is not original.w[0]
+    assert original.scale_bits == 8 and not original.striped

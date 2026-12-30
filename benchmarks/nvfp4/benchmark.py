@@ -23,7 +23,7 @@ from minillm.tokenizer import DEFAULT_MODEL
 from . import spine
 from .calibration import load_calibration
 from .engine import Engine
-from .matrix import library
+from .matrix import Layouts, library
 from .output import BUCKETS as OUTPUT_BUCKETS
 from .output import KEEP as OUTPUT_KEEP
 from .output import RANK, TILED_RANK, load_output, load_proposal
@@ -132,6 +132,10 @@ def prepare_engine(args, *, engine=Engine, draft=True):
     base = engine(args.fork, args.model)
     try:
         p, weights = install(base, path)
+        if sum(bool(POLICIES[k].get("compact_scales")) for k in args.policies) > 1:
+            # The base matrices are immutable after calibration. Share transformed
+            # weights only within this run, leaving per-policy kernel flags separate.
+            p.layouts = Layouts()
         if any(MODES[name][0] for name in args.policies):
             p.pack_target(lib)
             if not args.local:
@@ -187,6 +191,7 @@ def configure(p, name, *, draft=True):
         p.spine = copy.copy(p.corrected)
     p.proposal = p.light if p.draft4 and "proposal_rank" in cfg and p.spine is None else None
     if p.deferred:
+        layouts = getattr(p, "layouts", None)
         p.target_blocks = [b.streamed(parallel=p.fused) for b in p.target_blocks]
         for block in p.target_blocks:
             if cfg.get("share_ancestors"):
@@ -197,9 +202,9 @@ def configure(p, name, *, draft=True):
                 block.out.prefix_tiles = True
             if cfg.get("compact_scales"):
                 for mat in (block.qkv, block.out, block.gate_up, block.down):
-                    mat.compact_scales()
+                    mat.compact_scales(layouts)
             if cfg.get("stripe_down") and block.down.scale_bits == 6:
-                block.down.stripe_down()
+                block.down.stripe_down(layouts)
             if cfg.get("prefetch_gate"):
                 block.gate_up.prefetch_gate = True
         p.head4 = p.head4.streamed()
@@ -210,11 +215,11 @@ def configure(p, name, *, draft=True):
             p.draft_blocks = [b.streamed(parallel=p.spine is not None) for b in p.draft_blocks]
             if cfg.get("compact_draft_mlp"):
                 for block in p.draft_blocks:
-                    block.gate_up.compact_scales()
+                    block.gate_up.compact_scales(layouts)
                     block.gate_up.prefetch_gate = True
-                    block.down.compact_scales()
+                    block.down.compact_scales(layouts)
                     if block.down.scale_bits == 6:
-                        block.down.stripe_down()
+                        block.down.stripe_down(layouts)
             p.feature4 = p.feature4.streamed()
             p.context4 = p.context4.streamed()
             p.draft_head4 = p.draft_head4.streamed()

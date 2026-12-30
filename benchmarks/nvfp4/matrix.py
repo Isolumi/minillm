@@ -3,6 +3,7 @@
 import copy
 import ctypes as C
 import math
+from functools import cache
 
 import torch
 
@@ -111,6 +112,14 @@ def stripe_down(bits, scales):
     return groups.contiguous().view_as(bits), factors.contiguous().view_as(scales)
 
 
+class Layouts:
+    """Share derived tiles of immutable weight tensors for one multi-policy comparison."""
+
+    def __init__(self):
+        self.pack_six = cache(pack_six)
+        self.stripe_down = cache(stripe_down)
+
+
 class Matrix:
     """One resident matrix, its own activation scratch space and fixed tensor scales.
 
@@ -159,21 +168,23 @@ class Matrix:
         view._multiply = self.lib.fast_project if parallel else self.lib.stream_project
         return view
 
-    def compact_scales(self):
+    def compact_scales(self, layouts=None):
         """Recode just this 32-row view before graph capture."""
         if self.rows != 32 or self.scale_bits != 8:
             raise ValueError("Expected a 32-row matrix with full scale bytes")
-        packed = pack_six(self.w[1], self.n, self.k)
+        pack = layouts.pack_six if layouts else pack_six
+        packed = pack(self.w[1], self.n, self.k)
         if packed is not None:
             self.scale_bits = 6
             self.w = self.w[0], packed
             self._multiply = self.lib.six_project
             self._multiply.argtypes = self.lib.project.argtypes
 
-    def stripe_down(self):
+    def stripe_down(self, layouts=None):
         if self.rows != 32 or self.scale_bits != 6 or self.striped:
             raise ValueError("Reorder an unstriped 32-row compact down projection")
-        self.w = stripe_down(*self.w)
+        stripe = layouts.stripe_down if layouts else stripe_down
+        self.w = stripe(*self.w)
         self.striped = True
         self._multiply = self.lib.stripe_down
         self._multiply.argtypes = self.lib.project.argtypes
