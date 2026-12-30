@@ -199,7 +199,7 @@ class Draft:
                 raise ValueError("Unexpected DSpine basis")
             weight = weight @ basis["dual"]
             scale = basis["amax"].item()
-        self.head = Matrix(p.head4.lib, weight, WIDTH, scale).streamed()
+        self.head = Matrix(p.feature4.lib, weight, WIDTH, scale).streamed()
 
     def bridge(self, x, i, root):
         a = x[0]
@@ -271,7 +271,7 @@ def install(base, work, *, fit=False):
     p = copy.copy(base)
     p.install_backbone(raw, 16)
     p.buf = torch.full((1, WIDTH), p.mask, device="cuda", dtype=torch.long)
-    lib = base.head4.lib
+    lib = base.feature4.lib
     p.draft_blocks = []
     for i in range(5):
 

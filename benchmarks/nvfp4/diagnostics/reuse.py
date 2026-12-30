@@ -1,0 +1,162 @@
+"""Hold matrix kernels and inputs fixed as physical weight reuse changes.
+
+The packed weights and scales repeat separate 2 MiB patterns. Full and small allocations have
+identical virtual layouts. All compared outputs must be bit-equivalent.
+Synthetic data never contributes to a generated reply.
+"""
+
+import json
+import math
+from contextlib import ExitStack, contextmanager
+from functools import partial
+
+import torch
+from cuda.bindings import driver as d
+
+from benchmarks.forktree.native import check
+from benchmarks.nvfp4.bandwidth import times
+from benchmarks.nvfp4.benchmark import parser
+from benchmarks.nvfp4.matrix import Matrix, _storage, library
+
+MIB = 1024**2
+SHAPES = {"qkv": (6144, 4096), "out": (4096, 4096), "down": (4096, 12288), "gate_up": (24576, 4096)}
+LAYERS = 36
+
+
+def call(f, *args):
+    status, *result = f(*args)
+    if status != d.CUresult.CUDA_SUCCESS:
+        raise RuntimeError(f"{f.__name__} returned {status!r}")
+    if result:
+        return result[0]
+
+
+@contextmanager
+def region(pattern, length, single):
+    device = torch.cuda.current_device()
+    prop = d.CUmemAllocationProp()
+    prop.type = d.CUmemAllocationType.CU_MEM_ALLOCATION_TYPE_PINNED
+    loc = d.CUmemLocation()
+    loc.type = d.CUmemLocationType.CU_MEM_LOCATION_TYPE_DEVICE
+    loc.id = device
+    prop.location = loc
+    gran = call(
+        d.cuMemGetAllocationGranularity,
+        prop,
+        d.CUmemAllocationGranularity_flags.CU_MEM_ALLOC_GRANULARITY_MINIMUM,
+    )
+    step = pattern.nbytes
+    if step % gran or length <= 0 or not pattern.is_contiguous() or not pattern.is_cuda:
+        raise ValueError("Expected a CUDA pattern aligned to the device allocation granularity")
+    size = math.ceil(length / step) * step
+    access = d.CUmemAccessDesc()
+    access.location = loc
+    access.flags = d.CUmemAccess_flags.CU_MEM_ACCESS_FLAGS_PROT_READWRITE
+    with ExitStack() as cleanup:
+        base = call(d.cuMemAddressReserve, size, 0, 0, 0)
+        cleanup.callback(call, d.cuMemAddressFree, base, size)
+        handle = None
+        for offset in range(0, size, step):
+            if handle is None or not single:
+                handle = call(d.cuMemCreate, step, prop, 0)
+                cleanup.callback(call, d.cuMemRelease, handle)
+            addr = int(base) + offset
+            call(d.cuMemMap, addr, step, 0, handle, 0)
+            cleanup.callback(call, d.cuMemUnmap, addr, step)
+        call(d.cuMemSetAccess, base, size, [access], 1)
+        stream = torch.cuda.current_stream().cuda_stream
+        # Initialize a shared page via one alias only, and synchronize
+        # before any read from another mapping of the same allocation.
+        for off in range(0, step if single else size, step):
+            call(d.cuMemcpyDtoDAsync, int(base) + off, pattern.data_ptr(), step, stream)
+        torch.cuda.current_stream().synchronize()
+        try:
+            yield int(base)
+        finally:
+            torch.cuda.synchronize()
+
+
+def sample(lib, name):
+    n, k = SHAPES[name]
+    m = Matrix(lib, torch.randn(n, k, device="cuda", dtype=torch.half), 32, 6.0)
+    m = m.streamed(parallel=name != "gate_up")
+    m.project(torch.randn(32, k, device="cuda", dtype=torch.half))
+    bits, scales = m.w
+    step = 2 * MIB
+    pb = bits.view(torch.uint8).reshape(-1)[:step]
+    ps = scales.view(torch.uint8).reshape(-1).repeat(math.ceil(step / scales.nbytes))[:step]
+    if name == "gate_up":
+        outputs = [_storage(32, 12288) for _ in range(LAYERS)]
+    else:
+        outputs = [(torch.empty((32, n), device="cuda", dtype=torch.half),) for _ in range(LAYERS)]
+
+    def run(w, scale):
+        stream = torch.cuda.current_stream().cuda_stream
+        a, b = (x.data_ptr() for x in m.x)
+        for i, out in enumerate(outputs):
+            args = (stream, a, b, w + i * bits.nbytes, scale + i * scales.nbytes)
+            if name == "gate_up":
+                check(
+                    lib.gate_up(
+                        *args,
+                        out[0].data_ptr(),
+                        out[1].data_ptr(),
+                        320.0,
+                        m.weight_scale * m.activation_scale,
+                    )
+                )
+            else:
+                check(
+                    m._multiply(
+                        *args, out[0].data_ptr(), 32, n, k, m.weight_scale * m.activation_scale
+                    )
+                )
+
+    with ExitStack() as stack:
+
+        def addr(p, t, shared):
+            return stack.enter_context(region(p, LAYERS * t.nbytes, shared))
+
+        regular, small = addr(pb, bits, False), addr(pb, bits, True)
+        fulls, smalls = addr(ps, scales, False), addr(ps, scales, True)
+        ops = {
+            "full": partial(run, regular, fulls),
+            "repeat_bits": partial(run, small, fulls),
+            "repeat_scales": partial(run, regular, smalls),
+            "repeat_both": partial(run, small, smalls),
+        }
+        ref = None
+        for label, op in ops.items():
+            for tup in outputs:
+                for buf in tup:
+                    buf.view(torch.uint8).fill_(123 if ref is None else 43)
+            op()
+            actual = torch.cat(
+                [buf.view(torch.uint8).reshape(-1) for tup in outputs for buf in tup]
+            )
+            if ref is None:
+                ref = actual
+            elif not torch.equal(actual, ref):
+                raise ValueError(f"{name} disagrees at {label}")
+        measured = times(ops)
+        print(name, {k: round(v["median_ms"], 5) for k, v in measured.items()}, flush=True)
+        return {
+            "timings": measured,
+            "weight_bytes": bits.nbytes * LAYERS,
+            "scale_bytes": scales.nbytes * LAYERS,
+            "shared_page_bytes": step,
+            "identical_bytes": ref.numel(),
+        }
+
+
+@torch.inference_mode()
+def main(args):
+    torch.manual_seed(5090)
+    lib = library(args.work)
+    measurements = {k: sample(lib, k) for k in SHAPES}
+    args.out.write_text(json.dumps(measurements, indent=2, allow_nan=False) + "\n")
+
+
+if __name__ == "__main__":
+    with torch.cuda.stream(torch.cuda.Stream()):
+        main(parser(__doc__).parse_args())

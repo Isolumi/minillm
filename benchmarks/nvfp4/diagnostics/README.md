@@ -38,6 +38,7 @@ CUDA_VISIBLE_DEVICES='' "$py" -m benchmarks.nvfp4.diagnostics.frontend --fork "$
 "$py" -m benchmarks.nvfp4.comparison.monitor run "${paths[@]}" --policy quick4 \
     --trial "$work/full.json" --out "$work/sensors.json"
 probe bandwidth bandwidth
+probe diagnostics.reuse reuse
 probe diagnostics.products products
 probe diagnostics.context context
 ```
@@ -46,6 +47,7 @@ probe diagnostics.context context
 * [Host](../host.py) compares normal readback with a replay that knows in advance when prompt copies occur and how many passes remain. Grouping up to 16 replays lets us estimate what eliminating host round trips might save. The replay does not know which tokens to select. It checks its output against the timed trial.
 * [Frontend](frontend.py) exercises the existing Python request handler with the recorded replies. It verifies that chat formatting produces exactly the timed prompt IDs. The median of seven iterations includes request parsing, tokenization, decoding and response serialization. It excludes network transport, queueing, response storage and GPU generation.
 * [Monitor](../comparison/monitor.py) checks clock, power and temperature readings in a separate run. On GPUs with a [cumulative NVML energy counter](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceQueries.html), it divides the interval's energy by all visible reply tokens. This is device energy including idle draw during the measured interval. It excludes the host computer. [Bandwidth](../bandwidth.py) measures a large read and compares distinct weights with reusing one address. Effective weight bandwidth divides packed payload by elapsed time. It does not count traffic at the DRAM pins.
+* [Reuse](reuse.py) tests memory pressure with [CUDA virtual memory mappings](https://docs.nvidia.com/cuda/cuda-driver-api/group__CUDA__VA.html) and `cuda-bindings` 13.3.1. Each experiment reads the same synthetic weight bytes from the same layout. The control maps separate 2 MiB allocations. The other configurations map many virtual pages to one physical allocation for the four-bit values, their scales, or both. Each projection must produce identical bytes in all four cases. Real Qwen weights differ from layer to layer, so these are diagnostic timings only.
 * [Products](products.py) runs both implementations on the same packed weights and synthetic activations. It converts the layout once and checks relative error before collecting CUDA event times. The comparison includes the products only. Full requests also need activation packing, nonlinearities, attention and output selection.
 
 [Context](context.py) times all 36 attention calls on a synthetic chain with FP16 KV. It varies the prefix from 128 to 32,768 tokens and includes packing for the following projection. The paired and separate kernels must produce identical packed buffers. The FlashAttention control uses a lower-right causal mask, so it only works for this chain. Above 1,152 tokens these are kernel measurements outside the engine's supported range.
@@ -114,3 +116,29 @@ probe diagnostics.confidence confidence "$work/paired.json"
 ```
 
 Each pass of length `n` contributes `n-1` accepted draft tokens and one target decision. The target decision at the end of a reply consumes no further draft slot. The same applies to a tree that reached its maximum depth. Count those boundaries, prompt-copy decisions and genuine misses separately. Depth, score, token type and vocabulary coverage are different views of the same remaining decisions.
+
+## How much changes with a full FP16 target?
+
+[The FP16 control](fp16.py) runs the same proposal models against Qwen's original checkpoint loaded as FP16. It uses the dense FP16 head for every row, including the first token. The verifier uses ordered FP16 attention and PyTorch linear layers. Its speed includes a different set of kernels. This is a diagnostic for the combined cost of that path.
+
+```bash
+probe diagnostics.fp16 half --proposal quick4 --suite mix
+probe diagnostics.fp16 halfspine --proposal spine4 --suite mix
+probe diagnostics.fp16 half-check --replay "$work/half.json" "$work/halfspine.json" "$fork/reference.json"
+```
+
+The replay packs a single causal chain into each group of 32 rows. It checks every decision on the original prefixes, including each stop token. Tree predictions must agree with their own linear replay. A one-row FP16 reference can round differently from a 32-row matrix multiply. Count those disagreements separately from differences after quantization.
+
+## Would it help to switch drafters?
+
+Save the slot numbers reached at every possible prefix of each reply. The two files must come from the same trial with identical returned token IDs and stops.
+
+```bash
+probe headroom quick-room --policy quick4 --paths "$work/quick-slots.json" "$work/change-draft.json" --widths "$work/widths.json"
+probe headroom deep-room --policy spine4 --paths "$work/deep-slots.json" "$work/change-draft.json" --widths "$work/widths.json"
+"$py" -m benchmarks.nvfp4.diagnostics.routing --trial "$work/change-draft.json" \
+    --widths "$work/widths.json" --out "$work/routing.json" \
+    "$work/quick-slots.json" "$work/deep-slots.json"
+```
+
+[The joint replay](routing.py) first picks the faster measured drafter for each whole request. Then it works backward from each reply's end to find the cheapest sequence of passes. One calculation can switch drafters, another can also change verifier width. They assume advance knowledge of each match, no overhead for switching, and free upkeep of the second drafter's cache. These optimistic estimates help decide whether a real routing experiment is worthwhile.
