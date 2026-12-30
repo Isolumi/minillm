@@ -14,6 +14,7 @@ from benchmarks.pctree.diagnostics.headroom import Probe, analyze, replay, summa
 from . import spine
 from .benchmark import POLICIES, configure, parser, prepare_engine
 from .coverage import Coverage, profile
+from .diagnostics import recovery
 from .diagnostics.prices import model
 from .search import SHORTLIST, BucketSearch
 
@@ -156,6 +157,9 @@ def audit(args):
             for case, row in zip(inputs[g], batch["rows"][policy], strict=True):
                 if case["index"] != row["index"]:
                     raise ValueError("Request order changed")
+                if not row["block_lengths"]:
+                    # An immediate stop has no draft calls, so analyze skips the observer.
+                    coverage[g].edges.append([])
                 results[g].append(
                     analyze(
                         engine, case["prompt"], row, batch["limit"], observe=coverage[g].observe
@@ -186,6 +190,8 @@ def audit(args):
         ):
             raise ValueError("Not all missed edges were accounted for")
         groups[name] = {**table, "coverage": hypotheses, "budget": price(table, rows)}
+        edges = [path for k in keys for path in coverage[k].edges]
+        groups[name]["one_more_edge"] = recovery.price(rows, edges)
         if args.widths:
             lengths = [len(r["prompt"]) for key in keys for r in inputs[key]]
             samples = json.loads(args.widths.read_bytes())["samples"]

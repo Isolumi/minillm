@@ -66,6 +66,45 @@ layers=(stream4 rank4 tiled4 bucket4)
     --out "$work/layers-repeat.json"
 ```
 
+## Separate acceptance from verification cost
+
+Fit the two draft projections on the same 60 development prompts. The smaller DSpark projection uses 1,280 of the 2,048 fitted directions. The [DSpine checkpoint](https://huggingface.co/tencent/Qwen3-8B-DSpine-b16/tree/bdf1fb7373e72ef19139f66b4b259b9cac49bee6) supplies the five draft layers and the learned connections between adjacent guesses. We extrapolate it to 31 future positions. Both variants keep the 32-slot verifier and can choose from the full Qwen vocabulary at verification.
+
+```bash
+.venv/bin/hf download tencent/Qwen3-8B-DSpine-b16 \
+    --revision bdf1fb7373e72ef19139f66b4b259b9cac49bee6 \
+    --local-dir "$work/spine" --include config.json model.safetensors
+"$py" -m benchmarks.nvfp4.draft_basis "${paths[@]}" --out "$work/draft.safetensors"
+"$py" -m benchmarks.nvfp4.spine_basis "${paths[@]}" --out "$work/spine.safetensors"
+export MINILLM_NVFP4_WORK="$work" MINILLM_PCTREE_WORK="$tree"
+"$py" -m pytest -q tests/test_nvfp4*.py
+"$py" -m benchmarks.nvfp4.check_prefill "${paths[@]}" --policy spine4 --out "$work/cache-check.json"
+"${run[@]}" --suite full --policies spine4 quick4 --out "$work/primary.json"
+"${run[@]}" --suite reserve --offset 1 --policies spine4 quick4 --out "$work/reserve.json"
+"${run[@]}" --suite mix --offset 1 --policies quick4 spine4 --out "$work/repeat.json"
+for probe in profile phases; do
+    "$py" -m "benchmarks.nvfp4.$probe" "${paths[@]}" "$work/primary.json" \
+        --policies spine4 quick4 --out "$work/$probe-final.json"
+done
+```
+
+The benchmark times each whole request. The two profilers rerun those decisions separately. Use the wall times in the benchmark to report speed. The phase replay covers every pass. The kernel trace samples windows of eight passes. The [causal replay](causal.py) checks stop decisions too.
+
+```bash
+"$py" -m benchmarks.nvfp4.causal "${paths[@]}" --policy spine4 --out "$work/self-check.json" \
+    "$work/primary.json" "$work/reserve.json"
+"$py" -m benchmarks.nvfp4.diagnostics.widths "${paths[@]}" --out "$work/widths.json"
+for name in quick4 spine4; do
+    "$py" -m benchmarks.nvfp4.headroom "${paths[@]}" "$work/primary.json" --policy "$name" \
+        --widths "$work/widths.json" --paths "$work/$name-paths.json" --out "$work/$name-room.json"
+done
+"$py" -m benchmarks.nvfp4.diagnostics.routing --trial "$work/primary.json" \
+    --widths "$work/widths.json" --out "$work/routing.json" \
+    "$work/quick4-paths.json" "$work/spine4-paths.json"
+```
+
+[Headroom](headroom.py) records what the draft would have proposed after **every** output prefix. It checks the 32-slot trace against every measured pass. A wider tree may leave a different prefix for the following pass. [Width pricing](diagnostics/prices.py) uses measured verification times at each cache length. [Recovery](diagnostics/recovery.py) asks what happens if we correctly add one more draft token at a given fraction of misses. It follows the resulting prefixes all the way to the stop or token limit. The reported break-even cost is the extra time we could spend on **each new pass** before losing the gain. The recovery and routing estimates assume access to information unavailable at generation time. Keep them separate from live throughput.
+
 ## Compare against vLLM
 
 The rival uses a separate Python 3.12 environment. The measured installation had vLLM 0.36.0, PyTorch 2.14.0, Triton 3.8.0, Transformers 5.27.1 and FlashInfer 0.7.6.post1. Copy only the requested NVIDIA files, since staging creates symlinks to the source weights. Keep that directory available throughout testing.

@@ -7,6 +7,8 @@ import torch
 from benchmarks.forktree.native import WIDTH
 from benchmarks.pctree.markov import DEPTH
 
+from .diagnostics.recovery import missed_edges
+
 
 def rank(scores, ids, target):
     """One-based rank with ties in shortlist order. Zero means missing."""
@@ -77,6 +79,7 @@ class Coverage:
         self.misses = Counter()
         self.early = Counter()
         self.steps = 0
+        self.edges = []
 
     def observe(self, trace, row, seq, ids, values, weights, *, queries=None):
         plain, conditioned = ranks(seq, ids, values, weights, queries=queries)
@@ -85,6 +88,7 @@ class Coverage:
 
     def add(self, trace, row, plain, conditioned, width, *, depth=DEPTH):
         self.steps += len(trace)
+        self.edges.append(missed_edges(trace, conditioned, depth, WIDTH))
         self.passes["unconditioned_chain"] += count_paths(trace, plain, top=1, depth=depth)
         self.passes["conditioned_chain"] += count_paths(trace, conditioned, top=1, depth=depth)
         for k in (2, 4, width):
