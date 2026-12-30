@@ -968,3 +968,84 @@ def test_twice_fastest_budget_distinguishes_missing_data_and_impossible_goals():
     assert "twice_fastest" not in paired.fastest(controls["c"], controls)
     first = {**result([8], 1, None), "ttft_ms": 1.0, "block_lengths": []}
     assert "twice_fastest" not in paired.fastest([[first]], controls)
+
+
+def test_frozen_disagreement_keeps_first_launch_for_all_groups():
+    protocol_spec = {
+        "inputs": {"fresh_math": {}, "extra_math": {}},
+        "held_out_timing": ["fresh_math"],
+        "independent_launches_per_engine": 2,
+        "on_disagreement": "first_complete_launch",
+    }
+    # The second launch is faster. Only the untimed group's stop differs.
+    runs = {
+        "fresh_math": [[result([1], 5)], [result([1], 1)]],
+        "extra_math": [[result([1])], [result([1], stop=151643)]],
+    }
+    log = {}
+    first = protocol.resolve_runs("a", runs, protocol_spec, log)
+    assert first["fresh_math"][0]["total_ms"] == 5
+    assert log["a"]["second"]["fresh_math"][0]["total_ms"] == 1
+    assert log["a"]["groups"]["extra_math"]["changed_replies"] == 1
+    assert log["a"]["groups"]["fresh_math"]["changed_replies"] == 0
+    assert log["a"]["aggregation"] == "first"
+    with pytest.raises(ValueError, match="frozen launch"):
+        protocol.resolve_runs("a", {"fresh_math": runs["fresh_math"]}, protocol_spec, log)
+
+    runs["extra_math"][1] = runs["extra_math"][0]
+    assert protocol.resolve_runs("a", runs, protocol_spec, log) == {}
+    assert log["a"]["aggregation"] == "mean"
+    assert log["a"]["second"] is None
+    assert protocol.average(runs["fresh_math"])[0]["total_ms"] == 3
+
+
+def test_repeat_counts_distinguish_changed_paths_from_different_replies():
+    a = dict(result([1, 2, 3]), block_lengths=[1, 2])
+    b = dict(a, block_lengths=[2, 1])
+    assert protocol.repeat_counts([a, a], [b, dict(b, output_ids=[2, 3, 4])]) == {
+        "requests": 2,
+        "path_only": 1,
+        "changed_replies": 1,
+    }
+    with pytest.raises(ValueError, match="order"):
+        protocol.repeat_counts([a], [dict(b, index=43)])
+
+
+def test_repeat_sensitivity_scores_only_changed_engines(monkeypatch):
+    from benchmarks.nvfp4.comparison import report
+
+    prompts = {k: [{"index": 42, "prompt": [i]}] for i, k in enumerate(report.FRESH)}
+    plan = {
+        "candidate": "local",
+        "competitor": "rival",
+        "families": {"one": "rival"},
+        "protocol": {"inputs": {k: {"count": 1, "sha256": digest(v)} for k, v in prompts.items()}},
+    }
+    rows = {k: [result([12])] for k in prompts}
+    second = {k: [result([12, 13])] for k in prompts}
+    outputs = {"local": rows, "reference": rows, "rival": rows}
+    scores = {name: {k: [1] for k in prompts} for name in outputs}
+    repeats = {
+        "local": {"second": second, "aggregation": "first", "groups": {}},
+        "rival": {"second": None, "aggregation": "mean", "groups": {}},
+    }
+
+    def grade_repeat(args, data, cases):
+        assert data == {"local": second}
+        return {"local": {k: [int(k != "extra_math")] for k in prompts}}
+
+    monkeypatch.setattr(report, "score", grade_repeat)
+    info = report.sensitivity(
+        SimpleNamespace(against="rival"), plan, repeats, outputs, scores, prompts
+    )
+    assert info["second_panel"]["fresh"]["speedup"] == 2
+    assert info["second_quality"]["local"]["fresh_math"]["lost"] == 1
+    assert info["second_quality"]["local"]["fresh_exact"]["identical_replies_and_stops"] == 0
+    assert "second" not in info["by_engine"]["local"]
+    prompts["extra_math"][0]["prompt"].append(10)
+    with pytest.raises(ValueError, match="extra_math"):
+        report.fresh_panel(plan, "local", "rival", outputs, scores, prompts)
+    assert outputs["local"] == rows
+    assert report.sensitivity(
+        None, plan, {"rival": repeats["rival"]}, outputs, scores, prompts
+    ) == {"by_engine": {"rival": {"aggregation": "mean", "groups": {}}}}

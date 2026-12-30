@@ -104,9 +104,45 @@ def frozen_settings(plan, name):
     return None
 
 
-def collect(name, files, inputs, *, plan=None):
+def repeat_counts(first, second):
+    """Count whole reply changes separately from scheduling differences."""
+    replies = paths = 0
+    for a, b in zip(first, second, strict=True):
+        if a["index"] != b["index"]:
+            raise ValueError("Request order changed across launches")
+        if sequence(a) != sequence(b):
+            replies += 1
+        elif any(a.get(k) != b.get(k) for k in ("block_lengths", "lookup_rounds")):
+            paths += 1
+    return {"requests": len(first), "changed_replies": replies, "path_only": paths}
+
+
+def resolve_runs(name, runs, protocol, repeats):
+    """Use the first complete launch if the frozen protocol predeclares that rule."""
+    groups = list(protocol["held_out_timing"])
+    if "extra_math" in protocol["inputs"]:
+        groups.append("extra_math")
+    count = protocol["independent_launches_per_engine"]
+    if any(len(runs.get(g, ())) != count for g in groups):
+        raise ValueError(f"Missing or extra frozen launch for {name}")
+    if protocol.get("on_disagreement") != "first_complete_launch" or repeats is None:
+        return {}
+    if count != 2:
+        raise ValueError("The separate-launch comparison requires exactly two runs")
+    counts = {g: repeat_counts(*runs[g]) for g in groups}
+    changed = any(c["changed_replies"] or c["path_only"] for c in counts.values())
+    repeats[name] = {
+        "groups": counts,
+        "aggregation": "first" if changed else "mean",
+        "second": {g: runs[g][1] for g in groups} if changed else None,
+    }
+    # A change on even one task applies to the engine's entire fresh panel.
+    # Never choose a launch by its speed or average a subset of its rows.
+    return {g: runs[g][0] for g in groups} if changed else {}
+
+
+def collect(name, files, inputs, *, plan=None, repeats=None):
     frozen = frozen_settings(plan, name) if plan else None
-    held_out = plan["protocol"]["held_out_timing"] if frozen else ()
 
     paths = []
     for source in map(Path, files):
@@ -159,22 +195,21 @@ def collect(name, files, inputs, *, plan=None):
             rows = records[group]
             validate(batch, group, inputs[group], rows)
             runs[group].append(rows)
-        proof.append({
-            "file": path.name,
-            "sha256": hashlib.sha256(raw).hexdigest(),
-            "timings": {
-                g: {
-                    "requests": len(rows),
-                    "visible_tokens": sum(len(r["output_ids"]) for r in rows),
-                    "wall_ms": sum(r["total_ms"] for r in rows),
-                }
-                for g, rows in records.items()
-            },
-        })
+        proof.append(
+            {
+                "file": path.name,
+                "sha256": hashlib.sha256(raw).hexdigest(),
+                "timings": {
+                    g: {
+                        "requests": len(rows),
+                        "visible_tokens": sum(len(r["output_ids"]) for r in rows),
+                        "wall_ms": sum(r["total_ms"] for r in rows),
+                    }
+                    for g, rows in records.items()
+                },
+            }
+        )
     if not runs:
         raise ValueError(f"No scored runs for {name}")
-    if frozen:
-        expected_count = plan["protocol"]["independent_launches_per_engine"]
-        if any(len(runs[g]) != expected_count for g in held_out):
-            raise ValueError(f"Missing or extra frozen launch for {name}")
-    return {g: average(v) for g, v in runs.items()}, proof
+    first = resolve_runs(name, runs, plan["protocol"], repeats) if frozen else {}
+    return {g: first[g] if g in first else average(v) for g, v in runs.items()}, proof

@@ -104,7 +104,7 @@ def fresh_panel(plan, local, baseline, outputs, scores, prompts):
     ):
         raise ValueError("The comparison requires all frozen entrants")
     groups = TIMED["fresh"]
-    for key in groups:
+    for key in FRESH if "extra_math" in plan["protocol"]["inputs"] else groups:
         expected = plan["protocol"]["inputs"][key]
         if len(prompts[key]) != expected["count"] or digest(prompts[key]) != expected["sha256"]:
             raise ValueError(f"Changed frozen prompts in {key}")
@@ -158,10 +158,7 @@ def launch_rates(files, plan, groups):
     controls = list(plan["families"].values())
     rates = {}
     for policy in (candidate, *controls):
-        runs = [
-            [f["timings"][g] for f in files[policy] if g in f["timings"]]
-            for g in groups
-        ]
+        runs = [[f["timings"][g] for f in files[policy] if g in f["timings"]] for g in groups]
         if not runs or any(len(rows) != n for rows in runs):
             raise ValueError("Expected one timing per group in each launch")
         rates[policy] = [
@@ -176,17 +173,47 @@ def launch_rates(files, plan, groups):
     }
 
 
+def sensitivity(args, plan, repeats, outputs, scores, prompts):
+    """Substitute all changed engines' second runs and keep the other estimates fixed."""
+    alternative = {k: v["second"] for k, v in repeats.items() if v["second"] is not None}
+    result = {
+        "by_engine": {
+            k: {"aggregation": v["aggregation"], "groups": v["groups"]} for k, v in repeats.items()
+        },
+    }
+    if not alternative:
+        return result
+    second = score(args, alternative, prompts)
+    result["second_panel"] = fresh_panel(
+        plan, plan["candidate"], args.against, outputs | alternative, scores | second, prompts
+    )
+    result["second_quality"] = {
+        name: {
+            "fresh_strict": paired.grade(
+                [second[name]["fresh_instructions"]], [scores["reference"]["fresh_instructions"]]
+            ),
+            "fresh_math": paired.grade(
+                [second[name][g] for g in TASKS["fresh_math"]],
+                [scores["reference"][g] for g in TASKS["fresh_math"]],
+            ),
+            "fresh_exact": paired.exact(flatten(rows, FRESH), flatten(outputs["reference"], FRESH)),
+        }
+        for name, rows in alternative.items()
+    }
+    return result
+
+
 def report(args):
     prompts = cases(args.fork, args.model, remaining=True)
     plan = json.loads(args.panel.read_bytes()) if args.panel else None
     destination = getattr(args, "samples", None)
     if destination and (not plan or destination.exists() or destination == args.out):
         raise ValueError("Use --panel and a new, separate path for --samples")
-    outputs, files = {}, {}
+    outputs, files, repeats = {}, {}, {}
     for name, *sources in args.data:
         if not sources or name in outputs:
             raise ValueError("Each --data requires one unique policy name followed by its files")
-        outputs[name], files[name] = collect(name, sources, prompts, plan=plan)
+        outputs[name], files[name] = collect(name, sources, prompts, plan=plan, repeats=repeats)
     ref, baseline = outputs["reference"], outputs[args.against]
     scores = score(args, outputs, prompts)
 
@@ -210,6 +237,10 @@ def report(args):
             plan, plan["candidate"], args.against, outputs, scores, prompts
         )
         result["fresh_panel"]["launch_rates"] = launch_rates(files, plan, TIMED["fresh"])
+        if repeats:
+            result["fresh_panel"]["repeatability"] = sensitivity(
+                args, plan, repeats, outputs, scores, prompts
+            )
     if args.race:
         local, *controls = args.race
         if (
@@ -289,6 +320,8 @@ def report(args):
                 section[label + "_exact"] = paired.exact(flatten(groups, keys), flatten(ref, keys))
     if destination:
         columns = samples.export(plan, prompts, outputs, scores)
+        if repeats:
+            columns["aggregation"] = {name: row["aggregation"] for name, row in repeats.items()}
         with destination.open("x") as f:
             json.dump(columns, f, allow_nan=False, separators=(",", ":"))
             f.write("\n")

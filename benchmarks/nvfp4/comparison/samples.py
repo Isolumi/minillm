@@ -47,7 +47,8 @@ def export(plan, prompts, outputs, scores):
         "units": (
             "Columns share the same prompt order across all engines within each workload. "
             "Answer numbers restart at each prompt. Equal numbers mean identical visible token "
-            "IDs and stop. Zero denotes the FP16 reply. Times are launch means in milliseconds. "
+            "IDs and stop. Zero denotes the FP16 reply. Times are launch means in milliseconds "
+            "unless aggregation marks a policy as first. "
             "Only the two timed groups contribute to speed. Extra math contributes to grading."
         ),
         "groups": groups,
