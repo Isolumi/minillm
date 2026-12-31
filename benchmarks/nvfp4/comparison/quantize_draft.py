@@ -1,4 +1,4 @@
-"""Prepare NVIDIA's optional NVFP4 DSpark variant. Run inside the Edge-LLM environment."""
+"""Prepare NVFP4 speculative models inside the TensorRT Edge-LLM environment."""
 
 import argparse
 import json
@@ -8,7 +8,7 @@ from safetensors import safe_open
 from safetensors.torch import save_file
 
 
-def quantize(path, model):
+def quantize(path, model, kind="dspark"):
     from tensorrt_edgellm.quantization.models.dflash_draft import (
         quantize_and_export_dflash_draft,
     )
@@ -22,10 +22,11 @@ def quantize(path, model):
             for item in prompts[group][:n]:
                 yield tokenizer.decode(item["prompt"])
 
+    destination = "draft_nvfp4" if kind == "dspark" else f"draft_{kind}"
     quantize_and_export_dflash_draft(
         str(model),
-        str(path / "flat_dspark"),
-        str(path / "draft_nvfp4"),
+        str(path / f"flat_{kind}"),
+        str(path / destination),
         quantization="nvfp4",
         lm_head_quantization="nvfp4",
         dtype="fp16",
@@ -68,7 +69,11 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--path", type=Path, required=True)
     cli.add_argument("--model", type=Path, help="Local unquantized Qwen3-8B")
+    cli.add_argument("--kind", choices=("dspark", "dflash", "domino", "jetspec"), default="dspark")
     args = cli.parse_args()
     if args.model is not None:
-        quantize(args.path, args.model)
-    body(args.path)
+        quantize(args.path, args.model, args.kind)
+    elif args.kind != "dspark":
+        cli.error("--model is required to calibrate a draft")
+    if args.kind == "dspark":
+        body(args.path)

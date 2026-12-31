@@ -86,6 +86,7 @@ def check_rival(ext, primary=None):
     """Pin the drafter associated with the measured runtime and check its full-length run."""
     policy = ext["policy"]
     revisions = {
+        **{f"edge_{kind}_": rev for kind, rev in edge.DRAFT_REVISIONS.items()},
         "edge_": rival.DSREV,
         "v_ds_": rival.DSREV,
         "v_xpress_": rival.xpress.REVISION,

@@ -1,4 +1,4 @@
-"""Run a prebuilt TensorRT Edge-LLM DSpark tree on the same formatted IDs."""
+"""Run prebuilt TensorRT Edge-LLM speculative decoders on identical IDs."""
 
 import argparse
 import hashlib
@@ -6,12 +6,43 @@ import json
 from importlib.metadata import version
 from pathlib import Path
 
-from benchmarks.nvfp4.comparison import rival
+from benchmarks.nvfp4.comparison import rival, servers
+
+DRAFT_REVISIONS = {
+    "dspark": rival.DSREV,
+    "domino": servers.DOMINO_REV,
+    "dflash": "9b41424b7109f9c5413454f481b09a82b85333f4",
+    "jetspec": "020a198caefde24a2891ad827cba7fb977ccdc36",
+}
+
+
+def draft_settings(args):
+    """Read the selected algorithm and limits from the actual serialized engines."""
+    base = json.loads((args.engine / "base_config.json").read_bytes())
+    draft = json.loads((args.engine / "draft_config.json").read_bytes())
+    kind = base["spec_decode_type"]
+    if (
+        kind not in DRAFT_REVISIONS
+        or draft["spec_decode_type"] != kind
+        or base["engine_role"] != "base"
+        or draft["engine_role"] != "draft"
+    ):
+        raise ValueError("Expected matching target and draft engines with a known draft revision")
+    if not 1 <= args.width <= base["builder_config"]["max_spec_verify_tokens"] or args.topk < 1:
+        raise ValueError("Invalid verification width or draft top-k")
+    # Zero in the records denotes letting Edge-LLM use its native block length.
+    proposal = args.proposal_tokens
+    if proposal is None:
+        proposal = 15 if kind == "dspark" else 0
+    if not 0 <= proposal <= draft["builder_config"]["max_spec_draft_tokens"]:
+        raise ValueError("Draft length exceeds the engine capacity")
+    return kind, proposal
 
 
 def load(args, *, counters=False):
     from tensorrt_edgellm import runtime as rt
 
+    kind, proposal = draft_settings(args)
     rt.set_profiling_enabled(counters)
     cache = rt.ContextCacheConfig()
     cache.enabled = False
@@ -21,7 +52,7 @@ def load(args, *, counters=False):
         lora_weights_map={},
         draft_top_k=args.topk,
         draft_step=None,
-        proposal_tokens=15,
+        proposal_tokens=proposal or None,
         verify_tokens=args.width,
         context_cache_config=cache,
         checkpoint_dir=str(args.checkpoint.resolve()),
@@ -29,7 +60,7 @@ def load(args, *, counters=False):
     )
     graph = runtime.capture_decoding_cuda_graph()
     if not runtime.has_draft_model() or not graph:
-        raise ValueError("Expected a DSpark model and a captured CUDA graph")
+        raise ValueError("Expected a draft model and a captured CUDA graph")
 
     def generate(prompt, limit):
         request = rt.LLMGenerationRequest()
@@ -57,19 +88,25 @@ def load(args, *, counters=False):
         "engine": args.engine.name,
         "draft_top_k": args.topk,
         "verify_tokens": args.width,
-        "proposal_tokens": 15,
+        "proposal_tokens": proposal,
         "graph": graph,
         "prefix_reuse": False,
         "source": "nvidia/Qwen3-8B-NVFP4",
         "checkpoint_revision": rival.NVREV,
         "input_tokenizer_revision": rival.REQUEST["revision"],
-        "draft_revision": rival.DSREV,
+        "draft_revision": DRAFT_REVISIONS[kind],
     }
     return generate, settings, runtime
 
 
 def name_for(args):
-    return f"edge_{args.engine.name}_{args.width}-{args.topk}-15"
+    kind, proposal = draft_settings(args)
+    name = args.engine.name
+    # Preserve the existing DSpark names and make the other drafts explicit
+    # even if the engine directory is just named after the verification width.
+    if kind != "dspark" and not name.startswith(kind + "_"):
+        name = f"{kind}_{name}"
+    return f"edge_{name}_{args.width}-{args.topk}-{proposal}"
 
 
 def snapshot(runtime):
@@ -140,6 +177,9 @@ def arguments(cli):
         cli.add_argument(f"--{key}", type=Path, required=True)
     cli.add_argument("--width", type=int, default=32)
     cli.add_argument("--topk", type=int, default=6)
+    cli.add_argument(
+        "--proposal-tokens", type=int, help="0 for native length, default 15 on DSpark"
+    )
 
 
 if __name__ == "__main__":

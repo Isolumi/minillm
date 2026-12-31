@@ -1151,6 +1151,38 @@ python -m benchmarks.nvfp4.comparison.edge --engine "$work/quick32" \
     --path "$rival" --out "$work/competitors"
 ```
 
+For DFlash, Domino and JetSpec use the tree widths, draft limits and top-k values in [NVIDIA’s Edge-LLM comparison](https://github.com/NVIDIA/TensorRT-Edge-LLM/blob/main/docs/source/user_guide/tech_blogs/speculative-decoding-method-comparison.md). NVIDIA measured those settings on Jetson Thor. Run them on the 5090 with the same prompt IDs as MiniLLM. In the Edge-LLM conversion environment, reuse `$rival/data.json`, `flat_dflash` and `flat_domino` from above.
+
+```bash
+hf download JetSpec/jetspec-qwen3-8b config.json model.safetensors \
+    --revision 020a198caefde24a2891ad827cba7fb977ccdc36 --local-dir "$rival/flat_jetspec"
+for kind in dflash domino jetspec; do
+    python -m benchmarks.nvfp4.comparison.quantize_draft --path "$rival" \
+        --model models/qwen3-8b --kind "$kind"
+done
+```
+
+Build each engine separately. The driver checks that its target and draft use the same method. A proposal length of zero in the recorded settings means Edge-LLM chose the native length.
+
+```bash
+for kind in dflash domino jetspec; do
+    case $kind in
+        dflash) width=64 draft_limit=16 topk=8 ;;
+        domino) width=60 draft_limit=60 topk=4 ;;
+        jetspec) width=64 draft_limit=128 topk=8 ;;
+    esac
+    engine="$work/${kind}_$width"
+    draft="$rival/draft_$kind"
+    tensorrt-edgellm-build --model-dir "$work/nvidia" --engine-dir "$engine" \
+        --spec-type "$kind" --draft-model-dir "$draft" --max-input-len 1024 \
+        --max-kv-cache-capacity 1280 --max-batch-size 1 \
+        --max-spec-verify-tokens "$width" --max-spec-draft-tokens "$draft_limit"
+    python -m benchmarks.nvfp4.comparison.edge --engine "$engine" \
+        --checkpoint "$work/nvidia" --draft "$draft" --width "$width" --topk "$topk" \
+        --path "$rival" --out "$work/competitors"
+done
+```
+
 The [llama.cpp control](comparison/llama.md) uses a pinned C++ build and passes the same prompt IDs through its server context.
 
 The [tqLLM control](comparison/tqllm.md) pairs a quantized GGUF target with DSpine. It uses the library's native ID interface and verifies a single chain.

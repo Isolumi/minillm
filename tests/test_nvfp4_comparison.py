@@ -53,6 +53,38 @@ def test_exl_keeps_actual_stop_and_requires_an_uncached_prompt():
         exl.completed(row, ids, list(reversed(prompt)), 12)
 
 
+@pytest.mark.parametrize(
+    "kind,width,block,proposal",
+    [("dspark", 64, 15, 15), ("dflash", 64, 16, 0), ("domino", 60, 60, 0), ("jetspec", 64, 128, 0)],
+)
+def test_edge_config_uses_the_built_draft_and_its_native_length(
+    tmp_path, kind, width, block, proposal
+):
+    def write(role, spec):
+        limits = {"max_spec_verify_tokens": width, "max_spec_draft_tokens": block}
+        config = {"engine_role": role, "spec_decode_type": spec, "builder_config": limits}
+        (tmp_path / f"{role}_config.json").write_text(json.dumps(config))
+
+    write("base", kind)
+    write("draft", kind)
+    args = SimpleNamespace(engine=tmp_path, width=width, topk=4, proposal_tokens=None)
+    assert edge.draft_settings(args) == (kind, proposal)
+    prefix = "" if kind == "dspark" else kind + "_"
+    assert edge.name_for(args) == f"edge_{prefix}{tmp_path.name}_{width}-4-{proposal}"
+    args.proposal_tokens = 15
+    assert edge.name_for(args).endswith("-4-15")
+    args.proposal_tokens = block + 1
+    with pytest.raises(ValueError, match="capacity"):
+        edge.draft_settings(args)
+    args.proposal_tokens = None
+    args.width = width + 1
+    with pytest.raises(ValueError, match="width"):
+        edge.draft_settings(args)
+    write("draft", "dspark" if kind != "dspark" else "domino")
+    with pytest.raises(ValueError, match="matching"):
+        edge.draft_settings(args)
+
+
 def test_edge_replay_removes_warmup_and_counts_only_returned_decisions():
     cases = [{"index": 42, "prompt": [21, 22, 23]}]
     config = {"verify_tokens": 64}
@@ -267,6 +299,9 @@ def test_transfer_uses_only_complete_unique_first_turns_in_context():
         ("v_dflash2_arbora_15_bf16", rival.DFLASH2["arbora"]["revision"]),
         ("v_eagle3_15", rival.EAGLE_REV),
         ("edge_quick64_64-8-15", rival.DSREV),
+        ("edge_domino_60_60-4-0", edge.DRAFT_REVISIONS["domino"]),
+        ("edge_dflash_64_64-8-0", edge.DRAFT_REVISIONS["dflash"]),
+        ("edge_jetspec_64_64-8-0", edge.DRAFT_REVISIONS["jetspec"]),
     ],
 )
 def test_short_budget_checks_the_selected_draft_and_primary_settings(policy, revision):
