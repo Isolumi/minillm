@@ -1,0 +1,5 @@
+{
+  "scope": "Vary the fraction of instructions from 0 to 1, preserving the within-task request distribution. Each engine keeps its own reply lengths and times. Minimize each metric separately, selecting the hardest mix and fastest fixed rival again in each of 10,000 paired resamples. Positive pass slack is spare time at 2x. Negative slack is the required saving.",
+  "speedup": {"minimum": 2.1162207812613745, "instruction_fraction": 0.0, "rival": "vllm", "minimum_95": [2.0687231804137576, 2.1652189599485205]},
+  "slack_us_per_pass_at_2x": {"minimum": 239.1464158276107, "instruction_fraction": 0.0, "rival": "vllm", "minimum_95": [141.28816977655435, 335.8939331374547]}
+}

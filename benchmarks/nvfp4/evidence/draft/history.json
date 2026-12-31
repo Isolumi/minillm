@@ -1,0 +1,36 @@
+{
+  "anchor231": {
+    "scope": "Five-fold validation within the 2,000 retimed4 training prompts only. Price the three DSpine trees at every prefix. Reuse the same fixed Qwen output and omit prior pair hints. No GPU timings or validation prompts enter these estimates.",
+    "fit": "Estimate changes in remaining calls at anchors visited by the standard replay. Train simple tables on 1,600 requests and apply them on the other 400, rotating groups five times. Fold assignment shuffles repeated 0 to 4 with Python seed 5090. Each column in the result pools one validation prediction per request.",
+    "method": "Switch chooses the pricing table before a draft. Rewind gives back the last decision of a verified non-terminal path of length at least two. Both performs both actions. Features use only the past and the verified tokens. Recompute the prefix and history after every intervention. No other changes. Fewer calls is better.",
+    "settings": "Each key gives the action, feature set, pseudocount and minimum predicted reduction in future calls. Estimate means starting from the previous length class or global average. Repeatedly shrink the next finer table toward the preceding estimate. Token uses the current ID. Type uses recent token classes. Pair adds the previous ID. Mixed combines them. These are development screens and the best estimate is selected from several alternatives.",
+    "replay_sha256": "7de6a1ef9dc1b90dadd3b38ea02c98819a831e5c6e6dfc013b37a0277bc85aa2",
+    "source_sha256": "69d977db5a1f9338bbc19c99b76b1e6214ca813308584dc0aa8d3e6475e85d50",
+    "results": {
+      "switch_token_32_0.0": {"calls": 55421, "price_changed": 17274, "earlier": 0, "replay": 55462, "improved": 316, "regressed": 264, "saved": 41, "folds_saved": [5, 10, 23, -5, 8]},
+      "switch_token_32_0.015": {"calls": 55375, "price_changed": 10882, "earlier": 0, "replay": 55462, "improved": 271, "regressed": 181, "saved": 87, "folds_saved": [21, 11, 33, 9, 13]},
+      "switch_type_80_0.0": {"calls": 55322, "price_changed": 16844, "earlier": 0, "replay": 55462, "improved": 316, "regressed": 190, "saved": 140, "folds_saved": [20, 30, 32, 35, 23]},
+      "switch_type_80_0.015": {"calls": 55322, "price_changed": 7059, "earlier": 0, "replay": 55462, "improved": 226, "regressed": 93, "saved": 140, "folds_saved": [25, 21, 32, 36, 26]},
+      "switch_pair_20_0.0": {"calls": 55413, "price_changed": 17270, "earlier": 0, "replay": 55462, "improved": 323, "regressed": 265, "saved": 49, "folds_saved": [6, 12, 25, -4, 10]},
+      "switch_pair_64_0.025": {"calls": 55396, "price_changed": 3592, "earlier": 0, "replay": 55462, "improved": 136, "regressed": 71, "saved": 66, "folds_saved": [17, 15, 20, 4, 10]},
+      "switch_mixed_25_0.0": {"calls": 55408, "price_changed": 20764, "earlier": 0, "replay": 55462, "improved": 342, "regressed": 269, "saved": 54, "folds_saved": [5, 16, 25, 4, 4]},
+      "switch_mixed_25_0.03": {"calls": 55413, "price_changed": 5346, "earlier": 0, "replay": 55462, "improved": 157, "regressed": 106, "saved": 49, "folds_saved": [14, 4, 18, 8, 5]},
+      "rewind_token_32_0.0": {"calls": 55462, "price_changed": 0, "earlier": 0, "replay": 55462, "improved": 0, "regressed": 0, "saved": 0, "folds_saved": [0, 0, 0, 0, 0]},
+      "rewind_token_32_0.015": {"calls": 55462, "price_changed": 0, "earlier": 0, "replay": 55462, "improved": 0, "regressed": 0, "saved": 0, "folds_saved": [0, 0, 0, 0, 0]},
+      "rewind_type_80_0.0": {"calls": 55462, "price_changed": 0, "earlier": 0, "replay": 55462, "improved": 0, "regressed": 0, "saved": 0, "folds_saved": [0, 0, 0, 0, 0]},
+      "rewind_type_80_0.015": {"calls": 55462, "price_changed": 0, "earlier": 0, "replay": 55462, "improved": 0, "regressed": 0, "saved": 0, "folds_saved": [0, 0, 0, 0, 0]},
+      "rewind_pair_20_0.0": {"calls": 55452, "price_changed": 0, "earlier": 182, "replay": 55462, "improved": 12, "regressed": 4, "saved": 10, "folds_saved": [2, 2, 4, 1, 1]},
+      "rewind_pair_64_0.025": {"calls": 55462, "price_changed": 0, "earlier": 18, "replay": 55462, "improved": 1, "regressed": 1, "saved": 0, "folds_saved": [0, 0, 1, -1, 0]},
+      "rewind_mixed_25_0.0": {"calls": 55453, "price_changed": 0, "earlier": 204, "replay": 55462, "improved": 13, "regressed": 6, "saved": 9, "folds_saved": [3, 0, 4, 1, 1]},
+      "rewind_mixed_25_0.03": {"calls": 55450, "price_changed": 0, "earlier": 123, "replay": 55462, "improved": 11, "regressed": 1, "saved": 12, "folds_saved": [2, 2, 4, 1, 3]},
+      "both_token_32_0.0": {"calls": 55421, "price_changed": 17274, "earlier": 0, "replay": 55462, "improved": 316, "regressed": 264, "saved": 41, "folds_saved": [5, 10, 23, -5, 8]},
+      "both_token_32_0.015": {"calls": 55375, "price_changed": 10882, "earlier": 0, "replay": 55462, "improved": 271, "regressed": 181, "saved": 87, "folds_saved": [21, 11, 33, 9, 13]},
+      "both_type_80_0.0": {"calls": 55322, "price_changed": 16844, "earlier": 0, "replay": 55462, "improved": 316, "regressed": 190, "saved": 140, "folds_saved": [20, 30, 32, 35, 23]},
+      "both_type_80_0.015": {"calls": 55322, "price_changed": 7059, "earlier": 0, "replay": 55462, "improved": 226, "regressed": 93, "saved": 140, "folds_saved": [25, 21, 32, 36, 26]},
+      "both_pair_20_0.0": {"calls": 55416, "price_changed": 17242, "earlier": 150, "replay": 55462, "improved": 320, "regressed": 268, "saved": 46, "folds_saved": [4, 12, 28, -4, 6]},
+      "both_pair_64_0.025": {"calls": 55396, "price_changed": 3578, "earlier": 18, "replay": 55462, "improved": 137, "regressed": 72, "saved": 66, "folds_saved": [17, 15, 21, 3, 10]},
+      "both_mixed_25_0.0": {"calls": 55410, "price_changed": 20728, "earlier": 178, "replay": 55462, "improved": 341, "regressed": 273, "saved": 52, "folds_saved": [3, 18, 27, 4, 0]},
+      "both_mixed_25_0.03": {"calls": 55409, "price_changed": 5299, "earlier": 101, "replay": 55462, "improved": 160, "regressed": 107, "saved": 53, "folds_saved": [13, 5, 22, 8, 5]}
+    }
+  }
+}

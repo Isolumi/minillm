@@ -1,0 +1,97 @@
+{
+  "release-checks287": {
+    "scope": "The final competition uses all native libraries built from the committed source. The initial 480-request integration screen used the same calibration, NVFP4 and three-bit kernel images but kept the earlier PCTree library and two earlier diagnostics. The PCTree build_tree kernel changed. Both diagnostic libraries include the main matrix source. All their shared kernels match and the functions that changed are listed here. Compare each build by instruction bytes per kernel, normalizing only the file-specific anonymous-namespace tag. Hash the complete libraries for the final run.",
+    "sha256": {
+      "work": {
+        "bucket.so": "9368de0f90fbe8b9afba2518871cd676a885c9b0ed465f4e55a29812eea4464e",
+        "extend.so": "f5aeed9b21ed2e5945f2e8030ef97f435f9d41032a98017153153a5f191ff97b",
+        "feedback.so": "0500a067f029de9a5a6fa2d94208c7e88836d7e6bc26c71c002bd1244a10e589",
+        "levels.so": "e6d41a142727c0475b8f2c5f132e755a6d0161414a32f3c709a598ff3b806675",
+        "nvfp4.so": "63666c696d40f4eacb3ade83939590826c4a4ca69912ce9670c6e12113954974",
+        "rows.so": "250c427e44d355b5408d0e3b9a36632a12776cb603a5b640b1ec0be99e8f7c24",
+        "shortlist.so": "847fd70d8b4744f28c23fe219572acdb0778ea05065712ba0aa809c22511d4e4",
+        "spine.so": "fadfff76497498d50bd88acf78826c7474749efa3439d222d20aae74e2e65f37",
+        "three.so": "e765dff3a2c9d8f97ea41c3cc01a24f733dd0e104f5b623f30da34f7c679e2df",
+        "tree.so": "4be3eb2eccc242105f46294f7f8804055945bd396d72e3b99135babb249ffa7d",
+        "tree_spine.so": "6d56c342d4a6550eabd8c421129b6dd2f1a936aa057a1efddfb08bd28904b2e5"
+      },
+      "fork": {"forktree.so": "651d8171d4defcdb4270dc9e296f162e57f756275a5ab8a0377a3361a9bbdc0f"},
+      "tree": {
+        "extend.so": "a045fa192f50bbd4d09a97f91823d42e697bad47faaf4241d261e9b84af212f3",
+        "pctree.so": "aa24e8d7a8d6df9d5518c750c01bbdef761daea6403f9995e5358116a0499d5b"
+      }
+    },
+    "changes": {
+      "forktree": {"original_count": 9, "new_count": 9, "changed": [], "added": [], "removed": []},
+      "pctree": {"original_count": 1, "new_count": 1, "changed": ["_Z10build_treePKlS0_PK13__nv_bfloat16S3_PlPiif"], "added": [], "removed": []},
+      "bucket": {"original_count": 1, "new_count": 1, "changed": [], "added": [], "removed": []},
+      "extend": {"original_count": 2, "new_count": 2, "changed": [], "added": [], "removed": []},
+      "feedback": {"original_count": 1, "new_count": 1, "changed": [], "added": [], "removed": []},
+      "levels": {
+        "original_count": 79,
+        "new_count": 81,
+        "changed": [],
+        "added": ["_Z16fused_mlp_stagedI10StripedMLPLb1EEvPK5uint4PKjS3_T_PjPhff","_Z9normalizeILb1E6__halfLb1ELb0EL8Prefetch4ELb1EEvPK5BlockIT0_EPKS2_IS0_ES6_PS4_PjPhfPKc","_ZN6staged7productILi32ELi12288ELi12E10StripedMLPEEvPK5uint4PKjS4_T2_P6__halfif"],
+        "removed": ["_Z9normalizeILb1E6__halfLb1ELb0EL8Prefetch1ELb1EEvPK5BlockIT0_EPKS2_IS0_ES6_PS4_PjPhfPKc"]
+      },
+      "nvfp4": {"original_count": 81, "new_count": 81, "changed": [], "added": [], "removed": []},
+      "rows": {
+        "original_count": 102,
+        "new_count": 104,
+        "changed": [],
+        "added": ["_Z16fused_mlp_stagedI10StripedMLPLb1EEvPK5uint4PKjS3_T_PjPhff","_Z9normalizeILb1E6__halfLb1ELb0EL8Prefetch4ELb1EEvPK5BlockIT0_EPKS2_IS0_ES6_PS4_PjPhfPKc","_ZN6staged7productILi32ELi12288ELi12E10StripedMLPEEvPK5uint4PKjS4_T2_P6__halfif"],
+        "removed": ["_Z9normalizeILb1E6__halfLb1ELb0EL8Prefetch1ELb1EEvPK5BlockIT0_EPKS2_IS0_ES6_PS4_PjPhfPKc"]
+      },
+      "shortlist": {"original_count": 2, "new_count": 2, "changed": [], "added": [], "removed": []},
+      "spine": {"original_count": 8, "new_count": 8, "changed": [], "added": [], "removed": []},
+      "three": {"original_count": 90, "new_count": 90, "changed": [], "added": [], "removed": []},
+      "tree": {"original_count": 14, "new_count": 14, "changed": [], "added": [], "removed": []},
+      "tree_spine": {"original_count": 14, "new_count": 14, "changed": [], "added": [], "removed": []}
+    },
+    "api": {
+      "nvfp4": {
+        "scope": "Actual loopback TCP server. One launch timed to readiness, including Python imports. Test its health, model ID, token limits, stored history, serialized generation and shutdown. Output text is not included.",
+        "ready_seconds": 9.37364586701733,
+        "repeated_client_requests": 12,
+        "different_queries": 4,
+        "threads": 4,
+        "matched": 12,
+        "capped": true,
+        "stopped": true,
+        "history": true,
+        "rejected_oversize": true,
+        "recovered": true,
+        "clean_shutdown": true
+      },
+      "fixed3": {
+        "scope": "Actual loopback TCP server. One launch timed to readiness, including Python imports. Test its health, model ID, token limits, stored history, serialized generation and shutdown. Output text is not included.",
+        "ready_seconds": 10.016320761002135,
+        "repeated_client_requests": 12,
+        "different_queries": 4,
+        "threads": 4,
+        "matched": 12,
+        "capped": true,
+        "stopped": true,
+        "history": true,
+        "rejected_oversize": true,
+        "recovered": true,
+        "clean_shutdown": true
+      },
+      "dual3": {
+        "scope": "Actual loopback TCP server. One launch timed to readiness, including Python imports. Test its health, model ID, token limits, stored history, serialized generation and shutdown. Output text is not included.",
+        "ready_seconds": 10.036695374001283,
+        "repeated_client_requests": 12,
+        "different_queries": 4,
+        "threads": 4,
+        "matched": 12,
+        "capped": true,
+        "stopped": true,
+        "history": true,
+        "rejected_oversize": true,
+        "recovered": true,
+        "clean_shutdown": true
+      }
+    },
+    "test_sha256": "fde12117d3c17d4c33cc6fb1b7142a0756e5a97fbc18dfe21612448e4b9c3111"
+  }
+}

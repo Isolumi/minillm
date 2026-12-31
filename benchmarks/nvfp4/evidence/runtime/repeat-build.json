@@ -1,0 +1,190 @@
+{
+  "repeat295": {
+    "scope": "Run bash scripts/prepare_5090.sh build in a second empty output directory. Compare all shared libraries with the ones frozen for validation. The historical screening comparisons are separate. These checks use one machine, CUDA toolkit and set of sources.",
+    "method": "Hash the whole file and the host .text section separately. For the device digest, sort kernels by their symbol and instruction digest. Remove only the anonymous namespace identifier derived from a file path. Include every 128-bit instruction, including scheduling bits.",
+    "setup_script": "0dc432aaf8ac309a419b231e12811b62d4e6c70305a65bf2a27678e31ab41365",
+    "build_scripts": {
+      "forktree": "073cc0929f1ebed24e688f0b80bf9df7e9228f34f6135bc58e08167e1a813a2b",
+      "pctree": "cba650b52dc59c784ea1b7db0d02442ef7c3cda28272ce3a9d1d629fc55e8ea1",
+      "nvfp4": "cbb9e95386b6cc01320e7fc6dbac0923fd79622871ccabcbd376ed4201ab4a5b"
+    },
+    "results": {
+      "work": {
+        "bucket.so": {
+          "release": "9368de0f90fbe8b9afba2518871cd676a885c9b0ed465f4e55a29812eea4464e",
+          "repeat": "4296d4d4750695af835b6626db5c333ddb72acb5ba901e5720d3fbe391dc32d1",
+          "release_device": "fb8c7db23b0ccd2bd7f8781b5a5fcecf0c6e77ec65e7e69a5c17bf44e43fd98d",
+          "repeat_device": "fb8c7db23b0ccd2bd7f8781b5a5fcecf0c6e77ec65e7e69a5c17bf44e43fd98d",
+          "release_host_text": "702718f4b6079951aa56bc3ec8e872f4746016de13a672dfb66984c07f485ba6",
+          "repeat_host_text": "702718f4b6079951aa56bc3ec8e872f4746016de13a672dfb66984c07f485ba6",
+          "different_section_payloads": [".strtab"],
+          "identical_section_payload_count": 38,
+          "compiler_temp_file_count": 1,
+          "normalized_elf_sha256": "b30fed8f01f2456179e58259f171a00c6f49d3b376f3262389b4d7a58bdc4ca0"
+        },
+        "extend.so": {
+          "release": "f5aeed9b21ed2e5945f2e8030ef97f435f9d41032a98017153153a5f191ff97b",
+          "repeat": "be009efc821ea13c84676a3009b14e0974c5c1f728f28c660f82334ef6a58e70",
+          "release_device": "c646d7f0ea5654adb69cffe54c4bf1d3ab8a5a25ad82a4937c0b095b83d64068",
+          "repeat_device": "c646d7f0ea5654adb69cffe54c4bf1d3ab8a5a25ad82a4937c0b095b83d64068",
+          "release_host_text": "2b059affb3676273f6bfa1b965f5e6b156d4498f3320d2c5def5394900434675",
+          "repeat_host_text": "2b059affb3676273f6bfa1b965f5e6b156d4498f3320d2c5def5394900434675",
+          "different_section_payloads": [".strtab"],
+          "identical_section_payload_count": 38,
+          "compiler_temp_file_count": 1,
+          "normalized_elf_sha256": "9248cbe243c5ad1e4770131d7f002136aabd1193384cf32318ae38585bafb16a"
+        },
+        "feedback.so": {
+          "release": "0500a067f029de9a5a6fa2d94208c7e88836d7e6bc26c71c002bd1244a10e589",
+          "repeat": "824c460358861314311bdcdee782323afe2e556ce355f4800d36abc1a3f9b2af",
+          "release_device": "5db9af7a0de05a37b356b327d1307c0e6a97a924a554123ed6fb0de388c36d77",
+          "repeat_device": "5db9af7a0de05a37b356b327d1307c0e6a97a924a554123ed6fb0de388c36d77",
+          "release_host_text": "3107f4fc1bb43bc3cef3ce677e8f2967755af14be360aa85093800728b64fd20",
+          "repeat_host_text": "3107f4fc1bb43bc3cef3ce677e8f2967755af14be360aa85093800728b64fd20",
+          "different_section_payloads": [".strtab"],
+          "identical_section_payload_count": 38,
+          "compiler_temp_file_count": 1,
+          "normalized_elf_sha256": "385d8acc5d9f6078ad722fa6a89a7be37e4c5897bfd2a9fea4a665478dd6a959"
+        },
+        "levels.so": {
+          "release": "e6d41a142727c0475b8f2c5f132e755a6d0161414a32f3c709a598ff3b806675",
+          "repeat": "f0429ae0438fa0a2b5b86080b19e77af1eedeac47f1480bdc4e29dad0dd4b724",
+          "release_device": "3a7b189ed55499f2f3fc85d9cd656eeba20938c9e12ed3e80f230df8e54f3482",
+          "repeat_device": "3a7b189ed55499f2f3fc85d9cd656eeba20938c9e12ed3e80f230df8e54f3482",
+          "release_host_text": "7342ae70703bfbf4ece5c0e99e668498dee9831ac1aa1c2eeaaeced2d1238487",
+          "repeat_host_text": "7342ae70703bfbf4ece5c0e99e668498dee9831ac1aa1c2eeaaeced2d1238487",
+          "different_section_payloads": [".strtab"],
+          "identical_section_payload_count": 38,
+          "compiler_temp_file_count": 1,
+          "normalized_elf_sha256": "ff9c72c352c3fefe73b8d08a264b1f137c2876bea1732f8ad245667bb51d2319"
+        },
+        "nvfp4.so": {
+          "release": "63666c696d40f4eacb3ade83939590826c4a4ca69912ce9670c6e12113954974",
+          "repeat": "f2d4baa542257d7b65aa20ae7ced31a7e9341c41e6742f673b59d666fbabafb7",
+          "release_device": "4c306b50380f820edbc379a6de775be5755e25c30559771e5b26368e87b1331d",
+          "repeat_device": "4c306b50380f820edbc379a6de775be5755e25c30559771e5b26368e87b1331d",
+          "release_host_text": "e41fbec3526c8f6b1c322b71c50f2d5a5ea32b1935fb983f7bda7d45c9e4a787",
+          "repeat_host_text": "e41fbec3526c8f6b1c322b71c50f2d5a5ea32b1935fb983f7bda7d45c9e4a787",
+          "different_section_payloads": [".strtab"],
+          "identical_section_payload_count": 38,
+          "compiler_temp_file_count": 3,
+          "normalized_elf_sha256": "df0bdfa6b095d78c20f4b88d5b0318f87af8098070e98cd994d8226bc88c5cd4"
+        },
+        "rows.so": {
+          "release": "250c427e44d355b5408d0e3b9a36632a12776cb603a5b640b1ec0be99e8f7c24",
+          "repeat": "a96a71bc091de03b83e162ee9428e56745b9ee8af5f32b6e61c0fac51a06097d",
+          "release_device": "61d182acb829be8bbaa71800494c7ea1e1ea09e287ddeedb61b29991782b04c9",
+          "repeat_device": "61d182acb829be8bbaa71800494c7ea1e1ea09e287ddeedb61b29991782b04c9",
+          "release_host_text": "a64299aa00fadeff5c4e1c3150d113238d9306f5907b18e01412cffb36898040",
+          "repeat_host_text": "a64299aa00fadeff5c4e1c3150d113238d9306f5907b18e01412cffb36898040",
+          "different_section_payloads": [".strtab"],
+          "identical_section_payload_count": 38,
+          "compiler_temp_file_count": 1,
+          "normalized_elf_sha256": "0d3dfd18a4f3d10cc74828c8905376b71a46e673e24a103e362a69f5bc88a5d3"
+        },
+        "shortlist.so": {
+          "release": "847fd70d8b4744f28c23fe219572acdb0778ea05065712ba0aa809c22511d4e4",
+          "repeat": "dc44cb9fb0ec71b8192dd111f2f44c6b92b82716c94f0867256d2a602c76da36",
+          "release_device": "efe62956e2c86c54e1d71ed379662005ffe6d88ee21ba1c8de7ad1cdf0b79a90",
+          "repeat_device": "efe62956e2c86c54e1d71ed379662005ffe6d88ee21ba1c8de7ad1cdf0b79a90",
+          "release_host_text": "ca04b8f935192f8afa6baa78e376a59cf212737b0228662e6c4a5cbba12403ce",
+          "repeat_host_text": "ca04b8f935192f8afa6baa78e376a59cf212737b0228662e6c4a5cbba12403ce",
+          "different_section_payloads": [".strtab"],
+          "identical_section_payload_count": 38,
+          "compiler_temp_file_count": 1,
+          "normalized_elf_sha256": "53edb2ff0fb817cd27eca8cba246132c4bcc23c2a078fbea312fd120973ef537"
+        },
+        "spine.so": {
+          "release": "fadfff76497498d50bd88acf78826c7474749efa3439d222d20aae74e2e65f37",
+          "repeat": "8941c5d32a942660fd812621e09292336e02e6dd3706b9426e07f4da1df462ff",
+          "release_device": "bd5d2e7584b5d0f14ee468c966032953781c85826711f0dc6e5c900bdb3911e7",
+          "repeat_device": "bd5d2e7584b5d0f14ee468c966032953781c85826711f0dc6e5c900bdb3911e7",
+          "release_host_text": "4dec6ba5168dd26814b7f9dfc88902850fcd76e1d37a9ee96772b7ebc2738382",
+          "repeat_host_text": "4dec6ba5168dd26814b7f9dfc88902850fcd76e1d37a9ee96772b7ebc2738382",
+          "different_section_payloads": [".strtab"],
+          "identical_section_payload_count": 38,
+          "compiler_temp_file_count": 1,
+          "normalized_elf_sha256": "979ca3d35a2afcfb2dda28ced22286cdd4c1d15a95e5ccfc73c5ba19980a45ca"
+        },
+        "three.so": {
+          "release": "e765dff3a2c9d8f97ea41c3cc01a24f733dd0e104f5b623f30da34f7c679e2df",
+          "repeat": "571174f0a85e8eecf6a06a2d08f97ddfec52c04be3bb0213419f41cbf4d1effb",
+          "release_device": "017a2cd229bd2c1ff60a2de4e5d33c19b2353f69a2b4c3a7010b94250f86a9ce",
+          "repeat_device": "017a2cd229bd2c1ff60a2de4e5d33c19b2353f69a2b4c3a7010b94250f86a9ce",
+          "release_host_text": "c4056bb54e46705ccabab92f12ce64791e389c2fa1ab4edcfafe54f600bc7260",
+          "repeat_host_text": "c4056bb54e46705ccabab92f12ce64791e389c2fa1ab4edcfafe54f600bc7260",
+          "different_section_payloads": [".strtab"],
+          "identical_section_payload_count": 38,
+          "compiler_temp_file_count": 1,
+          "normalized_elf_sha256": "6339f320f56d0c4e80a4d8078857e774e3dc6954452aa6c5814179d87977333d"
+        },
+        "tree.so": {
+          "release": "4be3eb2eccc242105f46294f7f8804055945bd396d72e3b99135babb249ffa7d",
+          "repeat": "2597017955eb769a1a262c97ee8a1eb6a1fae12560f7d8128cb41ceb09610cb1",
+          "release_device": "e533851f9c1288423e87df64b4d3b559692b568999601754d66b61c917b8af98",
+          "repeat_device": "e533851f9c1288423e87df64b4d3b559692b568999601754d66b61c917b8af98",
+          "release_host_text": "644ed8d90e2de7280a2d77d6448a2cd7d0b864d9aa7f25329f0b9cb06236a796",
+          "repeat_host_text": "644ed8d90e2de7280a2d77d6448a2cd7d0b864d9aa7f25329f0b9cb06236a796",
+          "different_section_payloads": [".strtab"],
+          "identical_section_payload_count": 38,
+          "compiler_temp_file_count": 1,
+          "normalized_elf_sha256": "229c6122966c8858a1d91c1475690fa97d1c42090cb340d1d839ceed3ca82620"
+        },
+        "tree_spine.so": {
+          "release": "6d56c342d4a6550eabd8c421129b6dd2f1a936aa057a1efddfb08bd28904b2e5",
+          "repeat": "6b673bef1fa06f773112939b8a09b7bdaf3850826d27c0522f7c951a46ed6296",
+          "release_device": "3e19805d0d782827f04113383f8ce06d3ea1d52eed4161f9de6ddb7ad88b0c0f",
+          "repeat_device": "3e19805d0d782827f04113383f8ce06d3ea1d52eed4161f9de6ddb7ad88b0c0f",
+          "release_host_text": "2913b34f58e1e2b92df62832f5ac159d78081b3436371617c970197af30fda3d",
+          "repeat_host_text": "2913b34f58e1e2b92df62832f5ac159d78081b3436371617c970197af30fda3d",
+          "different_section_payloads": [".strtab"],
+          "identical_section_payload_count": 38,
+          "compiler_temp_file_count": 1,
+          "normalized_elf_sha256": "52ca921734047fd5535be08a1e216463903e9a433ace53db870bfc57e33ad302"
+        }
+      },
+      "fork": {
+        "forktree.so": {
+          "release": "651d8171d4defcdb4270dc9e296f162e57f756275a5ab8a0377a3361a9bbdc0f",
+          "repeat": "76badce070c3d799a0e7299b7aa1159ea578028e57623ef23c9bb5a60bd8311e",
+          "release_device": "0c7b73a6880b3c96be5b5b86d17d7b6add44007a31899b2738506c371543f638",
+          "repeat_device": "0c7b73a6880b3c96be5b5b86d17d7b6add44007a31899b2738506c371543f638",
+          "release_host_text": "4f2b48835380ba26c42656e97f4977f9b06367ce7df67934419581d45947288e",
+          "repeat_host_text": "4f2b48835380ba26c42656e97f4977f9b06367ce7df67934419581d45947288e",
+          "different_section_payloads": [".strtab"],
+          "identical_section_payload_count": 38,
+          "compiler_temp_file_count": 1,
+          "normalized_elf_sha256": "4e7d098a4c4b6078903dfda0c224a18bf69a4d39e19a16bd57d7859a5d6256d9"
+        }
+      },
+      "tree": {
+        "extend.so": {
+          "release": "a045fa192f50bbd4d09a97f91823d42e697bad47faaf4241d261e9b84af212f3",
+          "repeat": "8d00031090877eae943bcf5fb6c4e6f5b736bff6d40c22a9b5ebf2f4e0969e04",
+          "release_device": "362203d5a11bfcfaf89995637bc29bd43275eee21f8cfa850500e4be25f0808c",
+          "repeat_device": "362203d5a11bfcfaf89995637bc29bd43275eee21f8cfa850500e4be25f0808c",
+          "release_host_text": "9f677f0223931f7592e75780ed50301684bed9606324977c26d3e9625c12e52b",
+          "repeat_host_text": "9f677f0223931f7592e75780ed50301684bed9606324977c26d3e9625c12e52b",
+          "different_section_payloads": [".strtab"],
+          "identical_section_payload_count": 38,
+          "compiler_temp_file_count": 1,
+          "normalized_elf_sha256": "9ed5923702305013e8d796b16d7c9a26893e95268fc8224d90f9fc861e19d1da"
+        },
+        "pctree.so": {
+          "release": "aa24e8d7a8d6df9d5518c750c01bbdef761daea6403f9995e5358116a0499d5b",
+          "repeat": "0c1758be0c058ca4f91b0dafb4cdbf5dfd3d506af0550128ea5a3ccd5845da21",
+          "release_device": "3da7685e8250a39a60ef40c8bab736ba8e4a3ae33699309b4ec20151eefdebe4",
+          "repeat_device": "3da7685e8250a39a60ef40c8bab736ba8e4a3ae33699309b4ec20151eefdebe4",
+          "release_host_text": "cbeee81976cbb04bc431314cbfc388822e2bdabfc5183a4a3115d0e8ca334eab",
+          "repeat_host_text": "cbeee81976cbb04bc431314cbfc388822e2bdabfc5183a4a3115d0e8ca334eab",
+          "different_section_payloads": [".strtab"],
+          "identical_section_payload_count": 38,
+          "compiler_temp_file_count": 1,
+          "normalized_elf_sha256": "b29da2a3106c830d47fba13d8b631a06b946b44aa529f401ab5f8c9389a92233"
+        }
+      }
+    },
+    "summary": {"images": 14, "matching_files": 0, "matching_device": 14, "matching_host_text": 14},
+    "section_comparison": "Compare ELF64 section payloads by name, skipping virtual storage for NOBITS. The only differences were temporary file names in .strtab. The entire files matched after replacing the eight hexadecimal digits after tmpxft_ in .cudafe1.cpp names with zeroes. Preserve both complete file hashes and separately record this normalized digest."
+  }
+}

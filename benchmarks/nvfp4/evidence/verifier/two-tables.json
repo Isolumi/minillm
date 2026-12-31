@@ -1,0 +1,55 @@
+{
+  "loader229": {
+    "scope": "Independent build of the two-table three-bit MLP. This is a different target to FP16 or the ordinary four-bit verifier. Compare the direct GPU loader to the expanded FP4 weights, compare restored tensors with the experimental refit, then compare the generated decisions and pass boundaries on the development prompts.",
+    "existing": {
+      "feedback": {
+        "before": "715cf5207fb74adb870ce51bc1514ce54503afbd36eca932ecb6ba7204cf6f4d",
+        "after": "93f4130f4b06c8ea79a102afe3ee8e6140ab9781b74d53df18c7f25538b91733",
+        "same_device_instructions": "84cea9129db02299e5561da1a76d958410b1994aca5b34857ec7fc04887f431a"
+      },
+      "levels": {
+        "before": "7e6ab61a796b38758355edc9892f88c4a36d71618a7ed8cebfe8cb1ba3daee31",
+        "after": "50ad68d1fcadfcfb3e3b250403ab21f64473f1aeb8d5585b8ebf2ad6a5c02567",
+        "same_device_instructions": "5567b16c655fdae5150978eb78d846aa7276023389faaddfa378dffcaa167dd6"
+      }
+    },
+    "sampled": {
+      "groups": 1179648,
+      "weights": 18874368,
+      "alternate": 505131,
+      "test": "Read the sign flag by the original calibration address, verify every stored nibble belongs to its table, pack and expand the sampled groups in all 72 MLP matrices. Sample 128 pairs of tiles per matrix with seed 5090."
+    },
+    "refit": {
+      "inputs_sha256": "997ff7910d243ff8b782a986812e60bf79c91d7b0e156e91b133dc7120339248",
+      "prototype_manifest_sha256": "8c6ace247817fb409e2a9aad34706e6506ce2aaea19032e738db2322e701e25f",
+      "rebuild_manifest_sha256": "77721abb9daca9eb4b9e688f0bbd7f106fe41e04d731a199c334e90983024136",
+      "lib_sha256": "66b669412072ef2982239a959a2d5a8621854bbd709313bf88ae1fab266a338b",
+      "tensors": 216,
+      "tokens": 16216,
+      "prompts": 60,
+      "calibration_sha256": "50dcafaa69991773af00c1247457007385218fbc38b6a0d245502fe84b018465",
+      "checked_layers": 36
+    },
+    "paired": {
+      "prompt_tiles4": {
+        "dev_instructions": {"requests": 32, "identical_decisions": 7959, "identical_passes": 1953},
+        "dev_math": {"requests": 48, "identical_decisions": 6497, "identical_passes": 615}
+      },
+      "all": {
+        "dev_instructions": {"requests": 32, "identical_decisions": 8051, "identical_passes": 1962},
+        "dev_math": {"requests": 48, "identical_decisions": 6701, "identical_passes": 620}
+      },
+      "kl36": {
+        "dev_instructions": {"requests": 32, "identical_decisions": 8001, "identical_passes": 1966},
+        "dev_math": {"requests": 48, "identical_decisions": 6421, "identical_passes": 599}
+      }
+    },
+    "causal": {
+      "prompt_tiles4": {"dev_instructions": {"decisions": 7959, "requests": 32}, "dev_math": {"decisions": 6497, "requests": 48}},
+      "all": {"dev_instructions": {"decisions": 8051, "requests": 32}, "dev_math": {"decisions": 6701, "requests": 48}},
+      "kl36": {"dev_instructions": {"decisions": 8001, "requests": 32}, "dev_math": {"decisions": 6421, "requests": 48}}
+    },
+    "trial_sha256": "06c44a11110db1557598c016f441ee75307817b3fa2257577b07275d8a249bd1",
+    "prototype_sha256": "95740c9e03ee4da301f68b9dd0f8bc9ddb5639b69e654c45376e6d8a2aa74554"
+  }
+}

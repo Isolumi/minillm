@@ -1,0 +1,241 @@
+{
+  "instruction_fraction": 0.3996447602131439,
+  "comparison": {
+    "tokens_s": {"fastest": "vllm", "ratio": 2.2605820302921664, "ratio_95": [2.214302702544668, 2.3059858961263635]},
+    "correct_s": {"fastest": "sglang", "ratio": 2.382824359678673, "ratio_95": [2.2827568648397287, 2.4753676405104343]}
+  },
+  "rates": {
+    "reference": {"tokens_s": 89.98272654734413, "correct_s": 0.3833268374009136, "mean_ms": 2187.07853242123},
+    "minillm": {"tokens_s": 1526.0613858343038, "correct_s": 6.630655949263279, "mean_ms": 128.31298985056785},
+    "vllm": {"tokens_s": 675.0745451325514, "correct_s": 2.718600185349433, "mean_ms": 292.7010477104956},
+    "sglang": {"tokens_s": 664.1288430378913, "correct_s": 2.782687663205454, "mean_ms": 298.7259807253348},
+    "tensorrt_llm": {"tokens_s": 422.2970326584876, "correct_s": 1.8081961894634933, "mean_ms": 469.54146653635956},
+    "llama_cpp": {"tokens_s": 530.1595268638856, "correct_s": 2.3106466471995013, "mean_ms": 358.21517945115454},
+    "tensorrt_edge": {"tokens_s": 535.1810668758451, "correct_s": 2.215301377133594, "mean_ms": 377.6414833130538},
+    "torch_compile": {"tokens_s": 451.4185521297634, "correct_s": 1.8834756123865535, "mean_ms": 435.68597450426637},
+    "exllamav3": {"tokens_s": 378.81051003675935, "correct_s": 1.6193106698333073, "mean_ms": 508.955026888729},
+    "tqllm": {"tokens_s": 560.2203869053429, "correct_s": 2.352529085165377, "mean_ms": 345.7976851509769}
+  },
+  "hindsight": {
+    "per_workload": {
+      "tokens_s": {"rival_ceiling": 697.6433651276943, "ratio": 2.1874520164826317},
+      "correct_s": {"rival_ceiling": 2.7826876632054596, "ratio": 2.382824359678668}
+    },
+    "per_request": {
+      "tokens_s": {"rival_ceiling": 753.9140984831715, "ratio": 2.0241847034093734},
+      "correct_s": {"rival_ceiling": 3.5896114103901176, "ratio": 1.847179315864349}
+    },
+    "fp16_or_minillm": {"requests": 563, "target_tokens_s": 1350.1490902651028, "max_exact_with_stop": 59, "fastest_all_exact_tokens_s": 92.63549469924224}
+  },
+  "decode_95": {
+    "decisions_per_pass": [5.420223720051718,5.779584403478962],
+    "pass_ms": [3.4585525875888683,3.4653632262455933],
+    "slack_us_per_pass_at_2x": [393.12078570963797,561.8441649963324]
+  },
+  "quality": {
+    "instructions": {
+      "reference": {
+        "requests": 225,
+        "passed": 165,
+        "reference_passed": 165,
+        "lost": 0,
+        "gained": 0,
+        "percentage_points": 0.0,
+        "percentage_points_95": [0.0,0.0],
+        "exact_with_stop": 225
+      },
+      "minillm": {
+        "requests": 225,
+        "passed": 175,
+        "reference_passed": 165,
+        "lost": 5,
+        "gained": 15,
+        "percentage_points": 4.444444444444445,
+        "percentage_points_95": [0.8888888888888888,8.444444444444445],
+        "exact_with_stop": 3
+      },
+      "vllm": {
+        "requests": 225,
+        "passed": 166,
+        "reference_passed": 165,
+        "lost": 10,
+        "gained": 11,
+        "percentage_points": 0.4444444444444444,
+        "percentage_points_95": [-3.5555555555555554,4.444444444444445],
+        "exact_with_stop": 5
+      },
+      "sglang": {
+        "requests": 225,
+        "passed": 164,
+        "reference_passed": 165,
+        "lost": 12,
+        "gained": 11,
+        "percentage_points": -0.4444444444444444,
+        "percentage_points_95": [-4.444444444444445,3.5555555555555554],
+        "exact_with_stop": 4
+      },
+      "tensorrt_llm": {
+        "requests": 225,
+        "passed": 168,
+        "reference_passed": 165,
+        "lost": 9,
+        "gained": 12,
+        "percentage_points": 1.3333333333333333,
+        "percentage_points_95": [-2.6666666666666665,5.333333333333333],
+        "exact_with_stop": 5
+      },
+      "llama_cpp": {
+        "requests": 225,
+        "passed": 162,
+        "reference_passed": 165,
+        "lost": 14,
+        "gained": 11,
+        "percentage_points": -1.3333333333333333,
+        "percentage_points_95": [-5.777777777777778,3.111111111111111],
+        "exact_with_stop": 4
+      },
+      "tensorrt_edge": {
+        "requests": 225,
+        "passed": 168,
+        "reference_passed": 165,
+        "lost": 9,
+        "gained": 12,
+        "percentage_points": 1.3333333333333333,
+        "percentage_points_95": [-2.6666666666666665,5.333333333333333],
+        "exact_with_stop": 4
+      },
+      "torch_compile": {
+        "requests": 225,
+        "passed": 167,
+        "reference_passed": 165,
+        "lost": 12,
+        "gained": 14,
+        "percentage_points": 0.8888888888888888,
+        "percentage_points_95": [-3.5555555555555554,5.333333333333333],
+        "exact_with_stop": 4
+      },
+      "exllamav3": {
+        "requests": 225,
+        "passed": 167,
+        "reference_passed": 165,
+        "lost": 10,
+        "gained": 12,
+        "percentage_points": 0.8888888888888888,
+        "percentage_points_95": [-3.111111111111111,4.888888888888889],
+        "exact_with_stop": 5
+      },
+      "tqllm": {
+        "requests": 225,
+        "passed": 164,
+        "reference_passed": 165,
+        "lost": 12,
+        "gained": 11,
+        "percentage_points": -0.4444444444444444,
+        "percentage_points_95": [-4.444444444444445,4.0],
+        "exact_with_stop": 3
+      }
+    },
+    "math": {
+      "reference": {
+        "requests": 919,
+        "passed": 845,
+        "reference_passed": 845,
+        "lost": 0,
+        "gained": 0,
+        "percentage_points": 0.0,
+        "percentage_points_95": [0.0,0.0],
+        "exact_with_stop": 919
+      },
+      "minillm": {
+        "requests": 919,
+        "passed": 831,
+        "reference_passed": 845,
+        "lost": 32,
+        "gained": 18,
+        "percentage_points": -1.5233949945593035,
+        "percentage_points_95": [-3.046789989118607,0.0],
+        "exact_with_stop": 95
+      },
+      "vllm": {
+        "requests": 919,
+        "passed": 777,
+        "reference_passed": 845,
+        "lost": 83,
+        "gained": 15,
+        "percentage_points": -7.399347116430903,
+        "percentage_points_95": [-9.466811751904244,-5.331882480957563],
+        "exact_with_stop": 24
+      },
+      "sglang": {
+        "requests": 919,
+        "passed": 825,
+        "reference_passed": 845,
+        "lost": 49,
+        "gained": 29,
+        "percentage_points": -2.176278563656148,
+        "percentage_points_95": [-4.026115342763874,-0.3264417845484222],
+        "exact_with_stop": 16
+      },
+      "tensorrt_llm": {
+        "requests": 919,
+        "passed": 832,
+        "reference_passed": 845,
+        "lost": 44,
+        "gained": 31,
+        "percentage_points": -1.4145810663764962,
+        "percentage_points_95": [-3.264417845484222,0.4352557127312296],
+        "exact_with_stop": 17
+      },
+      "llama_cpp": {
+        "requests": 919,
+        "passed": 833,
+        "reference_passed": 845,
+        "lost": 43,
+        "gained": 31,
+        "percentage_points": -1.3057671381936888,
+        "percentage_points_95": [-3.1556039173014145,0.544069640914037],
+        "exact_with_stop": 45
+      },
+      "tensorrt_edge": {
+        "requests": 919,
+        "passed": 827,
+        "reference_passed": 845,
+        "lost": 47,
+        "gained": 29,
+        "percentage_points": -1.9586507072905333,
+        "percentage_points_95": [-3.808487486398259,-0.1088139281828074],
+        "exact_with_stop": 19
+      },
+      "torch_compile": {
+        "requests": 919,
+        "passed": 802,
+        "reference_passed": 845,
+        "lost": 59,
+        "gained": 16,
+        "percentage_points": -4.6789989118607185,
+        "percentage_points_95": [-6.528835690968444,-2.8291621327529923],
+        "exact_with_stop": 22
+      },
+      "exllamav3": {
+        "requests": 919,
+        "passed": 822,
+        "reference_passed": 845,
+        "lost": 44,
+        "gained": 21,
+        "percentage_points": -2.50272034820457,
+        "percentage_points_95": [-4.243743199129488,-0.7616974972796517],
+        "exact_with_stop": 34
+      },
+      "tqllm": {
+        "requests": 919,
+        "passed": 787,
+        "reference_passed": 845,
+        "lost": 72,
+        "gained": 14,
+        "percentage_points": -6.311207834602829,
+        "percentage_points_95": [-8.269858541893363,-4.352557127312296],
+        "exact_with_stop": 4
+      }
+    }
+  }
+}

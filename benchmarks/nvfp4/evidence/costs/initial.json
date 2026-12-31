@@ -1,0 +1,225 @@
+{
+  "candidate": "prompt_tiles4",
+  "profile_trial_sha": "1cb25b8b4673e6f46ebbe90c946db74a528b3fa01dc5077ca1fb42b1890b9432",
+  "cohort": "primary",
+  "scope": "Primary workload, amortized wall time including prefill. Ratios multiply.",
+  "sensitivity_note": "Estimates at fixed replies and pass counts. The last three rows are subsets of verify. The fractions use phase and kernel replays, not direct wall measurements.",
+  "sensitivity": {
+    "prefill": {"wall_share": 0.06849195792628208, "speedup_if_time_reduced_by_10pct": 1.0068964307974302, "speedup_if_time_halved": 1.0354603534825293},
+    "propose": {"wall_share": 0.1549890109664908, "speedup_if_time_reduced_by_10pct": 1.0157428987269934, "speedup_if_time_halved": 1.0840043836528477},
+    "verify": {"wall_share": 0.7744145797211659, "speedup_if_time_reduced_by_10pct": 1.0839420529367079, "speedup_if_time_halved": 1.6318731986424726},
+    "draft_features": {"wall_share": 0.00025582682343118176, "speedup_if_time_reduced_by_10pct": 1.0000255833368334, "speedup_if_time_halved": 1.0001279297756496},
+    "commit": {"wall_share": 0.0018486245626301038, "speedup_if_time_reduced_by_10pct": 1.0001848966367095, "speedup_if_time_halved": 1.0009251674249282},
+    "mlp_projections": {"wall_share": 0.5019297209060064, "speedup_if_time_reduced_by_10pct": 1.0528454418799988, "speedup_if_time_halved": 1.335050850357678},
+    "attention": {"wall_share": 0.05717187169502436, "speedup_if_time_reduced_by_10pct": 1.0057500613464563, "speedup_if_time_halved": 1.0294271381302804},
+    "target_head_and_rerank": {"wall_share": 0.015990465408435288, "speedup_if_time_reduced_by_10pct": 1.0016016075859135, "speedup_if_time_halved": 1.008059671654616}
+  },
+  "comparisons": {
+    "v_xpress_4p_128c_split_fp8_noasync_head_nv4": {
+      "primary": {
+        "candidate_passes": 9234,
+        "rival_passes": 14042,
+        "candidate_decisions_per_pass": 5.883582412822179,
+        "rival_decisions_per_pass": 4.118928927503204,
+        "candidate_wall_ms_per_pass": 3.7064411592330675,
+        "rival_wall_ms_per_pass": 5.6720089982151825,
+        "progress_ratio": 1.4284253300745018,
+        "wall_cost_ratio": 1.530311356511276,
+        "visible_token_correction": 0.999849515439716,
+        "tokens_s_ratio": 2.185606554998168
+      },
+      "instructions": {
+        "candidate_passes": 6980,
+        "rival_passes": 10600,
+        "candidate_decisions_per_pass": 4.231518624641834,
+        "rival_decisions_per_pass": 2.9879245283018867,
+        "candidate_wall_ms_per_pass": 3.5803249111544324,
+        "rival_wall_ms_per_pass": 5.568946114192686,
+        "progress_ratio": 1.4162066627053371,
+        "wall_cost_ratio": 1.5554303736073625,
+        "visible_token_correction": 0.9997301864403152,
+        "tokens_s_ratio": 2.202216510237961
+      },
+      "math": {
+        "candidate_passes": 2254,
+        "rival_passes": 3442,
+        "candidate_decisions_per_pass": 10.999556344276842,
+        "rival_decisions_per_pass": 7.601975595583963,
+        "candidate_wall_ms_per_pass": 4.096987482032035,
+        "rival_wall_ms_per_pass": 5.989401958888761,
+        "progress_ratio": 1.4469339194756894,
+        "wall_cost_ratio": 1.4619038952782253,
+        "visible_token_correction": 1.0,
+        "tokens_s_ratio": 2.1152783330917004
+      },
+      "same_replies": {
+        "reference_sha": "2d83482bb9d6056fa6f5eeb14c51a82cae48c45691710b6a3bd080362beef4e4",
+        "primary": {
+          "decisions_after_prefill": 56212,
+          "candidate_passes": 9745,
+          "rival_passes": 14138,
+          "candidate_decisions_per_pass": 5.768291431503335,
+          "rival_decisions_per_pass": 3.9759513368227473,
+          "progress_ratio": 1.4507952796305799
+        },
+        "instructions": {
+          "decisions_after_prefill": 30313,
+          "candidate_passes": 7408,
+          "rival_passes": 10768,
+          "candidate_decisions_per_pass": 4.091927645788337,
+          "rival_decisions_per_pass": 2.81510029717682,
+          "progress_ratio": 1.4535637149028078
+        },
+        "math": {
+          "decisions_after_prefill": 25899,
+          "candidate_passes": 2337,
+          "rival_passes": 3370,
+          "candidate_decisions_per_pass": 11.082156611039794,
+          "rival_decisions_per_pass": 7.6851632047477745,
+          "progress_ratio": 1.4420196833547283
+        }
+      }
+    },
+    "v_spine_32k16_separate_noasync_head_nv4": {
+      "primary": {
+        "candidate_passes": 9234,
+        "rival_passes": 13324,
+        "candidate_decisions_per_pass": 5.883582412822179,
+        "rival_decisions_per_pass": 4.214800360252177,
+        "candidate_wall_ms_per_pass": 3.7064411592330675,
+        "rival_wall_ms_per_pass": 7.178636326334041,
+        "progress_ratio": 1.395933830771087,
+        "wall_cost_ratio": 1.9368002938483004,
+        "visible_token_correction": 0.9999763849276065,
+        "tokens_s_ratio": 2.7035812068565575
+      },
+      "instructions": {
+        "candidate_passes": 6980,
+        "rival_passes": 10307,
+        "candidate_decisions_per_pass": 4.231518624641834,
+        "rival_decisions_per_pass": 2.9444067138837684,
+        "candidate_wall_ms_per_pass": 3.5803249111544324,
+        "rival_wall_ms_per_pass": 7.068559589207852,
+        "progress_ratio": 1.4371379486023257,
+        "wall_cost_ratio": 1.974278805587139,
+        "visible_token_correction": 0.9999522501641901,
+        "tokens_s_ratio": 2.837175511496511
+      },
+      "math": {
+        "candidate_passes": 2254,
+        "rival_passes": 3017,
+        "candidate_decisions_per_pass": 10.999556344276842,
+        "rival_decisions_per_pass": 8.554855817036792,
+        "candidate_wall_ms_per_pass": 4.096987482032035,
+        "rival_wall_ms_per_pass": 7.5546923188960635,
+        "progress_ratio": 1.2857675897203886,
+        "wall_cost_ratio": 1.843962753615509,
+        "visible_token_correction": 1.0,
+        "tokens_s_ratio": 2.370907545250384
+      },
+      "same_replies": {
+        "reference_sha": "2d83482bb9d6056fa6f5eeb14c51a82cae48c45691710b6a3bd080362beef4e4",
+        "primary": {
+          "decisions_after_prefill": 56212,
+          "candidate_passes": 9745,
+          "rival_passes": 13831,
+          "candidate_decisions_per_pass": 5.768291431503335,
+          "rival_decisions_per_pass": 4.064203600607331,
+          "progress_ratio": 1.4192919445869676
+        },
+        "instructions": {
+          "decisions_after_prefill": 30313,
+          "candidate_passes": 7408,
+          "rival_passes": 10816,
+          "candidate_decisions_per_pass": 4.091927645788337,
+          "rival_decisions_per_pass": 2.80260724852071,
+          "progress_ratio": 1.4600431965442764
+        },
+        "math": {
+          "decisions_after_prefill": 25899,
+          "candidate_passes": 2337,
+          "rival_passes": 3015,
+          "candidate_decisions_per_pass": 11.082156611039794,
+          "rival_decisions_per_pass": 8.59004975124378,
+          "progress_ratio": 1.2901155327342748
+        }
+      }
+    },
+    "v_spine_24k16_separate_noasync_head_nv4": {
+      "primary": {
+        "candidate_passes": 9234,
+        "rival_passes": 13356,
+        "candidate_decisions_per_pass": 5.883582412822179,
+        "rival_decisions_per_pass": 4.204702006588799,
+        "candidate_wall_ms_per_pass": 3.7064411592330675,
+        "rival_wall_ms_per_pass": 7.184735366720865,
+        "progress_ratio": 1.3992864187765415,
+        "wall_cost_ratio": 1.938445818524075,
+        "visible_token_correction": 0.9999763849276065,
+        "tokens_s_ratio": 2.7123768529065235
+      },
+      "instructions": {
+        "candidate_passes": 6980,
+        "rival_passes": 10304,
+        "candidate_decisions_per_pass": 4.231518624641834,
+        "rival_decisions_per_pass": 2.9452639751552794,
+        "candidate_wall_ms_per_pass": 3.5803249111544324,
+        "rival_wall_ms_per_pass": 7.075496824036123,
+        "progress_ratio": 1.4367196490150738,
+        "wall_cost_ratio": 1.9762164048275481,
+        "visible_token_correction": 0.9999522501641901,
+        "tokens_s_ratio": 2.8391333648959836
+      },
+      "math": {
+        "candidate_passes": 2254,
+        "rival_passes": 3052,
+        "candidate_decisions_per_pass": 10.999556344276842,
+        "rival_decisions_per_pass": 8.456749672346003,
+        "candidate_wall_ms_per_pass": 4.096987482032035,
+        "rival_wall_ms_per_pass": 7.553540721839995,
+        "progress_ratio": 1.3006836870489313,
+        "wall_cost_ratio": 1.8436816697554488,
+        "visible_token_correction": 1.0,
+        "tokens_s_ratio": 2.3980466719620477
+      }
+    },
+    "v_spine_16k16_separate_noasync_head_nv4": {
+      "primary": {
+        "candidate_passes": 9234,
+        "rival_passes": 13602,
+        "candidate_decisions_per_pass": 5.883582412822179,
+        "rival_decisions_per_pass": 4.128657550360241,
+        "candidate_wall_ms_per_pass": 3.7064411592330675,
+        "rival_wall_ms_per_pass": 7.127204207085225,
+        "progress_ratio": 1.4250594390684723,
+        "wall_cost_ratio": 1.92292387789045,
+        "visible_token_correction": 0.9999763849276065,
+        "tokens_s_ratio": 2.7402161108679275
+      },
+      "instructions": {
+        "candidate_passes": 6980,
+        "rival_passes": 10335,
+        "candidate_decisions_per_pass": 4.231518624641834,
+        "rival_decisions_per_pass": 2.9364296081277215,
+        "candidate_wall_ms_per_pass": 3.5803249111544324,
+        "rival_wall_ms_per_pass": 7.0245092784538485,
+        "progress_ratio": 1.4410420780833448,
+        "wall_cost_ratio": 1.961975366137617,
+        "visible_token_correction": 0.9999522501641901,
+        "tokens_s_ratio": 2.8271540561789403
+      },
+      "math": {
+        "candidate_passes": 2254,
+        "rival_passes": 3267,
+        "candidate_decisions_per_pass": 10.999556344276842,
+        "rival_decisions_per_pass": 7.900214263850628,
+        "candidate_wall_ms_per_pass": 4.096987482032035,
+        "rival_wall_ms_per_pass": 7.4520747572551915,
+        "progress_ratio": 1.3923111420671228,
+        "wall_cost_ratio": 1.8189156764421186,
+        "visible_token_correction": 1.0,
+        "tokens_s_ratio": 2.5324965627909197
+      }
+    }
+  }
+}

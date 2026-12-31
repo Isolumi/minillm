@@ -1,0 +1,75 @@
+{
+  "repeat238": {
+    "digest": "Same normalized cuobjdump procedure as the rebuild of the four-bit verifier.",
+    "same_generated_code": true,
+    "device_sha256": ["017a2cd229bd2c1ff60a2de4e5d33c19b2353f69a2b4c3a7010b94250f86a9ce","017a2cd229bd2c1ff60a2de4e5d33c19b2353f69a2b4c3a7010b94250f86a9ce"],
+    "matrices": 72,
+    "source_sha256": ["77721abb9daca9eb4b9e688f0bbd7f106fe41e04d731a199c334e90983024136","77721abb9daca9eb4b9e688f0bbd7f106fe41e04d731a199c334e90983024136"],
+    "identical_replies_and_paths": {"instructions": {"prompt_tiles4": 128, "all": 128}, "math": {"prompt_tiles4": 192, "all": 192}},
+    "summary": {
+      "requests": 320,
+      "visible_tokens": 53585,
+      "http_tokens_s": 1728.8912459655285,
+      "generation_tokens_s": 1744.4066464800055,
+      "http_ms": 30993.852346146014,
+      "generation_ms": 30718.181513540912,
+      "median_overhead_ms": 0.8720330079086125,
+      "mean_overhead_ms": 0.8614713518909412,
+      "p95_overhead_ms": 1.034112756315153,
+      "overhead_fraction": 0.00889437135875689
+    }
+  },
+  "clean232-dual-api": {
+    "trial_sha": "4f19d14f343b7a70de271b3feae62a7b90ea4e1db0c8f71ddaff050c8a2732d6",
+    "scope": "Real HTTP over a private Unix socket, one keep-alive client. Time client JSON serialization through parsed reply including scheduling, chat template, tokenizer, generation and API response. Exclude process startup, model preparation, external networking and storage.",
+    "groups": {
+      "instructions": {
+        "requests": 128,
+        "visible_tokens": 28300,
+        "http_tokens_s": 1276.9657202502833,
+        "generation_tokens_s": 1283.4554870792604,
+        "http_ms": 22161.91049705958,
+        "generation_ms": 22049.849242845085,
+        "median_overhead_ms": 0.857140010339208,
+        "mean_overhead_ms": 0.8754785485507455,
+        "p95_overhead_ms": 1.1818430284620263,
+        "overhead_fraction": 0.00505647986573015
+      },
+      "math": {
+        "requests": 192,
+        "visible_tokens": 25285,
+        "http_tokens_s": 2862.9038134592624,
+        "generation_tokens_s": 2916.939407765724,
+        "http_ms": 8831.941849086434,
+        "generation_ms": 8668.332270695828,
+        "median_overhead_ms": 0.8763015066506341,
+        "mean_overhead_ms": 0.8521332207844049,
+        "p95_overhead_ms": 0.9589825916918926,
+        "overhead_fraction": 0.018524757203596098
+      },
+      "all": {
+        "requests": 320,
+        "visible_tokens": 53585,
+        "http_tokens_s": 1728.8912459655285,
+        "generation_tokens_s": 1744.4066464800055,
+        "http_ms": 30993.852346146014,
+        "generation_ms": 30718.181513540912,
+        "median_overhead_ms": 0.8720330079086125,
+        "mean_overhead_ms": 0.8614713518909412,
+        "p95_overhead_ms": 1.034112756315153,
+        "overhead_fraction": 0.00889437135875689
+      }
+    },
+    "backend": "nvfp4",
+    "server_load_seconds": 9.541989400982857,
+    "memory_after_load": {
+      "live_bytes": 18783147008,
+      "reserved_bytes": 23104323584,
+      "peak_live_bytes": 24297166848,
+      "peak_reserved_bytes": 25348276224,
+      "device_free_bytes": 9578676224,
+      "device_total_bytes": 33716174848
+    },
+    "policy": "dual_all"
+  }
+}

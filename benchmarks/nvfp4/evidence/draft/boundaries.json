@@ -1,0 +1,72 @@
+{
+  "restart228": {
+    "scope": "Train-only offline replay of DSpine using all 2,000 retimed4 traces. Project the three choices from verified prefixes, omitting pair hints. Observed counts come from real generations with recycling. Replay counts use original prices without recycling. No alternate policies here have been timed.",
+    "semantics": "One, two and any allow giving back up to that number of verified decisions before restarting at a different prefix, committing at least one. Tables allows any of the three price schedules at each step. Both combines arbitrary earlier restarts with free choice of prices. All of these minimize calls knowing the future. The *_helps counts are requests improving over replay. For can_rewind, individually shorten each non-terminal replay pass with at least two decisions by one, then resume ordinary no-hints decoding. Improvements and regressions overlap.",
+    "input_sha": "581320f6f6df1a4c5b2383e7b63c8de47e21540e97342851d90c8f3bab0ab1cb",
+    "groups": {
+      "all": {
+        "requests": 2000,
+        "positions": 328364,
+        "replay": 55462,
+        "one": 54770,
+        "one_helps": 566,
+        "two": 54654,
+        "two_helps": 646,
+        "any": 54548,
+        "any_helps": 720,
+        "tables": 53825,
+        "tables_helps": 1004,
+        "both": 53240,
+        "both_helps": 1207,
+        "can_rewind": 50069,
+        "worsens": 19506,
+        "gains": -18876,
+        "flat": 29547,
+        "observed": 54003,
+        "improves": 1016
+      },
+      "math": {
+        "requests": 1200,
+        "positions": 151165,
+        "replay": 12938,
+        "one": 12626,
+        "one_helps": 271,
+        "two": 12557,
+        "two_helps": 325,
+        "any": 12483,
+        "any_helps": 383,
+        "tables": 12367,
+        "tables_helps": 460,
+        "both": 12137,
+        "both_helps": 599,
+        "can_rewind": 11609,
+        "worsens": 2667,
+        "gains": -2325,
+        "flat": 8510,
+        "observed": 12968,
+        "improves": 432
+      },
+      "instructions": {
+        "requests": 800,
+        "positions": 177199,
+        "replay": 42524,
+        "one": 42144,
+        "one_helps": 295,
+        "two": 42097,
+        "two_helps": 321,
+        "any": 42065,
+        "any_helps": 337,
+        "tables": 41458,
+        "tables_helps": 544,
+        "both": 41103,
+        "both_helps": 608,
+        "can_rewind": 38460,
+        "flat": 21037,
+        "gains": -16551,
+        "worsens": 16839,
+        "observed": 41035,
+        "improves": 584
+      }
+    }
+  }
+}

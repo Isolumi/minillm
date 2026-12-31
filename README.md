@@ -40,6 +40,8 @@ MINILLM_BACKEND=nvfp4 .venv/bin/python main.py
 
 This serves the same `prompt_tiles4` decoder as the [batch-one benchmark](benchmarks/nvfp4/). DSpine proposes tokens and Qwen verifies a tree of 32 positions per pass. The server handles one request at a time. Set `MINILLM_CONTEXT_LENGTH=8320` for [longer prompts](benchmarks/nvfp4/REPRODUCE.md#serve-longer-prompts).
 
+The [frozen comparison](benchmarks/nvfp4/README.md) timed this decoder and two three-bit MLP variants against eight other runtimes. See the [speed and quality results](benchmarks/quality5090/README.md) before choosing a precision.
+
 To try the [fixed three-bit MLP](benchmarks/nvfp4/diagnostics/three.md#what-if-every-group-uses-one-table), stop the server and run the extra fit once.
 
 ```bash
@@ -47,7 +49,7 @@ bash scripts/prepare_5090.sh fixed
 MINILLM_BACKEND=nvfp4 MINILLM_NVFP4_MLP=fixed3 .venv/bin/python main.py
 ```
 
-Both accelerated paths can change Qwen's replies. Use the default backend for the FP16 reference. See the [reproduction notes](benchmarks/nvfp4/REPRODUCE.md#prepare-a-local-server) for build stages, alternate fits and timing checks.
+For the dual-table fit, use `bash scripts/prepare_5090.sh dual` and set `MINILLM_NVFP4_MLP=dual3` in the launch command. All three accelerated paths can change Qwen's replies. Use the default backend for the FP16 reference. See the [reproduction notes](benchmarks/nvfp4/REPRODUCE.md#prepare-a-local-server) for build stages, alternate fits and timing checks.
 
 ## Verify and measure
 

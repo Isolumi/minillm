@@ -1,0 +1,113 @@
+{
+  "growing258": {
+    "scope": "Do short prompts that grow into long replies benefit from the same attention pipeline? Start with ordinary attention for both. At the first pass with at least 1,152 committed tokens, switch only the verifier graph for the growing case. KV planes, positions, draft and sampling state stay in place.",
+    "inputs": "Four synthetic generation requests for numbered records, integer arrays, squares and CSV. These measure long decode speed, not quality or real traffic. Wall times include prefill and all passes. Alternate execution order.",
+    "verification": "Initialize the entire KV cache differently before the two requests. Require identical visible IDs, stops, pass lengths, lookup choices and every committed KV entry, excluding the final decision which is never fed back.",
+    "source_sha256": "c06361c6e64e4fd68d1684e8f7cea0d1f95558503023e9b456a3131ba1f35135",
+    "loop_sha256": "17417d0e4b2e4c1cbbb62abd6953c0d902547f7fa0eaba2923dbd63225df4b3c",
+    "settings": {
+      "nvfp4": {
+        "requests": [
+          {
+            "index": 0,
+            "prompt_length": 52,
+            "limit": 8192,
+            "visible": 8192,
+            "matches_till": 8243,
+            "prompt_sha": "b1cb348143f9092aef3502dbab84c5c0aedd902861cc0100c2599a9f8b3d7bb6",
+            "passes": 397,
+            "changed": 346,
+            "seconds": {"normal": 2.0392803800059482, "growing": 1.8623287839873228}
+          },
+          {
+            "index": 1,
+            "prompt_length": 69,
+            "limit": 4096,
+            "visible": 4096,
+            "matches_till": 4164,
+            "prompt_sha": "a7a298a7c838b2e3d6c4b302cc257bd9f36c740c540d8da7836e0915bc4e42d1",
+            "passes": 192,
+            "changed": 137,
+            "seconds": {"growing": 0.785556982998969, "normal": 0.8175033220031764}
+          },
+          {
+            "index": 2,
+            "prompt_length": 49,
+            "limit": 4096,
+            "visible": 376,
+            "matches_till": 425,
+            "prompt_sha": "41f5e51db8282523c9ddf454c078058991bf7faf5c377fa500a5836f40930e29",
+            "passes": 46,
+            "changed": 0,
+            "seconds": {"normal": 0.1663871199998539, "growing": 0.16646228200988844}
+          },
+          {
+            "index": 3,
+            "prompt_length": 55,
+            "limit": 8192,
+            "visible": 8192,
+            "matches_till": 8246,
+            "prompt_sha": "7aa75d4bf74661c0b03a7275a8369e9caa8d646d5b903d318195824175226749",
+            "passes": 423,
+            "changed": 354,
+            "seconds": {"growing": 1.9609297959832475, "normal": 2.1451109670160804}
+          }
+        ],
+        "seconds": {"normal": 5.168281789025059, "growing": 4.775277844979428},
+        "speedup": 1.0822997020914338,
+        "switched_passes": 837
+      },
+      "dual3": {
+        "requests": [
+          {
+            "index": 0,
+            "prompt_length": 52,
+            "limit": 4096,
+            "visible": 4096,
+            "matches_till": 4147,
+            "prompt_sha": "b1cb348143f9092aef3502dbab84c5c0aedd902861cc0100c2599a9f8b3d7bb6",
+            "passes": 177,
+            "changed": 126,
+            "seconds": {"normal": 0.7055637649900746, "growing": 0.6781196109950542}
+          },
+          {
+            "index": 1,
+            "prompt_length": 69,
+            "limit": 4096,
+            "visible": 4096,
+            "matches_till": 4164,
+            "prompt_sha": "a7a298a7c838b2e3d6c4b302cc257bd9f36c740c540d8da7836e0915bc4e42d1",
+            "passes": 190,
+            "changed": 136,
+            "seconds": {"growing": 0.7263463409908582, "normal": 0.7576897369872313}
+          },
+          {
+            "index": 2,
+            "prompt_length": 49,
+            "limit": 4096,
+            "visible": 176,
+            "matches_till": 225,
+            "prompt_sha": "41f5e51db8282523c9ddf454c078058991bf7faf5c377fa500a5836f40930e29",
+            "passes": 32,
+            "changed": 0,
+            "seconds": {"normal": 0.10861557599855587, "growing": 0.1086610619968269}
+          },
+          {
+            "index": 3,
+            "prompt_length": 55,
+            "limit": 4096,
+            "visible": 4096,
+            "matches_till": 4150,
+            "prompt_sha": "7aa75d4bf74661c0b03a7275a8369e9caa8d646d5b903d318195824175226749",
+            "passes": 200,
+            "changed": 135,
+            "seconds": {"growing": 0.7570350950118154, "normal": 0.7879146919876803}
+          }
+        ],
+        "seconds": {"normal": 2.359783769963542, "growing": 2.2701621089945547},
+        "speedup": 1.039478088641291,
+        "switched_passes": 397
+      }
+    }
+  }
+}

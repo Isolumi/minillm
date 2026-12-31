@@ -1,0 +1,148 @@
+{
+  "repeat232": {
+    "scope": "One local RTX 5090. Pinned input files staged in advance. Rebuild the libraries, calibrate Qwen, fit the DSpine proposal projection and corrections from scratch, check three short requests, then compare 320 responses with the previously benchmarked decoder. This tests a repeat build on the same machine.",
+    "script_sha256": "0dc432aaf8ac309a419b231e12811b62d4e6c70305a65bf2a27678e31ab41365",
+    "device_code": {
+      "forktree": {
+        "sass_sha256": "0c7b73a6880b3c96be5b5b86d17d7b6add44007a31899b2738506c371543f638",
+        "matching_machine_code": true,
+        "original_sass_sha256": "0c7b73a6880b3c96be5b5b86d17d7b6add44007a31899b2738506c371543f638"
+      },
+      "pctree": {
+        "sass_sha256": "3da7685e8250a39a60ef40c8bab736ba8e4a3ae33699309b4ec20151eefdebe4",
+        "matching_machine_code": false,
+        "original_sass_sha256": "420c8e2404348e737b9d3e093d9aadcec63fb9c89a78982efb22920bef97dcc8"
+      },
+      "nvfp4": {
+        "sass_sha256": "4c306b50380f820edbc379a6de775be5755e25c30559771e5b26368e87b1331d",
+        "matching_machine_code": true,
+        "original_sass_sha256": "4c306b50380f820edbc379a6de775be5755e25c30559771e5b26368e87b1331d"
+      },
+      "feedback": {
+        "sass_sha256": "5db9af7a0de05a37b356b327d1307c0e6a97a924a554123ed6fb0de388c36d77",
+        "matching_machine_code": true,
+        "original_sass_sha256": "5db9af7a0de05a37b356b327d1307c0e6a97a924a554123ed6fb0de388c36d77"
+      },
+      "spine": {
+        "sass_sha256": "bd5d2e7584b5d0f14ee468c966032953781c85826711f0dc6e5c900bdb3911e7",
+        "matching_machine_code": true,
+        "original_sass_sha256": "bd5d2e7584b5d0f14ee468c966032953781c85826711f0dc6e5c900bdb3911e7"
+      },
+      "bucket": {
+        "sass_sha256": "fb8c7db23b0ccd2bd7f8781b5a5fcecf0c6e77ec65e7e69a5c17bf44e43fd98d",
+        "matching_machine_code": true,
+        "original_sass_sha256": "fb8c7db23b0ccd2bd7f8781b5a5fcecf0c6e77ec65e7e69a5c17bf44e43fd98d"
+      },
+      "rows": {
+        "sass_sha256": "61d182acb829be8bbaa71800494c7ea1e1ea09e287ddeedb61b29991782b04c9",
+        "matching_machine_code": false,
+        "original_sass_sha256": "9c89859f3f09943fdd076d71291598503e1c53cd60765b2527edabc588b44336"
+      }
+    },
+    "device_digest": "sha256 of the sorted per-kernel map from name to SHA256 of 128-bit instruction words, ignoring only the anonymous-namespace hash associated with the source path. Disassembly includes scheduling and padding.",
+    "matching_verifier_tensors": 432,
+    "layers": 36,
+    "output": {
+      "matching_tensors": 3,
+      "sha256": "8745f390bb9980ce4b33fa4aeb4d8b6dc2ddbffe9f71c926eef9c33a4047f489",
+      "original_sha256": "8745f390bb9980ce4b33fa4aeb4d8b6dc2ddbffe9f71c926eef9c33a4047f489"
+    },
+    "spine": {
+      "matching_tensors": 3,
+      "sha256": "8f722ed620135e4b50bfcace948601b43d9fe8cbedcd701c40501a16dc4714ef",
+      "original_sha256": "8f722ed620135e4b50bfcace948601b43d9fe8cbedcd701c40501a16dc4714ef"
+    },
+    "bridge": {
+      "matching_tensors": 2,
+      "sha256": "465dd6ddc9deec24eb5a12915aaeec619fec452ce3fea20db93053d0789ac9c8",
+      "original_sha256": "465dd6ddc9deec24eb5a12915aaeec619fec452ce3fea20db93053d0789ac9c8",
+      "training_requests": 2000,
+      "prompt_sha": "c224abada9d9f27ce6eadc4fdbd729bdde6dcfe837c130b83a3896c39974bfa7",
+      "passes": 58364,
+      "selected": 3,
+      "epochs": 3,
+      "rate": 2.5e-05,
+      "decay": 0.06,
+      "development_passes_match": true
+    },
+    "masks": {
+      "matching_tensors": 3,
+      "sha256": "fe86a2b78a72e6d765b85f46bde3e8558a8c2dc4b43a6ecef9182d2034b2b760",
+      "original_sha256": "fe86a2b78a72e6d765b85f46bde3e8558a8c2dc4b43a6ecef9182d2034b2b760",
+      "training_requests": 2000,
+      "prompt_sha": "c224abada9d9f27ce6eadc4fdbd729bdde6dcfe837c130b83a3896c39974bfa7",
+      "passes": 58364,
+      "selected": 3,
+      "epochs": 3,
+      "rate": 2.5e-05,
+      "decay": 0.06,
+      "development_passes_match": true
+    },
+    "training": {
+      "shards": 53,
+      "matching_shards": 53,
+      "manifest_sha256": "9333e2d832500137003a2970df861a7fd7797df08f149f78399e9d55866ffc59",
+      "training_requests": 2000,
+      "training_inputs_sha256": "c224abada9d9f27ce6eadc4fdbd729bdde6dcfe837c130b83a3896c39974bfa7"
+    },
+    "timings": {
+      "instructions": {"replies_and_paths_equal": 128, "http_equal": 128, "visible": 29556, "passes": 6980, "old_ms": 25153.93361405586, "rebuilt_ms": 24993.77605810878},
+      "math": {"replies_and_paths_equal": 192, "http_equal": 192, "visible": 24793, "passes": 2254, "old_ms": 9289.600439980859, "rebuilt_ms": 9236.935725668445}
+    },
+    "policy": "prompt_tiles4",
+    "source_sha256": ["8a474e4e111a33cefa304c90d50aba66721ff2ec16cc2be2d0f97f5be9a8cc3f","bafe62679ab58c41068cb543656240013bb448e758f47562c75227b10c138562","7c99429a269fd15c92b77031e4b8c109d4f152158cfe690031e9aa5bcb365756"]
+  },
+  "clean232-api": {
+    "trial_sha": "bafe62679ab58c41068cb543656240013bb448e758f47562c75227b10c138562",
+    "scope": "Real HTTP over a private Unix socket, one keep-alive client. Time client JSON serialization through parsed reply including scheduling, chat template, tokenizer, generation and API response. Exclude process startup, model preparation, external networking and storage.",
+    "groups": {
+      "instructions": {
+        "requests": 128,
+        "visible_tokens": 29556,
+        "http_tokens_s": 1176.7092312738132,
+        "generation_tokens_s": 1182.0338259132611,
+        "http_ms": 25117.504999943776,
+        "generation_ms": 25004.360579245258,
+        "median_overhead_ms": 0.8795674948487431,
+        "mean_overhead_ms": 0.8839407867071714,
+        "p95_overhead_ms": 1.0672956937924027,
+        "overhead_fraction": 0.004504604286881647
+      },
+      "math": {
+        "requests": 192,
+        "visible_tokens": 24793,
+        "http_tokens_s": 2634.9701963165103,
+        "generation_tokens_s": 2681.4527405376543,
+        "http_ms": 9409.21458415687,
+        "generation_ms": 9246.107389917597,
+        "median_overhead_ms": 0.8734209986869246,
+        "mean_overhead_ms": 0.8495166366628837,
+        "p95_overhead_ms": 0.9639499839977361,
+        "overhead_fraction": 0.017334836269321748
+      },
+      "all": {
+        "requests": 320,
+        "visible_tokens": 54349,
+        "http_tokens_s": 1574.1142122585952,
+        "generation_tokens_s": 1586.8104356685783,
+        "http_ms": 34526.71958410065,
+        "generation_ms": 34250.467969162855,
+        "median_overhead_ms": 0.8744524966459721,
+        "mean_overhead_ms": 0.8632862966805988,
+        "p95_overhead_ms": 1.0164500388782471,
+        "overhead_fraction": 0.008001096491802362
+      }
+    },
+    "backend": "nvfp4",
+    "server_load_seconds": 8.684739524003817,
+    "memory_after_load": {
+      "live_bytes": 19402021376,
+      "reserved_bytes": 21441282048,
+      "peak_live_bytes": 21386802176,
+      "peak_reserved_bytes": 23335010304,
+      "device_free_bytes": 11241717760,
+      "device_total_bytes": 33716174848
+    },
+    "policy": "prompt_tiles4"
+  }
+}

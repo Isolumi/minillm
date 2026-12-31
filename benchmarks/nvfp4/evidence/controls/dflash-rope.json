@@ -1,0 +1,127 @@
+{
+  "rotary223": {
+    "scope": "Calibration diagnostics for the TensorRT-LLM 1.3.0 control. Use the original Arbora BF16 weights. Only the export metadata changed. The unmodified and exploratory exports are excluded from the screening and the fresh competition.",
+    "issue": "The grouped-query drafter uses 128-dimensional heads. The source includes qk_rope_head_dim=64 for a different architecture. TensorRT-LLM gives this key priority over head_dim. Remove it only for grouped-query attention.",
+    "counters": "Separate native runs with CUDA graphs, first five pilot math prompts with at most 128 new tokens. Sum accepted_draft_tokens and divide by sum of per_pos_drafted[0]. These executor counts can include proposals after the stopping boundary. They need not sum to visible output tokens. Do not use these short diagnostic runs for throughput.",
+    "configs": {
+      "original": "bfd907930f3e728674b637d06f26d3e0e5ef1164731c2e66a9eb87ca23da82c4",
+      "before": "c21eb1811a0195af873ec13bfc4f2c798e4f46ae0f40740978a193ba46506a29",
+      "after": "6f2753886c7aedee39a51d0f984770c13a5e63eed0d8fa20f7ace79838f8a2b3"
+    },
+    "one_field_check": {
+      "declared_64": {
+        "totals": {"accepted_draft_tokens": 76, "drafted_tokens": 8190, "spec_verify_ct": 546, "output": 626},
+        "accepted_per_verification": 0.1391941391941392,
+        "samples": 5
+      },
+      "standard_128": {
+        "totals": {"accepted_draft_tokens": 545, "drafted_tokens": 1485, "spec_verify_ct": 99, "output": 626},
+        "accepted_per_verification": 5.505050505050505,
+        "samples": 5
+      }
+    },
+    "checks": {
+      "declared_64": {
+        "partial_keys": {"min": 0.999993, "max": 0.999994, "mean": 0.9999939000000001},
+        "kv_k": {"min": 0.274616, "max": 0.751368, "mean": 0.611013},
+        "kv_v": {"min": 0.999997, "max": 0.999998, "mean": 0.9999979},
+        "k": {"min": 0.999994, "max": 0.999995, "mean": 0.9999947},
+        "v": {"min": 0.999997, "max": 0.999998, "mean": 0.9999973000000001},
+        "conv0": {"min": 1.0, "max": 1.0, "mean": 1.0},
+        "post0": {"min": 1.0, "max": 1.0, "mean": 1.0},
+        "conv1": {"min": 1.0, "max": 1.0, "mean": 1.0},
+        "post1": {"min": 1.0, "max": 1.0, "mean": 1.0},
+        "mlp": {"min": 0.999995, "max": 0.999999, "mean": 0.9999969999999999},
+        "attn": {"min": 0.999995, "max": 1.0, "mean": 0.9999971000000001}
+      },
+      "standard_128": {
+        "partial_keys": {"min": 0.297253, "max": 0.746341, "mean": 0.6192135999999999},
+        "kv_k": {"min": 0.999994, "max": 0.999995, "mean": 0.9999941},
+        "kv_v": {"min": 0.999997, "max": 0.999998, "mean": 0.9999978},
+        "k": {"min": 0.999994, "max": 0.999995, "mean": 0.9999948999999999},
+        "v": {"min": 0.999997, "max": 0.999999, "mean": 0.9999975000000001},
+        "conv0": {"min": 1.0, "max": 1.0, "mean": 1.0},
+        "post0": {"min": 1.0, "max": 1.0, "mean": 1.0},
+        "conv1": {"min": 1.0, "max": 1.0, "mean": 1.0},
+        "post1": {"min": 1.0, "max": 1.0, "mean": 1.0},
+        "mlp": {"min": 0.999995, "max": 0.999999, "mean": 0.9999968000000001},
+        "attn": {"min": 0.999994, "max": 0.999999, "mean": 0.9999963000000001}
+      }
+    },
+    "checks_description": "Two instrumented 32-token traces per export. No CUDA graph capture. Recompute Qwen keys from the captured projected context and original draft K and normalization weights. Compare cosine similarity after applying rotation to 64 (partial_keys) or 128 (kv_k) dimensions. Also check V, the current block K/V, both convolutions, MLP and noncausal attention using the actual K/V cache. Min, max and mean are over 2 × 5 layers.",
+    "full_runs": {
+      "t_nv_kv16_dflash_arbora_head_nv4": {
+        "instructions": {
+          "raw_sha": "136f54a7fcdc913c42ed0e1f5b2a9a2932660951a9d4d44590d878e83ce159f9",
+          "requests": 128,
+          "accepted": 19561,
+          "guesses": 172920,
+          "rounds": 11528,
+          "visible": 31040,
+          "ms": 99773.85017907363,
+          "accepted_per_verification": 1.696825121443442,
+          "tokens_s": 311.1035601441616
+        },
+        "math": {
+          "raw_sha": "807f38d45af1ef45c231c28e606b545d12b97a7cfbb656fec08958efb4031e86",
+          "requests": 192,
+          "accepted": 23013,
+          "guesses": 66480,
+          "rounds": 4432,
+          "visible": 27434,
+          "ms": 40514.87763365731,
+          "accepted_per_verification": 5.192463898916968,
+          "tokens_s": 677.1339715761475
+        }
+      },
+      "t_nv_kv16_dflash_zeng_head_nv4": {
+        "instructions": {
+          "raw_sha": "1c80d322d6832740fa187f6a691ad5e8ded8b1bb04241f1523e9fb93d5a78862",
+          "requests": 128,
+          "accepted": 19968,
+          "guesses": 168570,
+          "rounds": 11238,
+          "visible": 31040,
+          "ms": 97143.56613214477,
+          "accepted_per_verification": 1.7768286171916712,
+          "tokens_s": 319.52707972215234
+        },
+        "math": {
+          "raw_sha": "3bc9a121e788013c16613160590d87fefc7746ebcce0f66f691b3a2dd2912dd6",
+          "requests": 192,
+          "accepted": 23920,
+          "guesses": 55515,
+          "rounds": 3701,
+          "visible": 27434,
+          "ms": 34230.398860701825,
+          "accepted_per_verification": 6.463118076195623,
+          "tokens_s": 801.451368172504
+        }
+      },
+      "t_nv_kv16_dflash_zlab_head_nv4": {
+        "instructions": {
+          "raw_sha": "b805109d40b689a03596d0d48a54d60c159214e063f19b6d4825329195741ca5",
+          "requests": 128,
+          "accepted": 17415,
+          "guesses": 209205,
+          "rounds": 13947,
+          "visible": 31142,
+          "ms": 114737.81725906883,
+          "accepted_per_verification": 1.2486556248655625,
+          "tokens_s": 271.4187941163623
+        },
+        "math": {
+          "raw_sha": "e8aae34868327d75c6ed8ef0c956081898784f6dc6dd5399aa7c37a1993883e5",
+          "requests": 192,
+          "accepted": 22135,
+          "guesses": 82185,
+          "rounds": 5479,
+          "visible": 27245,
+          "ms": 47166.553909133654,
+          "accepted_per_verification": 4.039970797590801,
+          "tokens_s": 577.6338897365172
+        }
+      }
+    }
+  }
+}

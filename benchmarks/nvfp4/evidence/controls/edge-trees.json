@@ -1,0 +1,102 @@
+{
+  "edge262": {
+    "scope": "Use the pinned NVIDIA NVFP4 Qwen3-8B target with its FP8 KV cache and 4-bit calibrated drafts on the RTX 5090. DFlash, Domino and JetSpec use the verification widths, branching factors and draft capacities from the Jetson Thor comparison. Check the same input IDs and greedy settings as other engines. Full timing covers 128 instructions and 192 math questions. File signatures document the local engine builds. Rebuilding on a different installation may change tactics or replies.",
+    "calibration": "24 development instructions and 36 development math inputs, disjoint from the timed requests.",
+    "reference": "https://github.com/NVIDIA/TensorRT-Edge-LLM/blob/main/docs/source/user_guide/tech_blogs/speculative-decoding-method-comparison.md",
+    "builds": {
+      "dflash_64": {
+        "verifier_rows": 64,
+        "draft_rows": 16,
+        "version": "0.12.2",
+        "kv": "fp8",
+        "file_sha256": {
+          "flat_dflash/config.json": "9834d608c9ca53d5548b415471ae9e8ebc9aab6cedfc2a7af95b6bd097373102",
+          "flat_dflash/model.safetensors": "c702878094f38ad5843e6ac40b327720b3147ffbf669a5d9ca1974865ca6c080",
+          "edwork/draft_dflash/config.json": "9834d608c9ca53d5548b415471ae9e8ebc9aab6cedfc2a7af95b6bd097373102",
+          "edwork/draft_dflash/model.safetensors": "f59f086cc05c809ce5dbe4633fc1530fca90fe0d845200287a85e2d29c033f0b",
+          "edwork/draft_dflash/hf_quant_config.json": "6de97cae482c3840ada0f330704ecf46f71cadf1152a2bad5e07ea96536d0429",
+          "edwork/rebuild262/dflash_64/base_config.json": "56bc861b716e67a8eb7a6ad0fffe63637649e2a01d83efeae52f20cc8592a5a8",
+          "edwork/rebuild262/dflash_64/draft_config.json": "917babe728b6c7f6ee26e313ccd5d293a9dfdb52d3a5a28f9f5820abf52e755b",
+          "edwork/rebuild262/dflash_64/spec_base.engine": "12c5b8c7bd612176b176d7f6df46fdb0e158d4e98f9dd3b47f426b644fe6867e",
+          "edwork/rebuild262/dflash_64/spec_draft.engine": "e7dd04e7bb7198f419008c43f8815bca49b3ce119f75694c5df59f853ef7ff4e"
+        },
+        "results": {
+          "edge_dflash_64_64-8-0": {
+            "tokens_s": 500.1152312306475,
+            "instructions_s": 379.8587355399571,
+            "math_s": 766.8196276868907,
+            "launches": 1,
+            "draft_revision": "9b41424b7109f9c5413454f481b09a82b85333f4",
+            "target_revision": "ccd10a893cbca613259517c3efe08e151ddf2b8e",
+            "top_k": 8,
+            "requests": 320,
+            "pilot_requests_in_screen": 0,
+            "same_as_pilot": 0
+          }
+        }
+      },
+      "domino_60": {
+        "verifier_rows": 60,
+        "draft_rows": 60,
+        "version": "0.12.2",
+        "kv": "fp8",
+        "file_sha256": {
+          "flat_domino/config.json": "8c4cd558cfa16fc1f88004b7ecad66cb6c61491a64a36392d16aafaeb84e3857",
+          "flat_domino/model.safetensors": "433c6cf7662d96d1dc16fe822925ca34abe37c50499615eedc7917975e87e11d",
+          "edwork/draft_domino/config.json": "8c4cd558cfa16fc1f88004b7ecad66cb6c61491a64a36392d16aafaeb84e3857",
+          "edwork/draft_domino/model.safetensors": "9e2b4eccc51abf399713bab5f875966503ebbf97fd7da91681ef6c8edddbbf2f",
+          "edwork/draft_domino/hf_quant_config.json": "6de97cae482c3840ada0f330704ecf46f71cadf1152a2bad5e07ea96536d0429",
+          "edwork/rebuild262/domino_60/base_config.json": "d9142bc9574a88f988a2ac063326eb8063f3f6c9307828ff32b65dd0ec61f79e",
+          "edwork/rebuild262/domino_60/draft_config.json": "f253dc0459a523e527ebd808b5bdfa34a61abd6aa27cd328bad03e22d397fd7f",
+          "edwork/rebuild262/domino_60/spec_base.engine": "44ce478406ba9cf55a78b5c12786bdefc8195b336667a9dc27c64fc035d83fe8",
+          "edwork/rebuild262/domino_60/spec_draft.engine": "1fd46dc24beb03ba29f045639fc2f5002e2ac962d8863c961f7e15453f4dd508"
+        },
+        "results": {
+          "edge_domino_60_60-4-0": {
+            "tokens_s": 546.4965760478617,
+            "instructions_s": 406.64212383744734,
+            "math_s": 896.0512597506099,
+            "launches": 1,
+            "draft_revision": "9a2c3213cbe7b0718805aa92ab1e1404ee028a90",
+            "target_revision": "ccd10a893cbca613259517c3efe08e151ddf2b8e",
+            "top_k": 4,
+            "requests": 320,
+            "pilot_requests_in_screen": 0,
+            "same_as_pilot": 0
+          }
+        }
+      },
+      "jetspec_64": {
+        "verifier_rows": 64,
+        "draft_rows": 128,
+        "version": "0.12.2",
+        "kv": "fp8",
+        "file_sha256": {
+          "flat_jetspec/config.json": "e4c5f9da812f74e3a082672d93c124c5d1af0c68830be439dad9a18ccc991ee8",
+          "flat_jetspec/model.safetensors": "0feecf8b58f2f3be17b0f0253477624ad911dddc0857df55d1ab3ed54166603f",
+          "edwork/draft_jetspec/config.json": "e4c5f9da812f74e3a082672d93c124c5d1af0c68830be439dad9a18ccc991ee8",
+          "edwork/draft_jetspec/model.safetensors": "b24bfe176a5d3ca0b50b81f33b5ec5f89246aaaeeb2bb37f4d60ee1142ce3776",
+          "edwork/draft_jetspec/hf_quant_config.json": "6de97cae482c3840ada0f330704ecf46f71cadf1152a2bad5e07ea96536d0429",
+          "edwork/rebuild262/jetspec_64/base_config.json": "10de0332cc2c011690f7663743108bcd16c3c654c74f9e29947eb7716dbac049",
+          "edwork/rebuild262/jetspec_64/draft_config.json": "65e285b2bdedebb3c621a80123cc9b55667c36cb75dece3019443b45a5f97059",
+          "edwork/rebuild262/jetspec_64/spec_base.engine": "7e4d4eae71890112ce5fc3d3c1822b1e0267d56170ab60d4141985efed7cc877",
+          "edwork/rebuild262/jetspec_64/spec_draft.engine": "45c6c30f9b9f8d68f2005f4e8a30df589dff85ab045de5c67a8cc41dbbfd5d39"
+        },
+        "results": {
+          "edge_jetspec_64_64-8-0": {
+            "tokens_s": 500.60741866321274,
+            "instructions_s": 397.11865993908964,
+            "math_s": 711.6777235987496,
+            "launches": 1,
+            "draft_revision": "020a198caefde24a2891ad827cba7fb977ccdc36",
+            "target_revision": "ccd10a893cbca613259517c3efe08e151ddf2b8e",
+            "top_k": 8,
+            "requests": 320,
+            "pilot_requests_in_screen": 0,
+            "same_as_pilot": 0
+          }
+        }
+      }
+    }
+  }
+}

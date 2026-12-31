@@ -1,0 +1,118 @@
+{
+  "grad158-summary": {
+    "method": "Compare the hand-coded gradient for cumulative path cost with autograd on variable-length synthetic teacher paths. Double precision, random seed 5177.",
+    "checks": [
+      {"depth": 1, "fraction": 0.0, "max_abs_difference": 5.551115123125783e-17},
+      {"depth": 1, "fraction": 0.2, "max_abs_difference": 4.40955644220864e-09},
+      {"depth": 1, "fraction": 1.0, "max_abs_difference": 5.551115123125783e-17},
+      {"depth": 10, "fraction": 0.0, "max_abs_difference": 2.0816681711721685e-17},
+      {"depth": 10, "fraction": 0.2, "max_abs_difference": 2.150066499839731e-09},
+      {"depth": 10, "fraction": 1.0, "max_abs_difference": 8.326672684688674e-17},
+      {"depth": 15, "fraction": 0.0, "max_abs_difference": 2.0816681711721685e-17},
+      {"depth": 15, "fraction": 0.2, "max_abs_difference": 1.0940955676164155e-09},
+      {"depth": 15, "fraction": 1.0, "max_abs_difference": 1.6653345369377348e-16}
+    ]
+  },
+  "paths158": {
+    "method": "Training uses the same first 2,000 disjoint prompts and the frozen Qwen decoder. Each epoch is evaluated on 80 development prompts. Only the separate live comparisons measure the effect on acceptance and speed. Unless stated otherwise, history is teacher-forced prefix loss and top-1 counts.",
+    "checkpoints": {
+      "cuts174": {
+        "0_0_25_0_3": {
+          "training": 2000,
+          "prompt_sha": "c224abada9d9f27ce6eadc4fdbd729bdde6dcfe837c130b83a3896c39974bfa7",
+          "epochs": 3,
+          "rate": 2.4999999999999998e-05,
+          "shift": 0.0,
+          "E4M3": false,
+          "warm": false,
+          "baseline": {"count": 13629, "correct": 9974, "mean_loss": 1.1966338157653809},
+          "history": [
+            {"count": 13629, "correct": 9954, "mean_loss": 1.2058652639389038, "shifted": 0},
+            {"count": 13629, "correct": 9969, "mean_loss": 1.1980303525924683, "shifted": 0},
+            {"count": 13629, "correct": 9985, "mean_loss": 1.1989939212799072, "shifted": 0}
+          ],
+          "selected": 2,
+          "passes": 54003,
+          "signature": "8dc70369ce5aec709bdb9fe93cd06edd5a48d0df89d4d2a8bb6db95c0d7d4145"
+        },
+        "1_0_25_0_3": {
+          "training": 2000,
+          "prompt_sha": "c224abada9d9f27ce6eadc4fdbd729bdde6dcfe837c130b83a3896c39974bfa7",
+          "epochs": 3,
+          "rate": 2.4999999999999998e-05,
+          "shift": 0.0,
+          "E4M3": true,
+          "warm": false,
+          "baseline": {"count": 13629, "correct": 9974, "mean_loss": 1.1966338157653809},
+          "history": [
+            {"count": 13629, "correct": 9963, "mean_loss": 1.2087980508804321, "shifted": 0},
+            {"count": 13629, "correct": 9975, "mean_loss": 1.198061227798462, "shifted": 0},
+            {"count": 13629, "correct": 9991, "mean_loss": 1.1958287954330444, "shifted": 0}
+          ],
+          "selected": 3,
+          "passes": 54003,
+          "signature": "4515ad7e7b426d7a0db4e96d60e6eb2bf1b8571dabdd87f24dc26f90514412dc"
+        },
+        "1_0_25_55_3": {
+          "training": 2000,
+          "prompt_sha": "c224abada9d9f27ce6eadc4fdbd729bdde6dcfe837c130b83a3896c39974bfa7",
+          "epochs": 3,
+          "rate": 2.4999999999999998e-05,
+          "shift": 0.55,
+          "E4M3": true,
+          "warm": false,
+          "baseline": {"count": 13629, "correct": 9974, "mean_loss": 1.1966338157653809},
+          "history": [
+            {"count": 13629, "correct": 9962, "mean_loss": 1.2107661962509155, "shifted": 21114},
+            {"count": 13629, "correct": 9986, "mean_loss": 1.2030867338180542, "shifted": 21305},
+            {"count": 13629, "correct": 9967, "mean_loss": 1.1996934413909912, "shifted": 21111}
+          ],
+          "selected": 3,
+          "passes": 54003,
+          "signature": "64c1d7b46d401fafa2eef4f855981aecc2574ddb4b0da7cd56c06b13dc944e0c"
+        },
+        "1_1_12_0_2": {
+          "training": 2000,
+          "prompt_sha": "c224abada9d9f27ce6eadc4fdbd729bdde6dcfe837c130b83a3896c39974bfa7",
+          "epochs": 2,
+          "rate": 1.2e-05,
+          "shift": 0.0,
+          "E4M3": true,
+          "warm": true,
+          "baseline": {"count": 13629, "correct": 9974, "mean_loss": 1.1966338157653809},
+          "history": [
+            {"count": 13629, "correct": 9970, "mean_loss": 1.1934282779693604, "shifted": 0},
+            {"count": 13629, "correct": 9988, "mean_loss": 1.1934669017791748, "shifted": 0}
+          ],
+          "selected": 1,
+          "passes": 54003,
+          "signature": "0993cb0c30f07ad00d7f4ef28c3dad9c3ab73084c0974146493a13767e8f57c9"
+        },
+        "1_1_16_55_2": {
+          "training": 2000,
+          "prompt_sha": "c224abada9d9f27ce6eadc4fdbd729bdde6dcfe837c130b83a3896c39974bfa7",
+          "epochs": 2,
+          "rate": 1.6e-05,
+          "shift": 0.55,
+          "E4M3": true,
+          "warm": true,
+          "baseline": {"count": 13629, "correct": 9974, "mean_loss": 1.1966338157653809},
+          "history": [
+            {"count": 13629, "correct": 9987, "mean_loss": 1.194623589515686, "shifted": 21114},
+            {"count": 13629, "correct": 9959, "mean_loss": 1.1963930130004883, "shifted": 21305}
+          ],
+          "selected": 1,
+          "passes": 54003,
+          "signature": "6253d46f2b3b1a434d1f6446b3fe18b8045d5e1c88fe8cbd26f9d6d7b60a71dc"
+        }
+      }
+    },
+    "new_launches": {
+      "data_sha256": "481d225663201a13acc2d003095fe064168afb6ca41ff27f1caa4034b81fbf53",
+      "train": {"requests": 2000, "old_passes": 58364, "new_passes": 54003, "intersection": 32274, "same_path": 24, "changed_answers": 0, "shards": 50, "same_cache": 50},
+      "dev_instructions": {"requests": 32, "old_passes": 2016, "new_passes": 1953, "intersection": 1342, "same_path": 0, "changed_answers": 0, "shards": 1, "same_cache": 1},
+      "dev_math": {"requests": 48, "old_passes": 633, "new_passes": 615, "intersection": 298, "same_path": 0, "changed_answers": 0, "shards": 2, "same_cache": 2},
+      "method": "Compare the set of recorded pass starts on each reply to lean4. Intersection counts positions at the same reply offset. The same cache check requires the entire shard to match. Training uses fresh retimed4 caches only."
+    }
+  }
+}

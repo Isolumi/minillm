@@ -1,0 +1,122 @@
+{
+  "serve193": {
+    "trial_sha": "8a474e4e111a33cefa304c90d50aba66721ff2ec16cc2be2d0f97f5be9a8cc3f",
+    "scope": "Real HTTP over a private Unix socket, one keep-alive client. Time client JSON serialization through parsed reply including scheduling, chat template, tokenizer, generation and API response. Exclude process startup, model preparation, external networking and storage.",
+    "groups": {
+      "instructions": {
+        "requests": 128,
+        "visible_tokens": 29556,
+        "http_tokens_s": 1168.9115715523292,
+        "generation_tokens_s": 1174.0845069943955,
+        "http_ms": 25285.06066609407,
+        "generation_ms": 25173.65643096855,
+        "median_overhead_ms": 0.8701144834049046,
+        "mean_overhead_ms": 0.8703455869181198,
+        "p95_overhead_ms": 1.1225446869502775,
+        "overhead_fraction": 0.004405931098868453
+      },
+      "math": {
+        "requests": 192,
+        "visible_tokens": 24793,
+        "http_tokens_s": 2608.59550989254,
+        "generation_tokens_s": 2659.4668808011456,
+        "http_ms": 9504.348185058916,
+        "generation_ms": 9322.545123228338,
+        "median_overhead_ms": 0.9175539889838547,
+        "mean_overhead_ms": 0.9468909470342624,
+        "p95_overhead_ms": 1.2494632712332532,
+        "overhead_fraction": 0.019128409259708892
+      },
+      "all": {
+        "requests": 320,
+        "visible_tokens": 54349,
+        "http_tokens_s": 1562.2283273778241,
+        "generation_tokens_s": 1575.5067964399627,
+        "http_ms": 34789.408851152984,
+        "generation_ms": 34496.20155419689,
+        "median_overhead_ms": 0.8944360160967335,
+        "mean_overhead_ms": 0.9162728029878053,
+        "p95_overhead_ms": 1.2314094623434357,
+        "overhead_fraction": 0.008428062063675459
+      }
+    },
+    "backend": "nvfp4",
+    "server_load_seconds": 12.007511222007452,
+    "memory_after_load": {
+      "live_bytes": 19406427136,
+      "reserved_bytes": 21967667200,
+      "peak_live_bytes": 24391112192,
+      "peak_reserved_bytes": 24758976512,
+      "device_free_bytes": 10715332608,
+      "device_total_bytes": 33716174848
+    },
+    "policy": "prompt_tiles4"
+  },
+  "http193": {
+    "scope": "Actual loopback TCP server. One launch timed to readiness, including Python imports. Test its health, model ID, token limits, stored history, serialized generation and shutdown. Output text is not included.",
+    "ready_seconds": 13.427050202997634,
+    "repeated_client_requests": 12,
+    "different_queries": 4,
+    "threads": 4,
+    "matched": 12,
+    "capped": true,
+    "stopped": true,
+    "history": true,
+    "rejected_oversize": true,
+    "recovered": true,
+    "clean_shutdown": true
+  },
+  "final-api": {
+    "trial_sha": "1cb25b8b4673e6f46ebbe90c946db74a528b3fa01dc5077ca1fb42b1890b9432",
+    "scope": "Real HTTP over a private Unix socket, one keep-alive client. Time client JSON serialization through parsed reply including scheduling, chat template, tokenizer, generation and API response. Exclude process startup, model preparation, external networking and storage.",
+    "groups": {
+      "instructions": {
+        "requests": 128,
+        "visible_tokens": 29556,
+        "http_tokens_s": 1177.306904928635,
+        "generation_tokens_s": 1182.293024559863,
+        "http_ms": 25104.753804014763,
+        "generation_ms": 24998.87877711444,
+        "median_overhead_ms": 0.8024260023375973,
+        "mean_overhead_ms": 0.8271486476587597,
+        "p95_overhead_ms": 1.0513247849303298,
+        "overhead_fraction": 0.004217329822345825
+      },
+      "math": {
+        "requests": 192,
+        "visible_tokens": 24793,
+        "http_tokens_s": 2636.5258251006894,
+        "generation_tokens_s": 2681.650213058238,
+        "http_ms": 9403.662867232924,
+        "generation_ms": 9245.426521054469,
+        "median_overhead_ms": 0.8440005185548216,
+        "mean_overhead_ms": 0.8241476363461212,
+        "p95_overhead_ms": 0.9647285376559012,
+        "overhead_fraction": 0.016827096889003756
+      },
+      "all": {
+        "requests": 320,
+        "visible_tokens": 54349,
+        "http_tokens_s": 1574.9491064098409,
+        "generation_tokens_s": 1587.0960011241962,
+        "http_ms": 34508.41667124769,
+        "generation_ms": 34244.30529816891,
+        "median_overhead_ms": 0.8241419855039567,
+        "mean_overhead_ms": 0.8253480408711766,
+        "p95_overhead_ms": 1.0213322297204286,
+        "overhead_fraction": 0.007653534950470021
+      }
+    },
+    "backend": "nvfp4",
+    "server_load_seconds": 8.502242253016448,
+    "memory_after_load": {
+      "live_bytes": 19402021376,
+      "reserved_bytes": 21441282048,
+      "peak_live_bytes": 21386802176,
+      "peak_reserved_bytes": 23335010304,
+      "device_free_bytes": 11241717760,
+      "device_total_bytes": 33716174848
+    },
+    "policy": "prompt_tiles4"
+  }
+}

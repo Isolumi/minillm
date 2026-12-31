@@ -2,6 +2,41 @@
 
 Run from the repository root in Bash on an idle RTX 5090. Use the [project environment and pinned Qwen3-8B checkpoint](../../README.md#run), CUDA 13 with `nvcc`, and an SM120a build. Treat each output path as a new trial. Raw replies, fitted tensors and binaries belong under the ignored `benchmarks/runs/` directory.
 
+## Check the frozen comparison
+
+From the repository root, recompute the primary rates without a GPU or a model download. The first command needs only Python. The other two use NumPy.
+
+```bash
+samples=benchmarks/nvfp4/evidence/samples.json
+python3 benchmarks/nvfp4/comparison/samples.py "$samples"
+.venv/bin/python -m benchmarks.nvfp4.comparison.audit "$samples"
+.venv/bin/python -m benchmarks.nvfp4.comparison.mix "$samples"
+```
+
+Compare those outputs with [the paired analysis](evidence/analysis.json) and [the workload mix check](evidence/mix.json). Within each request, equal answer numbers mean identical token IDs and the same stop. The FP16 response is always number zero. Each request starts its own numbering. The public samples let you check the arithmetic and intervals. To grade the text again, regenerate the replies locally.
+
+To repeat MiniLLM's primary run after [setup](#prepare-a-local-server), stop the server and use the same working directories as the setup script. Each process writes a new result file.
+
+```bash
+fork=${MINILLM_FORK_WORK:-benchmarks/runs/forktree}
+tree=${MINILLM_PCTREE_WORK:-benchmarks/runs/pctree}
+work=${MINILLM_NVFP4_WORK:-benchmarks/runs/nvfp4}
+export PYTHONPATH="$fork/deps:$PWD" OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1
+export TOKENIZERS_PARALLELISM=false MINILLM_PCTREE_WORK="$tree" MINILLM_NVFP4_WORK="$work"
+paths=(--model "${MINILLM_MODEL_PATH:-models/qwen3-8b}" --fork "$fork" --pctree "$tree" --work "$work")
+trial=$(mktemp -d "$work/validation-XXXXXXXX")
+for launch in 1 2; do
+    .venv/bin/python -m benchmarks.nvfp4.benchmark "${paths[@]}" \
+        --policies prompt_tiles4 --suite fresh --out "$trial/launch-$launch.json"
+done
+.venv/bin/python -m benchmarks.nvfp4.causal "${paths[@]}" \
+    --policy prompt_tiles4 "$trial/launch-1.json" --out "$trial/causal.json"
+```
+
+For the full comparison, follow the [launch order](holdout.json) instead of running MiniLLM twice in succession. Start with MiniLLM, run the eight competitors, then reverse the order. Use each engine's frozen settings and give every engine the same three groups, `fresh_instructions`, `fresh_math` and `extra_math`. [Grade the results separately](#grade-separately). Keep the other benchmarks outside the timed comparison. Once you’ve used these prompts to guide a change, a new independent test needs new prompts.
+
+For the later WikiText comparison, see the [evaluation method](../quality5090/METHOD.md). The [supplementary scores](../quality5090/README.md) use the same frozen generation timings. The extra instrumentation runs separately.
+
 ## Prepare a local server
 
 For just the accelerated server, use the [setup script](../../scripts/prepare_5090.sh). Start from the pinned Qwen checkpoint and project environment. Run the GPU stages with the server stopped.

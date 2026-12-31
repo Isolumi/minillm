@@ -1,0 +1,140 @@
+{
+  "local283": {
+    "scope": "All variants start with the same quantized four-bit model. Replace only the named feed-forward down projections with a separate regression fit. Compare to the same FP16 teacher on 4,556 exploratory decisions across 20 continuations. The 60 fit examples are separate.",
+    "fit": "Use 16-channel ridge correction with rounded activations before fitting the four-bit weights. The all fit retains all positions. The trim fit excludes out-of-range activations from the regression step only. Compare both against the original four-bit fit. Inputs, prefill, hidden state positions and all other weights stay fixed.",
+    "indices": "Layer numbers in the run names start at 1. layer7 is 6.down in the zero-based range file and layer17 is 16.down. both changes those two down projections. except7 and except_both update all other down projections. all at the end means all 36 down projections.",
+    "trials": {
+      "base": {
+        "n": 4556,
+        "agreed": 4215,
+        "dense_missed": 1,
+        "agree_dense": 4215,
+        "agree": 0.925153643546971,
+        "gap": 0.048807550221681595,
+        "kl": 0.04456170275807381,
+        "kl95": 0.21384675800800323
+      },
+      "4_all_16-100_all": {
+        "n": 4556,
+        "agreed": 358,
+        "dense_missed": 0,
+        "agree_dense": 358,
+        "agree": 0.07857769973661106,
+        "gap": 23.941818237304688,
+        "kl": 7.268619060516357,
+        "kl95": 14.10589599609375
+      },
+      "4_all_16-100_layer7": {
+        "n": 4556,
+        "agreed": 421,
+        "dense_missed": 1,
+        "agree_dense": 421,
+        "agree": 0.09240561896400351,
+        "gap": 23.294912338256836,
+        "kl": 8.319957733154297,
+        "kl95": 17.82911491394043
+      },
+      "4_all_16-100_layer17": {
+        "n": 4556,
+        "agreed": 4243,
+        "dense_missed": 2,
+        "agree_dense": 4245,
+        "agree": 0.9312993854258121,
+        "gap": 0.04521853104233742,
+        "kl": 0.0457708016037941,
+        "kl95": 0.2255859225988388
+      },
+      "4_all_16-100_both": {
+        "n": 4556,
+        "agreed": 341,
+        "dense_missed": 2,
+        "agree_dense": 341,
+        "agree": 0.07484635645302898,
+        "gap": 24.108844757080078,
+        "kl": 7.223909854888916,
+        "kl95": 13.938995361328125
+      },
+      "4_all_16-100_except7": {
+        "n": 4556,
+        "agreed": 4225,
+        "dense_missed": 0,
+        "agree_dense": 4225,
+        "agree": 0.9273485513608428,
+        "gap": 0.04738771915435791,
+        "kl": 0.046841926872730255,
+        "kl95": 0.22485077381134033
+      },
+      "4_all_16-100_except_both": {
+        "n": 4556,
+        "agreed": 4250,
+        "dense_missed": 0,
+        "agree_dense": 4250,
+        "agree": 0.9328358208955224,
+        "gap": 0.04457549378275871,
+        "kl": 0.04736446961760521,
+        "kl95": 0.23252862691879272
+      },
+      "4_trim_16-100_all": {
+        "n": 4556,
+        "agreed": 4219,
+        "dense_missed": 2,
+        "agree_dense": 4219,
+        "agree": 0.9260316066725197,
+        "gap": 0.051630064845085144,
+        "kl": 0.04738688841462135,
+        "kl95": 0.22989612817764282
+      },
+      "4_trim_16-100_layer7": {
+        "n": 4556,
+        "agreed": 4265,
+        "dense_missed": 1,
+        "agree_dense": 4266,
+        "agree": 0.9361281826163301,
+        "gap": 0.03896132856607437,
+        "kl": 0.045274049043655396,
+        "kl95": 0.2196463942527771
+      },
+      "4_trim_16-100_layer17": {
+        "n": 4556,
+        "agreed": 4245,
+        "dense_missed": 0,
+        "agree_dense": 4245,
+        "agree": 0.9317383669885865,
+        "gap": 0.04962892457842827,
+        "kl": 0.04498564824461937,
+        "kl95": 0.2205897867679596
+      },
+      "4_trim_16-100_both": {
+        "n": 4556,
+        "agreed": 4242,
+        "dense_missed": 2,
+        "agree_dense": 4242,
+        "agree": 0.931079894644425,
+        "gap": 0.04613593593239784,
+        "kl": 0.04617546871304512,
+        "kl95": 0.22356535494327545
+      },
+      "4_trim_16-100_except7": {
+        "n": 4556,
+        "agreed": 4213,
+        "dense_missed": 1,
+        "agree_dense": 4214,
+        "agree": 0.9247146619841967,
+        "gap": 0.05388327315449715,
+        "kl": 0.04858100041747093,
+        "kl95": 0.22350214421749115
+      },
+      "4_trim_16-100_except_both": {
+        "n": 4556,
+        "agreed": 4215,
+        "dense_missed": 1,
+        "agree_dense": 4216,
+        "agree": 0.925153643546971,
+        "gap": 0.053866125643253326,
+        "kl": 0.048133812844753265,
+        "kl95": 0.23058126866817474
+      }
+    },
+    "source_sha256": "d6e6ac63bc0f3b29dcfe335444ccc2cb3f32ccd016dc370e4774328cc47a388d"
+  }
+}

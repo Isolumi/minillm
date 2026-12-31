@@ -1,17 +1,55 @@
 # Batch-one Qwen3-8B on one RTX 5090
 
-Can MiniLLM generate twice as many visible tokens per second as the fastest competing runtime we measured, while preserving answer quality?
+The frozen four-bit MiniLLM engine produced **1,526 visible tokens/s** on 563 held-out requests. vLLM was fastest among the eight competitors at **675 tokens/s**. That gives **2.26×** throughput with a 95% paired interval of **2.21–2.31×**. The speed target held on this mix. Quality changed with the task, and only 98 of 1,144 full replies matched the original FP16 model.
 
-The [frozen comparison](holdout.json) records the code revision, library hashes, model fits, prompts by hash, competitor settings and scoring rules before validation. The primary engine is [`prompt_tiles4`](runtime.py). DSpine proposes tokens and a four-bit Qwen verifier checks a tree of 32 positions. We also froze two [three-bit MLPs](diagnostics/three.md) that ran faster during screening. We’ll report them separately and keep the primary choice fixed.
+[Speed and quality by engine](../quality5090/README.md) · [Raw measurements and audits](evidence/README.md) · [Run the server](REPRODUCE.md#prepare-a-local-server) · [Reproduce the comparison](REPRODUCE.md#check-the-frozen-comparison) · [Future work](NEXT.md)
 
-## How to read the comparison
+## What we froze
 
-- **Speed.** Time 225 new IFEval instructions and 338 new GSM8K problems from formatted IDs to completion. Divide total visible output tokens by total wall time. Include prefill, copies, synchronization and the last pass. Use greedy decoding with thinking off, a 512-token output limit and a fresh logical cache per request.
-- **Competitors.** Pick one configuration per runtime family on the screening set. Repeat the validation in reverse launch order. If replies, stops or recorded paths change, retain that engine’s first complete run and report the repeat separately. Recompute the fastest competitor in every paired bootstrap sample.
-- **Quality.** Compare strict instruction grades and final numeric answers with the original FP16 model. Another 581 math problems contribute to quality only. Count exact replies including the stop ID separately. Similar task scores cannot establish identical behavior.
-- **Other workloads.** Report SPEED-Bench, HumanEval and SQuAD separately. Keep those prompts out of configuration selection and the primary speed ratio.
+[The lock](holdout.json) was committed at `2ba56ae` before generating any held-out replies. It identifies the engine source at `66cd670`, binary and calibration hashes, prompt digests, scoring rules and a representative for each competing runtime. The fastest configurations we found during screening define this comparison. Other builds, settings, hardware and workloads can change the ranking.
 
-[Set up the local server](REPRODUCE.md#prepare-a-local-server) or [reproduce the measurements](REPRODUCE.md).
+The primary [`prompt_tiles4` engine](runtime.py) uses an FP8 prompt pass. DSpine proposes a tree of 32 positions and a four-bit Qwen3-8B verifier checks them. We also froze two [three-bit MLP variants](diagnostics/three.md). Only the gate, up and down weights in the 36 decode layers change. The two variants are secondary comparisons. We kept the primary choice fixed after seeing the results.
+
+| Decoder | Visible tokens/s | Ratio to vLLM | Correct answers/s | Strict IFEval / 225 | GSM8K / 919 | Exact FP16 replies / 1,144 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| FP16 reference | 90 | 0.13× | 0.38 | 165 | 845 | 1,144 |
+| vLLM with XPress | 675 | 1.00× | 2.72 | 166 | 777 | 29 |
+| MiniLLM four-bit | 1,526 | 2.26× | 6.63 | 175 | 831 | 98 |
+| MiniLLM three-bit, dual table | 1,704 | 2.52× | 7.38 | 173 | 839 | 79 |
+| MiniLLM three-bit, fixed table | 1,670 | 2.47× | 7.41 | 178 | 828 | 68 |
+
+The [primary results](evidence/study.json) and [secondary comparisons](evidence/secondary-panel.json) use the same inputs. Each engine generated its own replies. SGLang led the competitors on correct answers per second at 2.78. MiniLLM's four-bit result was **2.38×** that rate, with a 95% interval of 2.28–2.48×.
+
+### Timing and quality
+
+- **Time the complete request.** Start with formatted token IDs and finish when the reply is ready. Include prefill, copies, synchronization and the last pass. Divide total visible tokens by total wall time. The four-bit run generated 110,243 tokens in 72.24 seconds. vLLM generated 111,246 in 164.79 seconds. These are warm, single-request engine timings. They exclude HTTP transport, tokenization and detokenization.
+- **Hold the workload constant.** Use one RTX 5090, batch one, greedy decoding, thinking disabled, 1,152 context positions, at most 512 new tokens and a fresh logical cache per request. Time 225 new IFEval instructions and 338 new GSM8K problems. Grade another 581 math problems without including them in the speed metrics. Compare the complete output IDs and terminal decision separately.
+- **Repeat in reverse order.** The two four-bit launches delivered 1,526.5 and 1,525.6 tokens/s. We averaged request times for matching repeats. ExLlamaV3 changed 109 of 1,144 replies, so we retained its first complete launch under the frozen rule. [The repeat analysis](evidence/study.json) records both outcomes.
+- **Recompute the fastest rival.** Each of 10,000 paired bootstrap draws resamples whole requests within each timed task. SGLang led on instructions, where the four-bit ratio was 2.22×. vLLM led on math, where it was 2.12×. The two additional [predeclared XPress settings](evidence/other-xpress-settings.json) reached 669 and 670 tokens/s on the combined mix.
+
+The [paired task grades](evidence/study.json) put the four-bit model 4.44 percentage points above FP16 on strict instruction following and 1.52 points below on math. Their 95% intervals were +0.89 to +8.44 and −3.05 to 0.00 points, respectively. There was no prespecified quality-equivalence margin.
+
+On [261,632 WikiText predictions](../quality5090/README.md), four-bit MiniLLM reached 52.81% accuracy compared with 52.18% for vLLM and 53.67% for FP16. The dual-table and fixed-table variants reached 52.08% and 51.86%. The comparison includes perplexity, KL divergence and agreement with FP16 for all eight competitors. MiniLLM and tqLLM need a separate full-head readout for perplexity and KL.
+
+### Why the speedup held
+
+MiniLLM advanced **5.60 decisions per verifier pass** compared with **3.80** for vLLM. Total request time divided by verifier calls was **3.67 ms** versus **5.64 ms**, including each request's share of prefill. Both factors contributed to the [measured ratio](evidence/costs/fresh.json). In a separate [GPU replay](evidence/costs/phases.json), verification took 2.87 ms of the 3.46 ms decode pass.
+
+[The causal replay](evidence/costs/precision.json) reproduced all 188,924 four-bit decisions on 1,144 held-out requests, including stops. The corresponding replays passed for all 188,829 dual-table and 186,742 fixed-table decisions. This checks the speculative path against its own numerical target. Replacing the four-bit decoder's shortlist with a full FP16 vocabulary projection of the same hidden states changed 37 decisions. The prompt cache check matched on all 1,144 requests.
+
+## Where the result changes
+
+The [transfer workloads](evidence/transfer.json) use 2,474 additional disjoint requests. They run once per engine, separately from the primary speed claim.
+
+| Workload | MiniLLM four-bit | Fastest competitor | Speed ratio | Quality check |
+| --- | ---: | ---: | ---: | --- |
+| SPEED-Bench, 249 first turns | 1,544 | SGLang 733 | 2.11× | 0 complete replies identical to FP16. No task grade. |
+| HumanEval, 164 functions | 3,944 | vLLM 1,734 | 2.27× | 133 tests passed, vLLM 135, FP16 140 |
+| SQuAD, 2,061 short answers | 423 | vLLM 355 | 1.19× | 1,546 exact answers, vLLM 1,595, FP16 1,511 |
+
+Rates are visible tokens/s. On SPEED-Bench, the multilingual and retrieval subsets reached 1.73× and 1.86×. On the [separate output-limit check](evidence/context/length.json), one-token requests reached 1.31× vLLM. An 8,188-token synthetic lookup took 369 ms for a one-token response against vLLM's 221 ms. Prompt processing can dominate short answers.
+
+SGLang saved the complete SPEED-Bench group, then its idle check reported 59 unaccounted KV slots. We kept the original file, verified its digest, and reran only the unstarted HumanEval and SQuAD groups in a fresh process with the same settings. Both completed. The scheduler failure remains a reliability caveat.
 
 ## Why we started with the verifier
 

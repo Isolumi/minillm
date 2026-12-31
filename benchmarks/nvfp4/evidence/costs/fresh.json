@@ -1,0 +1,57 @@
+{
+  "candidate": "prompt_tiles4",
+  "profile_trial_sha": "f09d716dd24c37d7e3813a261c71f68e22fe61f6ac622bbe5190a04e8509d36e",
+  "cohort": "fresh",
+  "scope": "Fresh workload, amortized wall time including prefill. Ratios multiply.",
+  "sensitivity_note": "Estimates at fixed replies and pass counts. The last three rows are subsets of verify. The fractions use phase and kernel replays, not direct wall measurements.",
+  "sensitivity": {
+    "prefill": {"wall_share": 0.05656767888431587, "speedup_if_time_reduced_by_10pct": 1.0056889489521832, "speedup_if_time_halved": 1.0291070999847536},
+    "propose": {"wall_share": 0.15716121060120475, "speedup_if_time_reduced_by_10pct": 1.0159670613289404, "speedup_if_time_halved": 1.085282126415668},
+    "verify": {"wall_share": 0.7841538278395442, "speedup_if_time_reduced_by_10pct": 1.0850875560627675, "speedup_if_time_halved": 1.644944932833213},
+    "draft_features": {"wall_share": 0.00025518930029087557, "speedup_if_time_reduced_by_10pct": 1.0000255195812615, "speedup_if_time_halved": 1.0001276109326178},
+    "commit": {"wall_share": 0.0018620933746441748, "speedup_if_time_reduced_by_10pct": 1.0001862440178395, "speedup_if_time_halved": 1.0009319143430842},
+    "mlp_projections": {"wall_share": 0.5080898618093282, "speedup_if_time_reduced_by_10pct": 1.053528726506273, "speedup_if_time_halved": 1.3405633146414027},
+    "attention": {"wall_share": 0.057895572364723265, "speedup_if_time_reduced_by_10pct": 1.0058232713995434, "speedup_if_time_halved": 1.029810741142904},
+    "target_head_and_rerank": {"wall_share": 0.016289858491082713, "speedup_if_time_reduced_by_10pct": 1.0016316437737265, "speedup_if_time_halved": 1.0082118138886418}
+  },
+  "comparisons": {
+    "v_xpress_4p_128c_split_fp8_noasync_head_nv4": {
+      "fresh": {
+        "candidate_passes": 19686,
+        "rival_passes": 29232,
+        "candidate_decisions_per_pass": 5.597023265264655,
+        "rival_decisions_per_pass": 3.8035714285714284,
+        "candidate_wall_ms_per_pass": 3.6696237572828245,
+        "rival_wall_ms_per_pass": 5.6373388704505,
+        "progress_ratio": 1.4715178537785008,
+        "wall_cost_ratio": 1.5362171283261672,
+        "visible_token_correction": 1.0000049096799923,
+        "tokens_s_ratio": 2.2605820302921673
+      },
+      "fresh_instructions": {
+        "candidate_passes": 15871,
+        "rival_passes": 23503,
+        "candidate_decisions_per_pass": 4.287190473190095,
+        "rival_decisions_per_pass": 2.8781432157596902,
+        "candidate_wall_ms_per_pass": 3.5624745490463794,
+        "rival_wall_ms_per_pass": 5.550758713484903,
+        "progress_ratio": 1.4895681527294966,
+        "wall_cost_ratio": 1.5581188404477886,
+        "visible_token_correction": 1.000039140972304,
+        "tokens_s_ratio": 2.3210150461287835
+      },
+      "fresh_math": {
+        "candidate_passes": 3815,
+        "rival_passes": 5729,
+        "candidate_decisions_per_pass": 11.04613368283093,
+        "rival_decisions_per_pass": 7.600104730319427,
+        "candidate_wall_ms_per_pass": 4.115381315322306,
+        "rival_wall_ms_per_pass": 5.992530601845582,
+        "progress_ratio": 1.4534186139256886,
+        "wall_cost_ratio": 1.4561300989374448,
+        "visible_token_correction": 0.9999311041704941,
+        "tokens_s_ratio": 2.116220781261374
+      }
+    }
+  }
+}

@@ -1,0 +1,75 @@
+{
+  "startup256": {
+    "purpose": "Overlap CPU verification of the independent backbone and calibrated layers with Qwen initialization. Skip packing a verifier head the deployed policy never uses.",
+    "scope": "One fresh process per sample. Elapsed seconds from loader entry through device synchronization on a warm filesystem. CUDA context and imports excluded. Warm throughput does not include this time.",
+    "order": ["old0","early0","early1","old1","old2","early2"],
+    "checks": "After each load, poison the cache and replay 8 evenly spaced instructions and 8 math requests using a limit of 512. Require exactly the saved visible reply, stop ID, accepted path lengths and lookup rounds under the same MLP settings.",
+    "settings": {
+      "nvfp4": {
+        "sequential": {
+          "seconds": [10.690416429017205,10.620865025004605,10.610859328997321],
+          "median_seconds": 10.620865025004605,
+          "requests_per_launch": 16,
+          "matched_decisions_per_launch": 2797,
+          "median_process_peak_bytes": 33713102848,
+          "median_cuda_bytes": {"live_bytes": 19406427136, "peak_live_bytes": 24391112192, "peak_reserved_bytes": 24758976512},
+          "median_stages_seconds": {"verify_target": 1.7267236589977983, "__init__": 3.5918401280068792, "install": 2.0660006800026167, "load_output": 0.04435848697903566}
+        },
+        "overlap": {
+          "seconds": [9.614918989973376,9.663847149000503,9.531994817021769],
+          "median_seconds": 9.614918989973376,
+          "requests_per_launch": 16,
+          "matched_decisions_per_launch": 2797,
+          "median_process_peak_bytes": 33736392704,
+          "median_cuda_bytes": {"live_bytes": 19406525440, "peak_live_bytes": 24391112192, "peak_reserved_bytes": 24758976512},
+          "median_stages_seconds": {
+            "verify_target": 1.7266346599790268,
+            "read_calibration": 0.8849850889819209,
+            "read_backbone": 2.1792152030102443,
+            "__init__": 3.8593910640047397,
+            "install": 1.0062945160025265,
+            "load_output": 0.044310084980679676
+          }
+        },
+        "reduction": 0.09471413417484731
+      },
+      "dual3": {
+        "sequential": {
+          "seconds": [12.73294949301635,12.918779355997685,12.909178807982244],
+          "median_seconds": 12.909178807982244,
+          "requests_per_launch": 16,
+          "matched_decisions_per_launch": 2795,
+          "median_process_peak_bytes": 33712373760,
+          "median_cuda_bytes": {"live_bytes": 18783310848, "peak_live_bytes": 24644366848, "peak_reserved_bytes": 25337790464},
+          "median_stages_seconds": {
+            "verify_target": 1.7267871979856864,
+            "__init__": 3.6616225489997305,
+            "install": 2.0778678159986157,
+            "load_output": 0.04429005802376196,
+            "load_blocks": 2.110587931005284
+          }
+        },
+        "overlap": {
+          "seconds": [10.73456706199795,10.649385049007833,10.769099942990579],
+          "median_seconds": 10.73456706199795,
+          "requests_per_launch": 16,
+          "matched_decisions_per_launch": 2795,
+          "median_process_peak_bytes": 33736884224,
+          "median_cuda_bytes": {"live_bytes": 18782098432, "peak_live_bytes": 24391112192, "peak_reserved_bytes": 25016926208},
+          "median_stages_seconds": {
+            "verify_target": 1.7265330480004195,
+            "read_calibration": 0.8885565689997748,
+            "checked_files": 0.6602696629997808,
+            "read_backbone": 2.5070519970031455,
+            "__init__": 4.392639091005549,
+            "install": 1.0441644930106122,
+            "load_output": 0.045313326991163194,
+            "load_blocks": 0.4490162159781903
+          }
+        },
+        "reduction": 0.16845469245802425
+      }
+    },
+    "script_sha256": "e24f438115ae4d7f6d27fe1e1bf7b275abcded3dc604bc5622fe796623c73e5b"
+  }
+}

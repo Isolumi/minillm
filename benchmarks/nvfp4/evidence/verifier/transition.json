@@ -1,0 +1,112 @@
+{
+  "server270": {
+    "description": "Integrated server loader with a choice of ordinary or pipelined long attention. Four requests per prefix length and four growing replies per precision, also HTTP and capacity-boundary checks. The quantity long_passes counts passes starting with at least 1,152 cached tokens. Timings for these synthetic replies include prefill and stop handling.",
+    "provenance": {
+      "rows.so": "3ba0c09b73b01593aea653a51bd2347c5bb8a74b5f06228dc317c0abdfddad6f",
+      "three.so": "a53006ed6e3454b2c29e8cb317c5f2f1b39406993f8b262462b982a1d4c71385",
+      "nvfp4.so": "69721ab83a0f94ddd4bd08447cec59edd3dbae2caf0f96075d498bc0d1437075"
+    },
+    "precision": {
+      "nvfp4": {
+        "loader": 8.9928933569754,
+        "boundaries": [
+          [1151,128],
+          [1152,128],
+          [1153,128],
+          [8319,1],
+          [8257,63],
+          [8193,127],
+          [8192,128]
+        ],
+        "replayed_http": 6,
+        "verified_long": 24,
+        "growing": [
+          {
+            "prompt_tokens": 52,
+            "limit": 8192,
+            "visible_tokens": 8192,
+            "passes": 397,
+            "long_passes": 346,
+            "total_ms": {"normal": 2037.7377400000114, "service": 1862.8483510110527}
+          },
+          {
+            "prompt_tokens": 69,
+            "limit": 4096,
+            "visible_tokens": 4096,
+            "passes": 192,
+            "long_passes": 137,
+            "total_ms": {"service": 785.2950289961882, "normal": 816.628917993512}
+          },
+          {
+            "prompt_tokens": 49,
+            "limit": 4096,
+            "visible_tokens": 376,
+            "passes": 46,
+            "long_passes": 0,
+            "total_ms": {"normal": 166.37424798682332, "service": 166.41866200370714}
+          },
+          {
+            "prompt_tokens": 55,
+            "limit": 8192,
+            "visible_tokens": 8192,
+            "passes": 423,
+            "long_passes": 354,
+            "total_ms": {"service": 1960.3439689963125, "normal": 2142.553134006448}
+          }
+        ],
+        "ms": {"normal": 5163.294039986795, "service": 4774.9060110072605},
+        "gain": 1.081339408165147
+      },
+      "dual3": {
+        "loader": 9.275117717013927,
+        "boundaries": [
+          [1151,128],
+          [1152,128],
+          [1153,128],
+          [8319,1],
+          [8257,63],
+          [8193,127],
+          [8192,128]
+        ],
+        "replayed_http": 6,
+        "verified_long": 24,
+        "growing": [
+          {
+            "prompt_tokens": 52,
+            "limit": 4096,
+            "visible_tokens": 4096,
+            "passes": 177,
+            "long_passes": 126,
+            "total_ms": {"normal": 694.5875390083529, "service": 667.2029769979417}
+          },
+          {
+            "prompt_tokens": 69,
+            "limit": 4096,
+            "visible_tokens": 4096,
+            "passes": 190,
+            "long_passes": 136,
+            "total_ms": {"service": 714.7514639946166, "normal": 745.1646660047118}
+          },
+          {
+            "prompt_tokens": 49,
+            "limit": 4096,
+            "visible_tokens": 176,
+            "passes": 32,
+            "long_passes": 0,
+            "total_ms": {"normal": 106.67728297994472, "service": 106.71363200526685}
+          },
+          {
+            "prompt_tokens": 55,
+            "limit": 4096,
+            "visible_tokens": 4096,
+            "passes": 200,
+            "long_passes": 135,
+            "total_ms": {"service": 744.923379010288, "normal": 775.0928690074943}
+          }
+        ],
+        "ms": {"normal": 2321.5223570005037, "service": 2233.5914520081133},
+        "gain": 1.0393674970923334
+      }
+    }
+  }
+}

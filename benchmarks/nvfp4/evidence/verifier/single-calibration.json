@@ -1,0 +1,11 @@
+{
+  "repeat268": {
+    "scope": "Independent calibration with 16 scale candidates and the fixed eight signed levels. Compare every bit of the Qwen verifier MLP with the original single-table fit prior to reordering and packing.",
+    "calibration_sha256": "997ff7910d243ff8b782a986812e60bf79c91d7b0e156e91b133dc7120339248",
+    "inputs_sha256": ["fb38d6514f0cdd55a961f22072af8bb6f0edfc91cd7aaa77b31815f01120c9ff","ddc0ff9cfc4cd7247e1fa5e9bc21dc56cae9fd57b3b6358a54d297813dcbbfca"],
+    "libraries_sha256": ["a0a118c499efa009736464fd209c422d883cc03e4f2ef1cef24d132d9daa786b","e86ad57c5ee38b68bc1c457038a00bfb45c12f9054887c13c34a36cbbf1c8a54"],
+    "matrix_count": 72,
+    "identical_tensors": 216,
+    "identical_bytes": 3057648192
+  }
+}

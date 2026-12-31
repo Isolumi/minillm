@@ -1,0 +1,742 @@
+{
+  "side237-mix": {
+    "scope": "Three-bit dual-table MLP versus the four-bit control. All paired timings include prefill. Extra math contributes only to quality.",
+    "suite": "mix",
+    "trials_sha256": ["c9a630f22abd5624031e17eb6f153df46f23722a2c669c532ab09c9513edd22d"],
+    "reference_sha256": "2d83482bb9d6056fa6f5eeb14c51a82cae48c45691710b6a3bd080362beef4e4",
+    "timed": {
+      "prompt_tiles4": {
+        "against_fp16": {"requests": 320, "passed": 278, "reference_passed": 271, "lost": 5, "gained": 12, "percentage_points": 2.1875, "percentage_points_95": [-0.3125, 4.6875]},
+        "agreement": {
+          "requests": 320,
+          "identical_replies_and_stops": 27,
+          "differ_only_in_stop": 0,
+          "decision_prefixes": {
+            "1": {"reference_reaches": 320, "identical": 300},
+            "8": {"reference_reaches": 317, "identical": 211},
+            "32": {"reference_reaches": 310, "identical": 91},
+            "128": {"reference_reaches": 170, "identical": 7}
+          }
+        },
+        "timing": {
+          "requests": 320,
+          "visible_tokens": 54349,
+          "seconds": 34.45209305785829,
+          "tokens_s": 1577.5238940846689,
+          "median_ms": 55.77912399894558,
+          "p95_ms": 368.17459122539736,
+          "at_limit": 20,
+          "repetitive": 10
+        }
+      },
+      "all": {
+        "against_fp16": {"requests": 320, "passed": 270, "reference_passed": 271, "lost": 13, "gained": 12, "percentage_points": -0.3125, "percentage_points_95": [-3.4375, 2.8125]},
+        "agreement": {
+          "requests": 320,
+          "identical_replies_and_stops": 15,
+          "differ_only_in_stop": 0,
+          "decision_prefixes": {
+            "1": {"reference_reaches": 320, "identical": 300},
+            "8": {"reference_reaches": 317, "identical": 203},
+            "32": {"reference_reaches": 310, "identical": 70},
+            "128": {"reference_reaches": 170, "identical": 1}
+          }
+        },
+        "timing": {
+          "requests": 320,
+          "visible_tokens": 53585,
+          "seconds": 31.35172600808437,
+          "tokens_s": 1709.1562992794256,
+          "median_ms": 50.371288001770154,
+          "p95_ms": 352.27028515946586,
+          "at_limit": 19,
+          "repetitive": 8
+        }
+      },
+      "change_from_four_bits": {"requests": 320, "passed": 270, "reference_passed": 278, "lost": 14, "gained": 6, "percentage_points": -2.5, "percentage_points_95": [-5.3125, 0.0]},
+      "relative": {
+        "requests": 320,
+        "speedup": 1.0834424161106821,
+        "wall_time_ratio": 1.098889836207884,
+        "faster_requests": 226,
+        "both_stopped": {"requests": 298, "speedup": 1.0842151095949515, "wall_time_ratio": 1.0878173205257402, "faster_requests": 209},
+        "neither_repeated": {"requests": 306, "speedup": 1.0827788739484698, "wall_time_ratio": 1.0883835737352565, "faster_requests": 218},
+        "both_stopped_without_repetition": {"requests": 291, "speedup": 1.077360182085589, "wall_time_ratio": 1.0819074474193648, "faster_requests": 205},
+        "identical_replies_and_stops": {"requests": 16, "speedup": 1.0594181406880514, "wall_time_ratio": 1.0594181406880514, "faster_requests": 15},
+        "both_correct": {"requests": 264, "speedup": 1.0914563996139013, "wall_time_ratio": 1.100766197550318, "faster_requests": 187},
+        "speedup_95": [1.0534302672068663,1.1158863324036443],
+        "wall_time_ratio_95": [1.0645417765739251,1.1360997891142692],
+        "correct_per_second": {"candidate": 8.611966050302229, "baseline": 8.069175928821835, "ratio": 1.0672671071083768, "ratio_95": [1.019253519931399, 1.116031366693638]}
+      }
+    },
+    "groups": {
+      "instructions": {
+        "prompt_tiles4": {
+          "against_fp16": {"requests": 128, "passed": 103, "reference_passed": 97, "lost": 2, "gained": 8, "percentage_points": 4.6875, "percentage_points_95": [0.0, 9.375]},
+          "agreement": {
+            "requests": 128,
+            "identical_replies_and_stops": 6,
+            "differ_only_in_stop": 0,
+            "decision_prefixes": {
+              "1": {"reference_reaches": 128, "identical": 124},
+              "8": {"reference_reaches": 125, "identical": 75},
+              "32": {"reference_reaches": 118, "identical": 19},
+              "128": {"reference_reaches": 81, "identical": 0}
+            }
+          },
+          "timing": {
+            "requests": 128,
+            "visible_tokens": 29556,
+            "seconds": 25.15591942871106,
+            "tokens_s": 1174.912333606341,
+            "median_ms": 164.88128250057343,
+            "p95_ms": 447.4723424835247,
+            "at_limit": 20,
+            "repetitive": 9
+          }
+        },
+        "all": {
+          "against_fp16": {"requests": 128, "passed": 97, "reference_passed": 97, "lost": 7, "gained": 7, "percentage_points": 0.0, "percentage_points_95": [-5.46875, 5.46875]},
+          "agreement": {
+            "requests": 128,
+            "identical_replies_and_stops": 5,
+            "differ_only_in_stop": 0,
+            "decision_prefixes": {
+              "1": {"reference_reaches": 128, "identical": 124},
+              "8": {"reference_reaches": 125, "identical": 76},
+              "32": {"reference_reaches": 118, "identical": 18},
+              "128": {"reference_reaches": 81, "identical": 0}
+            }
+          },
+          "timing": {
+            "requests": 128,
+            "visible_tokens": 28300,
+            "seconds": 22.520090872014407,
+            "tokens_s": 1256.6556751850524,
+            "median_ms": 143.35196001047734,
+            "p95_ms": 405.07302150363097,
+            "at_limit": 19,
+            "repetitive": 6
+          }
+        },
+        "change_from_four_bits": {"requests": 128, "passed": 97, "reference_passed": 103, "lost": 8, "gained": 2, "percentage_points": -4.6875, "percentage_points_95": [-9.375, 0.0]},
+        "relative": {
+          "requests": 128,
+          "speedup": 1.0695739922380454,
+          "wall_time_ratio": 1.117043424543734,
+          "faster_requests": 93,
+          "both_stopped": {"requests": 106, "speedup": 1.0709357791223912, "wall_time_ratio": 1.109235183252979, "faster_requests": 76},
+          "neither_repeated": {"requests": 117, "speedup": 1.073628382682887, "wall_time_ratio": 1.1036032340314745, "faster_requests": 86},
+          "both_stopped_without_repetition": {"requests": 102, "speedup": 1.0617814284638127, "wall_time_ratio": 1.0999072455986394, "faster_requests": 73},
+          "identical_replies_and_stops": {"requests": 6, "speedup": 1.0492471564632087, "wall_time_ratio": 1.0492471564632087, "faster_requests": 6},
+          "both_correct": {"requests": 95, "speedup": 1.0848795024601723, "wall_time_ratio": 1.1204841112129404, "faster_requests": 67},
+          "speedup_95": [1.0273270425467877,1.1138810034521884],
+          "wall_time_ratio_95": [1.0700978834327182,1.1690391404800409],
+          "correct_per_second": {"candidate": 4.3072650350865755, "baseline": 4.0944637420981564, "ratio": 1.0519729337936137, "ratio_95": [0.9727572439561603, 1.1334332162446592]}
+        }
+      },
+      "math": {
+        "prompt_tiles4": {
+          "against_fp16": {
+            "requests": 192,
+            "passed": 175,
+            "reference_passed": 174,
+            "lost": 3,
+            "gained": 4,
+            "percentage_points": 0.5208333333333334,
+            "percentage_points_95": [-2.0833333333333335,3.125]
+          },
+          "agreement": {
+            "requests": 192,
+            "identical_replies_and_stops": 21,
+            "differ_only_in_stop": 0,
+            "decision_prefixes": {
+              "1": {"reference_reaches": 192, "identical": 176},
+              "8": {"reference_reaches": 192, "identical": 136},
+              "32": {"reference_reaches": 192, "identical": 72},
+              "128": {"reference_reaches": 89, "identical": 7}
+            }
+          },
+          "timing": {
+            "requests": 192,
+            "visible_tokens": 24793,
+            "seconds": 9.296173629147233,
+            "tokens_s": 2667.0112875542686,
+            "median_ms": 45.05636751127895,
+            "p95_ms": 86.19476774038046,
+            "at_limit": 0,
+            "repetitive": 1
+          }
+        },
+        "all": {
+          "against_fp16": {
+            "requests": 192,
+            "passed": 173,
+            "reference_passed": 174,
+            "lost": 6,
+            "gained": 5,
+            "percentage_points": -0.5208333333333334,
+            "percentage_points_95": [-4.166666666666667,2.6041666666666665]
+          },
+          "agreement": {
+            "requests": 192,
+            "identical_replies_and_stops": 10,
+            "differ_only_in_stop": 0,
+            "decision_prefixes": {
+              "1": {"reference_reaches": 192, "identical": 176},
+              "8": {"reference_reaches": 192, "identical": 127},
+              "32": {"reference_reaches": 192, "identical": 52},
+              "128": {"reference_reaches": 89, "identical": 1}
+            }
+          },
+          "timing": {
+            "requests": 192,
+            "visible_tokens": 25285,
+            "seconds": 8.831635136069963,
+            "tokens_s": 2863.0032389734465,
+            "median_ms": 40.05486550158821,
+            "p95_ms": 87.37716644391183,
+            "at_limit": 0,
+            "repetitive": 2
+          }
+        },
+        "change_from_four_bits": {
+          "requests": 192,
+          "passed": 173,
+          "reference_passed": 175,
+          "lost": 6,
+          "gained": 4,
+          "percentage_points": -1.0416666666666667,
+          "percentage_points_95": [-4.166666666666667,2.0833333333333335]
+        },
+        "relative": {
+          "requests": 192,
+          "speedup": 1.0734874847863536,
+          "wall_time_ratio": 1.0525993755312664,
+          "faster_requests": 133,
+          "both_stopped": {"requests": 192, "speedup": 1.0734874847863536, "wall_time_ratio": 1.0525993755312664, "faster_requests": 133},
+          "neither_repeated": {"requests": 189, "speedup": 1.0716450043109, "wall_time_ratio": 1.0533830445162915, "faster_requests": 132},
+          "both_stopped_without_repetition": {"requests": 189, "speedup": 1.0716450043109, "wall_time_ratio": 1.0533830445162915, "faster_requests": 132},
+          "identical_replies_and_stops": {"requests": 10, "speedup": 1.0628085364484738, "wall_time_ratio": 1.0628085364484738, "faster_requests": 9},
+          "both_correct": {"requests": 169, "speedup": 1.0757053543364823, "wall_time_ratio": 1.0620965730236256, "faster_requests": 120},
+          "speedup_95": [1.0482417176844665,1.0987699063002454],
+          "wall_time_ratio_95": [1.026514483288717,1.078492628217436],
+          "correct_per_second": {"candidate": 19.588671557935783, "baseline": 18.824949595530875, "ratio": 1.0405696683823376, "ratio_95": [0.9980175974347095, 1.082732849250819]}
+        }
+      }
+    }
+  },
+  "side237-reserve": {
+    "scope": "Three-bit dual-table MLP versus the four-bit control. All paired timings include prefill. Extra math contributes only to quality.",
+    "suite": "reserve",
+    "trials_sha256": ["d7a68e41d071179b25002245d40696ecf25351d13783fa394cee9d3698810310"],
+    "reference_sha256": "ad72243ec0dc5ff110df870d091d7db846d05732d62629be48101e11af8cc417",
+    "timed": {
+      "prompt_tiles4": {
+        "against_fp16": {
+          "requests": 160,
+          "passed": 135,
+          "reference_passed": 136,
+          "lost": 6,
+          "gained": 5,
+          "percentage_points": -0.625,
+          "percentage_points_95": [-4.390624999999986,3.125]
+        },
+        "agreement": {
+          "requests": 160,
+          "identical_replies_and_stops": 7,
+          "differ_only_in_stop": 0,
+          "decision_prefixes": {
+            "1": {"reference_reaches": 160, "identical": 152},
+            "8": {"reference_reaches": 160, "identical": 102},
+            "32": {"reference_reaches": 158, "identical": 38},
+            "128": {"reference_reaches": 87, "identical": 1}
+          }
+        },
+        "timing": {
+          "requests": 160,
+          "visible_tokens": 32388,
+          "seconds": 21.663299586914945,
+          "tokens_s": 1495.063107540782,
+          "median_ms": 58.968769502826035,
+          "p95_ms": 440.8610236874663,
+          "at_limit": 18,
+          "repetitive": 7
+        }
+      },
+      "all": {
+        "against_fp16": {"requests": 160, "passed": 134, "reference_passed": 136, "lost": 6, "gained": 4, "percentage_points": -1.25, "percentage_points_95": [-5.0, 2.5]},
+        "agreement": {
+          "requests": 160,
+          "identical_replies_and_stops": 5,
+          "differ_only_in_stop": 0,
+          "decision_prefixes": {
+            "1": {"reference_reaches": 160, "identical": 152},
+            "8": {"reference_reaches": 160, "identical": 91},
+            "32": {"reference_reaches": 158, "identical": 28},
+            "128": {"reference_reaches": 87, "identical": 3}
+          }
+        },
+        "timing": {
+          "requests": 160,
+          "visible_tokens": 31952,
+          "seconds": 19.751025233097607,
+          "tokens_s": 1617.73880712059,
+          "median_ms": 54.33801100298297,
+          "p95_ms": 407.8648271592101,
+          "at_limit": 19,
+          "repetitive": 6
+        }
+      },
+      "change_from_four_bits": {"requests": 160, "passed": 134, "reference_passed": 135, "lost": 5, "gained": 4, "percentage_points": -0.625, "percentage_points_95": [-4.375, 3.125]},
+      "relative": {
+        "requests": 160,
+        "speedup": 1.0820538604431196,
+        "wall_time_ratio": 1.096818991988976,
+        "faster_requests": 108,
+        "both_stopped": {"requests": 138, "speedup": 1.0624463703331413, "wall_time_ratio": 1.0862716983017162, "faster_requests": 88},
+        "neither_repeated": {"requests": 152, "speedup": 1.0755316989090615, "wall_time_ratio": 1.0886949904340089, "faster_requests": 101},
+        "both_stopped_without_repetition": {"requests": 136, "speedup": 1.06565549798058, "wall_time_ratio": 1.085474107025903, "faster_requests": 86},
+        "identical_replies_and_stops": {"requests": 9, "speedup": 1.028181147450285, "wall_time_ratio": 1.028181147450285, "faster_requests": 7},
+        "both_correct": {"requests": 130, "speedup": 1.1077689966549835, "wall_time_ratio": 1.1321998812982448, "faster_requests": 87},
+        "speedup_95": [1.0385556095520154,1.13460330499158],
+        "wall_time_ratio_95": [1.047740804613609,1.1553222678513584],
+        "correct_per_second": {"candidate": 6.784457941730066, "baseline": 6.23173766574057, "ratio": 1.0886944068631317, "ratio_95": [1.0238885537349807, 1.1620805251439312]}
+      }
+    },
+    "groups": {
+      "reserve_instructions": {
+        "prompt_tiles4": {
+          "against_fp16": {"requests": 64, "passed": 46, "reference_passed": 46, "lost": 4, "gained": 4, "percentage_points": 0.0, "percentage_points_95": [-9.375, 9.375]},
+          "agreement": {
+            "requests": 64,
+            "identical_replies_and_stops": 1,
+            "differ_only_in_stop": 0,
+            "decision_prefixes": {
+              "1": {"reference_reaches": 64, "identical": 63},
+              "8": {"reference_reaches": 64, "identical": 32},
+              "32": {"reference_reaches": 62, "identical": 8},
+              "128": {"reference_reaches": 49, "identical": 0}
+            }
+          },
+          "timing": {
+            "requests": 64,
+            "visible_tokens": 19548,
+            "seconds": 17.005347247992177,
+            "tokens_s": 1149.5207780780856,
+            "median_ms": 267.1936194965383,
+            "p95_ms": 480.62983500130935,
+            "at_limit": 18,
+            "repetitive": 5
+          }
+        },
+        "all": {
+          "against_fp16": {"requests": 64, "passed": 45, "reference_passed": 46, "lost": 4, "gained": 3, "percentage_points": -1.5625, "percentage_points_95": [-9.375, 6.25]},
+          "agreement": {
+            "requests": 64,
+            "identical_replies_and_stops": 0,
+            "differ_only_in_stop": 0,
+            "decision_prefixes": {
+              "1": {"reference_reaches": 64, "identical": 63},
+              "8": {"reference_reaches": 64, "identical": 26},
+              "32": {"reference_reaches": 62, "identical": 4},
+              "128": {"reference_reaches": 49, "identical": 0}
+            }
+          },
+          "timing": {
+            "requests": 64,
+            "visible_tokens": 19199,
+            "seconds": 15.34096749901073,
+            "tokens_s": 1251.4856055355085,
+            "median_ms": 231.61994951078668,
+            "p95_ms": 438.9784389350097,
+            "at_limit": 19,
+            "repetitive": 6
+          }
+        },
+        "change_from_four_bits": {"requests": 64, "passed": 45, "reference_passed": 46, "lost": 4, "gained": 3, "percentage_points": -1.5625, "percentage_points_95": [-9.375, 6.25]},
+        "relative": {
+          "requests": 64,
+          "speedup": 1.0887020307957378,
+          "wall_time_ratio": 1.1084924890877172,
+          "faster_requests": 46,
+          "both_stopped": {"requests": 42, "speedup": 1.0554116713163593, "wall_time_ratio": 1.105096561690519, "faster_requests": 26},
+          "neither_repeated": {"requests": 58, "speedup": 1.0766718917706155, "wall_time_ratio": 1.0999718539599839, "faster_requests": 41},
+          "both_stopped_without_repetition": {"requests": 42, "speedup": 1.0554116713163593, "wall_time_ratio": 1.105096561690519, "faster_requests": 26},
+          "both_correct": {"requests": 42, "speedup": 1.1105364893174872, "wall_time_ratio": 1.1687366970267543, "faster_requests": 31},
+          "speedup_95": [1.0358156469516169,1.1550068185618707],
+          "wall_time_ratio_95": [1.0458165208364605,1.1858496391025395],
+          "correct_per_second": {"candidate": 2.9333221651699506, "baseline": 2.705031501513809, "ratio": 1.0843948262814624, "ratio_95": [0.9514854249753649, 1.226726553111443]}
+        }
+      },
+      "reserve_math": {
+        "prompt_tiles4": {
+          "against_fp16": {
+            "requests": 96,
+            "passed": 89,
+            "reference_passed": 90,
+            "lost": 2,
+            "gained": 1,
+            "percentage_points": -1.0416666666666667,
+            "percentage_points_95": [-5.208333333333333,2.0833333333333335]
+          },
+          "agreement": {
+            "requests": 96,
+            "identical_replies_and_stops": 6,
+            "differ_only_in_stop": 0,
+            "decision_prefixes": {
+              "1": {"reference_reaches": 96, "identical": 89},
+              "8": {"reference_reaches": 96, "identical": 70},
+              "32": {"reference_reaches": 96, "identical": 30},
+              "128": {"reference_reaches": 38, "identical": 1}
+            }
+          },
+          "timing": {
+            "requests": 96,
+            "visible_tokens": 12840,
+            "seconds": 4.657952338922769,
+            "tokens_s": 2756.5760801600363,
+            "median_ms": 41.76792250655126,
+            "p95_ms": 84.8504897512612,
+            "at_limit": 0,
+            "repetitive": 2
+          }
+        },
+        "all": {
+          "against_fp16": {
+            "requests": 96,
+            "passed": 89,
+            "reference_passed": 90,
+            "lost": 2,
+            "gained": 1,
+            "percentage_points": -1.0416666666666667,
+            "percentage_points_95": [-4.166666666666667,2.0833333333333335]
+          },
+          "agreement": {
+            "requests": 96,
+            "identical_replies_and_stops": 5,
+            "differ_only_in_stop": 0,
+            "decision_prefixes": {
+              "1": {"reference_reaches": 96, "identical": 89},
+              "8": {"reference_reaches": 96, "identical": 65},
+              "32": {"reference_reaches": 96, "identical": 24},
+              "128": {"reference_reaches": 38, "identical": 3}
+            }
+          },
+          "timing": {
+            "requests": 96,
+            "visible_tokens": 12753,
+            "seconds": 4.410057734086877,
+            "tokens_s": 2891.7988763338876,
+            "median_ms": 39.02402050152887,
+            "p95_ms": 82.23353850189596,
+            "at_limit": 0,
+            "repetitive": 0
+          }
+        },
+        "change_from_four_bits": {"requests": 96, "passed": 89, "reference_passed": 89, "lost": 1, "gained": 1, "percentage_points": 0.0, "percentage_points_95": [-3.125, 3.125]},
+        "relative": {
+          "requests": 96,
+          "speedup": 1.049054621473027,
+          "wall_time_ratio": 1.0562111926380982,
+          "faster_requests": 62,
+          "both_stopped": {"requests": 96, "speedup": 1.049054621473027, "wall_time_ratio": 1.0562111926380982, "faster_requests": 62},
+          "neither_repeated": {"requests": 94, "speedup": 1.0532920847202372, "wall_time_ratio": 1.0532064999242088, "faster_requests": 60},
+          "both_stopped_without_repetition": {"requests": 94, "speedup": 1.0532920847202372, "wall_time_ratio": 1.0532064999242088, "faster_requests": 60},
+          "identical_replies_and_stops": {"requests": 9, "speedup": 1.028181147450285, "wall_time_ratio": 1.028181147450285, "faster_requests": 7},
+          "both_correct": {"requests": 88, "speedup": 1.0544108130737702, "wall_time_ratio": 1.045331888787892, "faster_requests": 56},
+          "speedup_95": [1.023075919513381,1.0769062850835365],
+          "wall_time_ratio_95": [1.022314395430593,1.090286775298392],
+          "correct_per_second": {"candidate": 20.18114169165812, "baseline": 19.107108343788415, "ratio": 1.0562111926380982, "ratio_95": [1.0072049536436143, 1.1072952213489826]}
+        }
+      }
+    }
+  },
+  "proof237": {
+    "mix": {
+      "scope": "Compare with first prototype including all visible tokens, stops, copy flags and accepted lengths across all requests.",
+      "groups": {
+        "instructions": {
+          "prompt_tiles4": {
+            "current": {
+              "requests": 128,
+              "visible_tokens": 29556,
+              "decisions": 29536,
+              "passes": 6980,
+              "pass_ms": 3.4809131954953725,
+              "decisions_per_pass": 4.231518624641834,
+              "accepted_per_pass": 3.2315186246418337,
+              "seconds": 25.15591942871106,
+              "tokens_s": 1174.912333606341
+            },
+            "prototype": {
+              "requests": 128,
+              "visible_tokens": 29556,
+              "decisions": 29536,
+              "passes": 6980,
+              "pass_ms": 3.4797834468740945,
+              "decisions_per_pass": 4.231518624641834,
+              "accepted_per_pass": 3.2315186246418337,
+              "seconds": 25.1469208431663,
+              "tokens_s": 1175.3327647679725
+            },
+            "causal_decisions": 29664
+          },
+          "all": {
+            "current": {
+              "requests": 128,
+              "visible_tokens": 28300,
+              "decisions": 28281,
+              "passes": 6755,
+              "pass_ms": 3.206637134008781,
+              "decisions_per_pass": 4.186676535899334,
+              "accepted_per_pass": 3.186676535899334,
+              "seconds": 22.520090872014407,
+              "tokens_s": 1256.6556751850524
+            },
+            "prototype": {
+              "requests": 128,
+              "visible_tokens": 28300,
+              "decisions": 28281,
+              "passes": 6755,
+              "pass_ms": 3.2107113832542375,
+              "decisions_per_pass": 4.186676535899334,
+              "accepted_per_pass": 3.186676535899334,
+              "seconds": 22.547241643973393,
+              "tokens_s": 1255.1424447772417
+            },
+            "causal_decisions": 28409
+          }
+        },
+        "math": {
+          "prompt_tiles4": {
+            "current": {
+              "requests": 192,
+              "visible_tokens": 24793,
+              "decisions": 24793,
+              "passes": 2254,
+              "pass_ms": 3.4616835502623156,
+              "decisions_per_pass": 10.999556344276842,
+              "accepted_per_pass": 9.999556344276842,
+              "seconds": 9.296173629147233,
+              "tokens_s": 2667.0112875542686
+            },
+            "prototype": {
+              "requests": 192,
+              "visible_tokens": 24793,
+              "decisions": 24793,
+              "passes": 2254,
+              "pass_ms": 3.4579708316436113,
+              "decisions_per_pass": 10.999556344276842,
+              "accepted_per_pass": 9.999556344276842,
+              "seconds": 9.285131918266416,
+              "tokens_s": 2670.1828491230513
+            },
+            "causal_decisions": 24985
+          },
+          "all": {
+            "current": {
+              "requests": 192,
+              "visible_tokens": 25285,
+              "decisions": 25285,
+              "passes": 2298,
+              "pass_ms": 3.192823532653354,
+              "decisions_per_pass": 11.003046127067014,
+              "accepted_per_pass": 10.003046127067014,
+              "seconds": 8.831635136069963,
+              "tokens_s": 2863.0032389734465
+            },
+            "prototype": {
+              "requests": 192,
+              "visible_tokens": 25285,
+              "decisions": 25285,
+              "passes": 2298,
+              "pass_ms": 3.1951452061901513,
+              "decisions_per_pass": 11.003046127067014,
+              "accepted_per_pass": 10.003046127067014,
+              "seconds": 8.834012345934752,
+              "tokens_s": 2862.232812209696
+            },
+            "causal_decisions": 25477
+          }
+        }
+      }
+    },
+    "reserve": {
+      "scope": "Compare with first prototype including all visible tokens, stops, copy flags and accepted lengths across all requests.",
+      "groups": {
+        "reserve_instructions": {
+          "prompt_tiles4": {
+            "current": {
+              "requests": 64,
+              "visible_tokens": 19548,
+              "decisions": 19530,
+              "passes": 4746,
+              "pass_ms": 3.4933153449407994,
+              "decisions_per_pass": 4.115044247787611,
+              "accepted_per_pass": 3.115044247787611,
+              "seconds": 17.005347247992177,
+              "tokens_s": 1149.5207780780856
+            },
+            "prototype": {
+              "requests": 64,
+              "visible_tokens": 19548,
+              "decisions": 19530,
+              "passes": 4746,
+              "pass_ms": 3.493168600306303,
+              "decisions_per_pass": 4.115044247787611,
+              "accepted_per_pass": 3.115044247787611,
+              "seconds": 17.006234878092073,
+              "tokens_s": 1149.4607795392915
+            },
+            "causal_decisions": 19594
+          },
+          "all": {
+            "current": {
+              "requests": 64,
+              "visible_tokens": 19199,
+              "decisions": 19180,
+              "passes": 4635,
+              "pass_ms": 3.2178602025966225,
+              "decisions_per_pass": 4.138079827400216,
+              "accepted_per_pass": 3.138079827400216,
+              "seconds": 15.34096749901073,
+              "tokens_s": 1251.4856055355085
+            },
+            "prototype": {
+              "requests": 64,
+              "visible_tokens": 19199,
+              "decisions": 19180,
+              "passes": 4635,
+              "pass_ms": 3.222516362674378,
+              "decisions_per_pass": 4.138079827400216,
+              "accepted_per_pass": 3.138079827400216,
+              "seconds": 15.36468395695556,
+              "tokens_s": 1249.5538504915783
+            },
+            "causal_decisions": 19244
+          }
+        },
+        "reserve_math": {
+          "prompt_tiles4": {
+            "current": {
+              "requests": 96,
+              "visible_tokens": 12840,
+              "decisions": 12840,
+              "passes": 1135,
+              "pass_ms": 3.4623601779009374,
+              "decisions_per_pass": 11.312775330396477,
+              "accepted_per_pass": 10.312775330396477,
+              "seconds": 4.657952338922769,
+              "tokens_s": 2756.5760801600363
+            },
+            "prototype": {
+              "requests": 96,
+              "visible_tokens": 12840,
+              "decisions": 12840,
+              "passes": 1135,
+              "pass_ms": 3.4601848553773835,
+              "decisions_per_pass": 11.312775330396477,
+              "accepted_per_pass": 10.312775330396477,
+              "seconds": 4.654412584059173,
+              "tokens_s": 2758.672500150829
+            },
+            "causal_decisions": 12936
+          },
+          "all": {
+            "current": {
+              "requests": 96,
+              "visible_tokens": 12753,
+              "decisions": 12753,
+              "passes": 1154,
+              "pass_ms": 3.1906904349974363,
+              "decisions_per_pass": 11.051126516464471,
+              "accepted_per_pass": 10.051126516464471,
+              "seconds": 4.410057734086877,
+              "tokens_s": 2891.7988763338876
+            },
+            "prototype": {
+              "requests": 96,
+              "visible_tokens": 12753,
+              "decisions": 12753,
+              "passes": 1154,
+              "pass_ms": 3.1937140953213388,
+              "decisions_per_pass": 11.051126516464471,
+              "accepted_per_pass": 10.051126516464471,
+              "seconds": 4.413920502003748,
+              "tokens_s": 2889.2681674286237
+            },
+            "causal_decisions": 12849
+          }
+        }
+      }
+    }
+  },
+  "server237": {
+    "trial_sha": "c9a630f22abd5624031e17eb6f153df46f23722a2c669c532ab09c9513edd22d",
+    "scope": "Real HTTP over a private Unix socket, one keep-alive client. Time client JSON serialization through parsed reply including scheduling, chat template, tokenizer, generation and API response. Exclude process startup, model preparation, external networking and storage.",
+    "groups": {
+      "instructions": {
+        "requests": 128,
+        "visible_tokens": 28300,
+        "http_tokens_s": 1249.6609236511852,
+        "generation_tokens_s": 1255.8873953682094,
+        "http_ms": 22646.143017191207,
+        "generation_ms": 22533.86737089022,
+        "median_overhead_ms": 0.8847974968375638,
+        "mean_overhead_ms": 0.8771534867264563,
+        "p95_overhead_ms": 1.084051547513809,
+        "overhead_fraction": 0.004957826426149273
+      },
+      "math": {
+        "requests": 192,
+        "visible_tokens": 25285,
+        "http_tokens_s": 2812.641798210525,
+        "generation_tokens_s": 2862.397531692086,
+        "http_ms": 8989.768983767135,
+        "generation_ms": 8833.503984002164,
+        "median_overhead_ms": 0.8040544926188886,
+        "mean_overhead_ms": 0.8138802071092263,
+        "p95_overhead_ms": 0.9606844425434247,
+        "overhead_fraction": 0.017382537865782737
+      },
+      "all": {
+        "requests": 320,
+        "visible_tokens": 53585,
+        "http_tokens_s": 1693.8029160776764,
+        "generation_tokens_s": 1708.3038101515103,
+        "http_ms": 31635.912000958342,
+        "generation_ms": 31367.371354892384,
+        "median_overhead_ms": 0.8511839696438983,
+        "mean_overhead_ms": 0.8391895189561183,
+        "p95_overhead_ms": 1.0075923186377622,
+        "overhead_fraction": 0.008488474934998649
+      }
+    },
+    "backend": "nvfp4",
+    "server_load_seconds": 13.398494040011428,
+    "memory_after_load": {
+      "live_bytes": 18783310848,
+      "reserved_bytes": 22699573248,
+      "peak_live_bytes": 24644366848,
+      "peak_reserved_bytes": 25337790464,
+      "device_free_bytes": 9983426560,
+      "device_total_bytes": 33716174848
+    },
+    "policy": "dual_all"
+  },
+  "http237": {
+    "scope": "Dual-table three-bit MLP. Actual loopback TCP server. One launch timed to readiness, including Python imports. Test its health, model ID, token limits, stored history, serialized generation and shutdown. Output text is not included.",
+    "ready_seconds": 14.34917557099834,
+    "repeated_client_requests": 12,
+    "different_queries": 4,
+    "threads": 4,
+    "matched": 12,
+    "capped": true,
+    "stopped": true,
+    "history": true,
+    "rejected_oversize": true,
+    "recovered": true,
+    "clean_shutdown": true
+  }
+}

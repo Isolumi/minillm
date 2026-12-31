@@ -1,0 +1,548 @@
+{
+  "side237-fresh": {
+    "scope": "Three-bit dual-table MLP versus the four-bit control. All paired timings include prefill. Extra math contributes only to quality.",
+    "suite": "fresh",
+    "trials_sha256": ["ac5d2a6b0f40e6b8e37fcd8a0b63a867106670faef145cee14422cc4022430d5","8598d2c70258f1c69e5d8bcd573ca852e8aa6e9f589accb0d15b781b23e18bec"],
+    "reference_sha256": "c6229bc82d83cc16f2902973dd3886f7e92dce1564fff5fdcf0042be2d1e3998",
+    "timed": {
+      "prompt_tiles4": {
+        "against_fp16": {
+          "requests": 563,
+          "passed": 479,
+          "reference_passed": 472,
+          "lost": 16,
+          "gained": 23,
+          "percentage_points": 1.2433392539964476,
+          "percentage_points_95": [-0.8880994671403197,3.374777975133215]
+        },
+        "agreement": {
+          "requests": 563,
+          "identical_replies_and_stops": 36,
+          "differ_only_in_stop": 0,
+          "decision_prefixes": {
+            "1": {"reference_reaches": 563, "identical": 512},
+            "8": {"reference_reaches": 559, "identical": 367},
+            "32": {"reference_reaches": 555, "identical": 129},
+            "128": {"reference_reaches": 306, "identical": 8}
+          }
+        },
+        "timing": {
+          "requests": 563,
+          "visible_tokens": 110243,
+          "seconds": 72.19203588164237,
+          "tokens_s": 1527.0798039376746,
+          "median_ms": 55.62573952192906,
+          "p95_ms": 432.46502310503274,
+          "at_limit": 60,
+          "repetitive": 16
+        }
+      },
+      "all": {
+        "against_fp16": {
+          "requests": 563,
+          "passed": 481,
+          "reference_passed": 472,
+          "lost": 13,
+          "gained": 22,
+          "percentage_points": 1.5985790408525755,
+          "percentage_points_95": [-0.3552397868561279,3.730017761989343]
+        },
+        "agreement": {
+          "requests": 563,
+          "identical_replies_and_stops": 24,
+          "differ_only_in_stop": 0,
+          "decision_prefixes": {
+            "1": {"reference_reaches": 563, "identical": 512},
+            "8": {"reference_reaches": 559, "identical": 339},
+            "32": {"reference_reaches": 555, "identical": 99},
+            "128": {"reference_reaches": 306, "identical": 4}
+          }
+        },
+        "timing": {
+          "requests": 563,
+          "visible_tokens": 110995,
+          "seconds": 65.13267639822152,
+          "tokens_s": 1704.1369422834093,
+          "median_ms": 52.146874499158,
+          "p95_ms": 391.6341719450429,
+          "at_limit": 63,
+          "repetitive": 22
+        }
+      },
+      "change_from_four_bits": {
+        "requests": 563,
+        "passed": 481,
+        "reference_passed": 479,
+        "lost": 15,
+        "gained": 17,
+        "percentage_points": 0.3552397868561279,
+        "percentage_points_95": [-1.5985790408525755,2.3090586145648313]
+      },
+      "relative": {
+        "requests": 563,
+        "speedup": 1.1159449151833332,
+        "wall_time_ratio": 1.1083842991536212,
+        "faster_requests": 410,
+        "both_stopped": {"requests": 491, "speedup": 1.1184072909022165, "wall_time_ratio": 1.1107564763874476, "faster_requests": 354},
+        "neither_repeated": {"requests": 532, "speedup": 1.108109193060383, "wall_time_ratio": 1.1087281478835536, "faster_requests": 391},
+        "both_stopped_without_repetition": {"requests": 480, "speedup": 1.1125351769893632, "wall_time_ratio": 1.1094570285872123, "faster_requests": 347},
+        "identical_replies_and_stops": {"requests": 38, "speedup": 1.0755569170089505, "wall_time_ratio": 1.0755569170089503, "faster_requests": 33},
+        "both_correct": {"requests": 464, "speedup": 1.1038617454135458, "wall_time_ratio": 1.099326270323252, "faster_requests": 333},
+        "speedup_95": [1.0937977406930597,1.139909330123689],
+        "wall_time_ratio_95": [1.0844933976412694,1.133107414645769],
+        "correct_per_second": {"candidate": 7.384926070888958, "baseline": 6.63508092201905, "ratio": 1.1130122085446594, "ratio_95": [1.0757092366561858, 1.151456817406375]}
+      }
+    },
+    "groups": {
+      "fresh_instructions": {
+        "prompt_tiles4": {
+          "against_fp16": {
+            "requests": 225,
+            "passed": 175,
+            "reference_passed": 165,
+            "lost": 5,
+            "gained": 15,
+            "percentage_points": 4.444444444444445,
+            "percentage_points_95": [0.8888888888888888,8.444444444444445]
+          },
+          "agreement": {
+            "requests": 225,
+            "identical_replies_and_stops": 3,
+            "differ_only_in_stop": 0,
+            "decision_prefixes": {
+              "1": {"reference_reaches": 225, "identical": 216},
+              "8": {"reference_reaches": 221, "identical": 128},
+              "32": {"reference_reaches": 217, "identical": 26},
+              "128": {"reference_reaches": 171, "identical": 0}
+            }
+          },
+          "timing": {
+            "requests": 225,
+            "visible_tokens": 68102,
+            "seconds": 56.49954793682264,
+            "tokens_s": 1205.354776929386,
+            "median_ms": 254.020322492579,
+            "p95_ms": 464.3992676952621,
+            "at_limit": 60,
+            "repetitive": 16
+          }
+        },
+        "all": {
+          "against_fp16": {
+            "requests": 225,
+            "passed": 173,
+            "reference_passed": 165,
+            "lost": 5,
+            "gained": 13,
+            "percentage_points": 3.5555555555555554,
+            "percentage_points_95": [0.0,7.111111111111111]
+          },
+          "agreement": {
+            "requests": 225,
+            "identical_replies_and_stops": 3,
+            "differ_only_in_stop": 0,
+            "decision_prefixes": {
+              "1": {"reference_reaches": 225, "identical": 216},
+              "8": {"reference_reaches": 221, "identical": 118},
+              "32": {"reference_reaches": 217, "identical": 18},
+              "128": {"reference_reaches": 171, "identical": 0}
+            }
+          },
+          "timing": {
+            "requests": 225,
+            "visible_tokens": 67931,
+            "seconds": 50.362500461531454,
+            "tokens_s": 1348.8408910889552,
+            "median_ms": 220.51945749262813,
+            "p95_ms": 424.3073511112015,
+            "at_limit": 63,
+            "repetitive": 18
+          }
+        },
+        "change_from_four_bits": {
+          "requests": 225,
+          "passed": 173,
+          "reference_passed": 175,
+          "lost": 8,
+          "gained": 6,
+          "percentage_points": -0.8888888888888888,
+          "percentage_points_95": [-4.0,2.2222222222222223]
+        },
+        "relative": {
+          "requests": 225,
+          "speedup": 1.1190405654052302,
+          "wall_time_ratio": 1.121857481639119,
+          "faster_requests": 174,
+          "both_stopped": {"requests": 153, "speedup": 1.1242860585441392, "wall_time_ratio": 1.1382286102530736, "faster_requests": 118},
+          "neither_repeated": {"requests": 198, "speedup": 1.10826595863264, "wall_time_ratio": 1.1241670378371822, "faster_requests": 158},
+          "both_stopped_without_repetition": {"requests": 146, "speedup": 1.1169150991202088, "wall_time_ratio": 1.1373903387572597, "faster_requests": 114},
+          "identical_replies_and_stops": {"requests": 3, "speedup": 1.0534715563003096, "wall_time_ratio": 1.0534715563003096, "faster_requests": 3},
+          "both_correct": {"requests": 167, "speedup": 1.1049828502649286, "wall_time_ratio": 1.1114399477284278, "faster_requests": 127},
+          "speedup_95": [1.0883497206438901,1.1522175858977988],
+          "wall_time_ratio_95": [1.0918866706519617,1.1529436173340102],
+          "correct_per_second": {"candidate": 3.4350955257303624, "baseline": 3.097369915166112, "ratio": 1.1090362532775289, "ratio_95": [1.050552232348167, 1.1694899885181596]}
+        }
+      },
+      "fresh_math": {
+        "prompt_tiles4": {
+          "against_fp16": {
+            "requests": 338,
+            "passed": 304,
+            "reference_passed": 307,
+            "lost": 11,
+            "gained": 8,
+            "percentage_points": -0.8875739644970414,
+            "percentage_points_95": [-3.2544378698224854,1.7751479289940828]
+          },
+          "agreement": {
+            "requests": 338,
+            "identical_replies_and_stops": 33,
+            "differ_only_in_stop": 0,
+            "decision_prefixes": {
+              "1": {"reference_reaches": 338, "identical": 296},
+              "8": {"reference_reaches": 338, "identical": 239},
+              "32": {"reference_reaches": 338, "identical": 103},
+              "128": {"reference_reaches": 135, "identical": 8}
+            }
+          },
+          "timing": {
+            "requests": 338,
+            "visible_tokens": 42141,
+            "seconds": 15.692487944819732,
+            "tokens_s": 2685.4250357357273,
+            "median_ms": 41.68595474038739,
+            "p95_ms": 84.58295497694051,
+            "at_limit": 0,
+            "repetitive": 0
+          }
+        },
+        "all": {
+          "against_fp16": {
+            "requests": 338,
+            "passed": 308,
+            "reference_passed": 307,
+            "lost": 8,
+            "gained": 9,
+            "percentage_points": 0.2958579881656805,
+            "percentage_points_95": [-2.0710059171597632,2.662721893491124]
+          },
+          "agreement": {
+            "requests": 338,
+            "identical_replies_and_stops": 21,
+            "differ_only_in_stop": 0,
+            "decision_prefixes": {
+              "1": {"reference_reaches": 338, "identical": 296},
+              "8": {"reference_reaches": 338, "identical": 221},
+              "32": {"reference_reaches": 338, "identical": 81},
+              "128": {"reference_reaches": 135, "identical": 4}
+            }
+          },
+          "timing": {
+            "requests": 338,
+            "visible_tokens": 43064,
+            "seconds": 14.770175936690066,
+            "tokens_s": 2915.605080439581,
+            "median_ms": 38.67499424814014,
+            "p95_ms": 79.83949486879283,
+            "at_limit": 0,
+            "repetitive": 4
+          }
+        },
+        "change_from_four_bits": {
+          "requests": 338,
+          "passed": 308,
+          "reference_passed": 304,
+          "lost": 7,
+          "gained": 11,
+          "percentage_points": 1.183431952662722,
+          "percentage_points_95": [-1.183431952662722,3.5502958579881656]
+        },
+        "relative": {
+          "requests": 338,
+          "speedup": 1.085714567206599,
+          "wall_time_ratio": 1.0624442127218392,
+          "faster_requests": 236,
+          "both_stopped": {"requests": 338, "speedup": 1.085714567206599, "wall_time_ratio": 1.0624442127218392, "faster_requests": 236},
+          "neither_repeated": {"requests": 334, "speedup": 1.0815970385960836, "wall_time_ratio": 1.0621591350912862, "faster_requests": 233},
+          "both_stopped_without_repetition": {"requests": 334, "speedup": 1.0815970385960836, "wall_time_ratio": 1.0621591350912862, "faster_requests": 233},
+          "identical_replies_and_stops": {"requests": 35, "speedup": 1.0763582898835302, "wall_time_ratio": 1.0763582898835302, "faster_requests": 30},
+          "both_correct": {"requests": 297, "speedup": 1.0828416129125302, "wall_time_ratio": 1.064630939539311, "faster_requests": 206},
+          "speedup_95": [1.0676340349955495,1.1046331260692255],
+          "wall_time_ratio_95": [1.0422054039708093,1.0826796918881305],
+          "correct_per_second": {"candidate": 20.85283217479544, "baseline": 19.37232649589856, "ratio": 1.0764237418366003, "ratio_95": [1.0382345761002454, 1.1158343631736822]}
+        }
+      },
+      "extra_math": {
+        "prompt_tiles4": {
+          "against_fp16": {
+            "requests": 581,
+            "passed": 527,
+            "reference_passed": 538,
+            "lost": 21,
+            "gained": 10,
+            "percentage_points": -1.8932874354561102,
+            "percentage_points_95": [-3.7865748709122204,0.0]
+          },
+          "agreement": {
+            "requests": 581,
+            "identical_replies_and_stops": 62,
+            "differ_only_in_stop": 0,
+            "decision_prefixes": {
+              "1": {"reference_reaches": 581, "identical": 529},
+              "8": {"reference_reaches": 581, "identical": 409},
+              "32": {"reference_reaches": 581, "identical": 187},
+              "128": {"reference_reaches": 280, "identical": 18}
+            }
+          }
+        },
+        "all": {
+          "against_fp16": {
+            "requests": 581,
+            "passed": 531,
+            "reference_passed": 538,
+            "lost": 21,
+            "gained": 14,
+            "percentage_points": -1.2048192771084338,
+            "percentage_points_95": [-3.270223752151463,0.6884681583476764]
+          },
+          "agreement": {
+            "requests": 581,
+            "identical_replies_and_stops": 55,
+            "differ_only_in_stop": 0,
+            "decision_prefixes": {
+              "1": {"reference_reaches": 581, "identical": 529},
+              "8": {"reference_reaches": 581, "identical": 379},
+              "32": {"reference_reaches": 581, "identical": 155},
+              "128": {"reference_reaches": 280, "identical": 15}
+            }
+          }
+        },
+        "change_from_four_bits": {
+          "requests": 581,
+          "passed": 531,
+          "reference_passed": 527,
+          "lost": 18,
+          "gained": 22,
+          "percentage_points": 0.6884681583476764,
+          "percentage_points_95": [-1.3769363166953528,2.7538726333907055]
+        }
+      }
+    },
+    "all_math": {
+      "prompt_tiles4": {
+        "against_fp16": {
+          "requests": 919,
+          "passed": 831,
+          "reference_passed": 845,
+          "lost": 32,
+          "gained": 18,
+          "percentage_points": -1.5233949945593035,
+          "percentage_points_95": [-3.046789989118607,0.0]
+        },
+        "agreement": {
+          "requests": 919,
+          "identical_replies_and_stops": 95,
+          "differ_only_in_stop": 0,
+          "decision_prefixes": {
+            "1": {"reference_reaches": 919, "identical": 825},
+            "8": {"reference_reaches": 919, "identical": 648},
+            "32": {"reference_reaches": 919, "identical": 290},
+            "128": {"reference_reaches": 415, "identical": 26}
+          }
+        }
+      },
+      "all": {
+        "against_fp16": {
+          "requests": 919,
+          "passed": 839,
+          "reference_passed": 845,
+          "lost": 29,
+          "gained": 23,
+          "percentage_points": -0.6528835690968444,
+          "percentage_points_95": [-2.176278563656148,0.8705114254624592]
+        },
+        "agreement": {
+          "requests": 919,
+          "identical_replies_and_stops": 76,
+          "differ_only_in_stop": 0,
+          "decision_prefixes": {
+            "1": {"reference_reaches": 919, "identical": 825},
+            "8": {"reference_reaches": 919, "identical": 600},
+            "32": {"reference_reaches": 919, "identical": 236},
+            "128": {"reference_reaches": 415, "identical": 19}
+          }
+        }
+      },
+      "change_from_four_bits": {
+        "requests": 919,
+        "passed": 839,
+        "reference_passed": 831,
+        "lost": 25,
+        "gained": 33,
+        "percentage_points": 0.8705114254624592,
+        "percentage_points_95": [-0.7616974972796517,2.50272034820457]
+      }
+    }
+  },
+  "proof237-fresh": {
+    "scope": "Secondary comparison with fixed candidate. Check for identical four-bit paths and stops against the two independent primary launches. Confirm both interleaved trials and causal replay before aggregating.",
+    "groups": {
+      "fresh_instructions": {
+        "prompt_tiles4": {
+          "current": {
+            "requests": 225,
+            "visible_tokens": 68102,
+            "decisions": 68042,
+            "passes": 15871,
+            "pass_ms": 3.4637732919912674,
+            "decisions_per_pass": 4.287190473190095,
+            "accepted_per_pass": 3.287190473190095,
+            "seconds": 56.48724133145879,
+            "tokens_s": 1205.6173818152583
+          },
+          "reverse": {
+            "requests": 225,
+            "visible_tokens": 68102,
+            "decisions": 68042,
+            "passes": 15871,
+            "pass_ms": 3.4652488637762464,
+            "decisions_per_pass": 4.287190473190095,
+            "accepted_per_pass": 3.287190473190095,
+            "seconds": 56.511854542186484,
+            "tokens_s": 1205.0922864186202
+          },
+          "causal_decisions": 68267
+        },
+        "all": {
+          "current": {
+            "requests": 225,
+            "visible_tokens": 67931,
+            "decisions": 67868,
+            "passes": 15513,
+            "pass_ms": 3.1482159462961525,
+            "decisions_per_pass": 4.374911364661896,
+            "accepted_per_pass": 3.3749113646618962,
+            "seconds": 50.351899237866746,
+            "tokens_s": 1349.124879661203
+          },
+          "reverse": {
+            "requests": 225,
+            "visible_tokens": 67931,
+            "decisions": 67868,
+            "passes": 15513,
+            "pass_ms": 3.149509020639443,
+            "decisions_per_pass": 4.374911364661896,
+            "accepted_per_pass": 3.3749113646618962,
+            "seconds": 50.37310168519616,
+            "tokens_s": 1348.557022049802
+          },
+          "causal_decisions": 68093
+        }
+      },
+      "fresh_math": {
+        "prompt_tiles4": {
+          "current": {
+            "requests": 338,
+            "visible_tokens": 42141,
+            "decisions": 42141,
+            "passes": 3815,
+            "pass_ms": 3.4348064079040936,
+            "decisions_per_pass": 11.04613368283093,
+            "accepted_per_pass": 10.04613368283093,
+            "seconds": 15.692185004532803,
+            "tokens_s": 2685.476878320467
+          },
+          "reverse": {
+            "requests": 338,
+            "visible_tokens": 42141,
+            "decisions": 42141,
+            "passes": 3815,
+            "pass_ms": 3.43481733138413,
+            "decisions_per_pass": 11.04613368283093,
+            "accepted_per_pass": 10.04613368283093,
+            "seconds": 15.69279088510666,
+            "tokens_s": 2685.37319515257
+          },
+          "causal_decisions": 42479
+        },
+        "all": {
+          "current": {
+            "requests": 338,
+            "visible_tokens": 43064,
+            "decisions": 43064,
+            "passes": 3901,
+            "pass_ms": 3.1226727228855937,
+            "decisions_per_pass": 11.039220712637785,
+            "accepted_per_pass": 10.039220712637785,
+            "seconds": 14.770666717929998,
+            "tokens_s": 2915.5082043605344
+          },
+          "reverse": {
+            "requests": 338,
+            "visible_tokens": 43064,
+            "decisions": 43064,
+            "passes": 3901,
+            "pass_ms": 3.122203382019131,
+            "decisions_per_pass": 11.039220712637785,
+            "accepted_per_pass": 10.039220712637785,
+            "seconds": 14.769685155450134,
+            "tokens_s": 2915.701962956809
+          },
+          "causal_decisions": 43402
+        }
+      },
+      "extra_math": {
+        "prompt_tiles4": {
+          "current": {
+            "requests": 581,
+            "visible_tokens": 77597,
+            "decisions": 77597,
+            "passes": 7063,
+            "pass_ms": 3.436403902336125,
+            "decisions_per_pass": 10.986408041908538,
+            "accepted_per_pass": 9.986408041908538,
+            "seconds": 28.739388283953303,
+            "tokens_s": 2700.0226738759934
+          },
+          "reverse": {
+            "requests": 581,
+            "visible_tokens": 77597,
+            "decisions": 77597,
+            "passes": 7063,
+            "pass_ms": 3.4362848546772904,
+            "decisions_per_pass": 10.986408041908538,
+            "accepted_per_pass": 9.986408041908538,
+            "seconds": 28.738769401214086,
+            "tokens_s": 2700.0808182385804
+          },
+          "causal_decisions": 78178
+        },
+        "all": {
+          "current": {
+            "requests": 581,
+            "visible_tokens": 76754,
+            "decisions": 76753,
+            "passes": 6924,
+            "pass_ms": 3.1235188266605,
+            "decisions_per_pass": 11.085066435586366,
+            "accepted_per_pass": 10.085066435586366,
+            "seconds": 26.096183303452563,
+            "tokens_s": 2941.19638521413
+          },
+          "reverse": {
+            "requests": 581,
+            "visible_tokens": 76754,
+            "decisions": 76753,
+            "passes": 6924,
+            "pass_ms": 3.1230946466751957,
+            "decisions_per_pass": 11.085066435586366,
+            "accepted_per_pass": 10.085066435586366,
+            "seconds": 26.094230000540847,
+            "tokens_s": 2941.416550647754
+          },
+          "causal_decisions": 77334
+        }
+      }
+    }
+  }
+}
