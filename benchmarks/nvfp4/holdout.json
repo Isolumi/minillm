@@ -1,0 +1,1309 @@
+{
+  "commit": "66cd67066ba00647ade41a50e4f10d1231699ca3",
+  "engine_sha": "326bd4e83c9866f35f04a88b4482c66154c0241f2a753bf4ba6ce09e3ca6e003",
+  "device": "One RTX 5090, batch 1, context capacity 1152, fresh logical KV and no prefix cache",
+  "selection": "Selected on development and initial trials. The checks below have not influenced configuration selection.",
+  "candidate": "prompt_tiles4",
+  "settings": {
+    "draft": "tencent/Qwen3-8B-DSpine-b16",
+    "revision": "bdf1fb7373e72ef19139f66b4b259b9cac49bee6",
+    "ordered": true,
+    "fast_context": true,
+    "kind": "spine",
+    "branches": 31,
+    "temperature": null,
+    "rows": 98304,
+    "shortlist": 128,
+    "target_nvfp4": true,
+    "draft_nvfp4": true,
+    "calibrated": true,
+    "buckets": 8,
+    "defer_residual": true,
+    "native_top32": true,
+    "evict_weights_first": true,
+    "output_rank": 1536,
+    "attention_warps": 4,
+    "fused_prefill": true,
+    "output_buckets": 64,
+    "output_keep": 4,
+    "paired_attention": true,
+    "fused_mlp": true,
+    "parallel_reduction": true,
+    "proposal_rank": 1536,
+    "rescore": true,
+    "prompt_plans": true,
+    "reduced_first": true,
+    "prompt_gate": 32,
+    "bridge_rms_dtype": "float32",
+    "draft_depth": 31,
+    "vocabulary_source": "ernie-research/DCore-DSpark-Qwen3-8B-Budget16",
+    "tree_prices": [
+      [
+        [
+          0.6060606060606061,
+          1.0,
+          1.0,
+          1.15,
+          0.12
+        ],
+        [
+          0.6060606060606061,
+          1.0,
+          1.0,
+          1.15,
+          0.12
+        ],
+        [
+          0.6060606060606061,
+          1.0,
+          1.0,
+          1.15,
+          0.12
+        ]
+      ],
+      [
+        [
+          0.5882352941176471,
+          1.05,
+          1.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.5882352941176471,
+          1.05,
+          1.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.5882352941176471,
+          1.05,
+          1.0,
+          1.0,
+          0.0
+        ]
+      ],
+      [
+        [
+          0.4444444444444444,
+          1.0,
+          0.85,
+          1.4,
+          0.0
+        ],
+        [
+          0.8695652173913044,
+          1.2,
+          1.0,
+          0.85,
+          0.0
+        ],
+        [
+          0.6060606060606061,
+          1.0,
+          0.85,
+          0.7,
+          0.12
+        ]
+      ]
+    ],
+    "previous_pass_cutoff": 8,
+    "fuse_draft": true,
+    "compact_scales": true,
+    "share_ancestors": true,
+    "stripe_down": true,
+    "prefetch_gate": true,
+    "native_rotary": true,
+    "prefix_tiles": true,
+    "exclude_draft_stops": true,
+    "compact_draft_mlp": true,
+    "fit_bridge": true,
+    "prefetch_output": true,
+    "prefetch_qkv": true,
+    "pair_bonus": 3.0,
+    "parallel_prices": true,
+    "fp8_bridge": true,
+    "prompt_graphs": [
+      16,
+      192
+    ],
+    "first_qkv": true,
+    "learn_masks": true,
+    "overlap_verifier": true,
+    "overlap_draft": true,
+    "fused_messages": true,
+    "match_rows": true,
+    "pack_draft_attention": true,
+    "overlap_context": true,
+    "retime_qkv": true,
+    "overlap_prompt": true,
+    "prompt_tiles": true
+  },
+  "fingerprints": {
+    "model_revision": "b968826d9c46dd6066d109eabc6255188de91218",
+    "source_sha": "a3386f326bb47bd55afcaec41a448b81d4c08f9e93b927488bfd19a06d373276",
+    "packages": {
+      "torch": "2.13.0",
+      "triton": "3.7.1",
+      "transformers": "5.15.0",
+      "numpy": "2.5.2",
+      "nvidia-cublas": "13.1.1.3",
+      "pyarrow": "27.0.0"
+    },
+    "gpu": "NVIDIA GeForce RTX 5090, 620.85.02",
+    "cuda": "13.0",
+    "prompt_plans": 296,
+    "prompt_tiles_sha": "2949913b9561df0bffbca01c31137c3be10cc440ab24127901458ef38c60e8b3",
+    "basis_sha": "8745f390bb9980ce4b33fa4aeb4d8b6dc2ddbffe9f71c926eef9c33a4047f489",
+    "bucket_sha": "9368de0f90fbe8b9afba2518871cd676a885c9b0ed465f4e55a29812eea4464e",
+    "spine_sha": "fadfff76497498d50bd88acf78826c7474749efa3439d222d20aae74e2e65f37",
+    "spine_basis_sha": "8f722ed620135e4b50bfcace948601b43d9fe8cbedcd701c40501a16dc4714ef",
+    "bridge_sha": "465dd6ddc9deec24eb5a12915aaeec619fec452ce3fea20db93053d0789ac9c8",
+    "masks_sha": "fe86a2b78a72e6d765b85f46bde3e8558a8c2dc4b43a6ecef9182d2034b2b760",
+    "calibration_sha": "50dcafaa69991773af00c1247457007385218fbc38b6a0d245502fe84b018465",
+    "pctree_sha": "9ff7dea18ae763af34246e2d4d7f2fc78f96722bf398e26643bc435b31bde75d",
+    "nvfp4_sha": "9691b440f89388c83349a94ddb952186ddbbcce45e0a46c9d2f35239ae01fa15",
+    "native_sha": "63666c696d40f4eacb3ade83939590826c4a4ca69912ce9670c6e12113954974"
+  },
+  "policy_roles": "Use prompt_tiles4 with its four-bit MLP for the primary test. Test both fitted three-bit MLPs separately. Report all three regardless of held-out ranking. Keep task grades and exact agreement with FP16 separate. The intervals quantify uncertainty. No grading margin has been chosen to declare equivalence.",
+  "library_sha256": {
+    "work": {
+      "bucket.so": "9368de0f90fbe8b9afba2518871cd676a885c9b0ed465f4e55a29812eea4464e",
+      "extend.so": "f5aeed9b21ed2e5945f2e8030ef97f435f9d41032a98017153153a5f191ff97b",
+      "feedback.so": "0500a067f029de9a5a6fa2d94208c7e88836d7e6bc26c71c002bd1244a10e589",
+      "levels.so": "e6d41a142727c0475b8f2c5f132e755a6d0161414a32f3c709a598ff3b806675",
+      "nvfp4.so": "63666c696d40f4eacb3ade83939590826c4a4ca69912ce9670c6e12113954974",
+      "rows.so": "250c427e44d355b5408d0e3b9a36632a12776cb603a5b640b1ec0be99e8f7c24",
+      "shortlist.so": "847fd70d8b4744f28c23fe219572acdb0778ea05065712ba0aa809c22511d4e4",
+      "spine.so": "fadfff76497498d50bd88acf78826c7474749efa3439d222d20aae74e2e65f37",
+      "three.so": "e765dff3a2c9d8f97ea41c3cc01a24f733dd0e104f5b623f30da34f7c679e2df",
+      "tree.so": "4be3eb2eccc242105f46294f7f8804055945bd396d72e3b99135babb249ffa7d",
+      "tree_spine.so": "6d56c342d4a6550eabd8c421129b6dd2f1a936aa057a1efddfb08bd28904b2e5"
+    },
+    "tree": {
+      "extend.so": "a045fa192f50bbd4d09a97f91823d42e697bad47faaf4241d261e9b84af212f3",
+      "pctree.so": "aa24e8d7a8d6df9d5518c750c01bbdef761daea6403f9995e5358116a0499d5b"
+    },
+    "fork": {
+      "forktree.so": "651d8171d4defcdb4270dc9e296f162e57f756275a5ab8a0377a3361a9bbdc0f"
+    }
+  },
+  "families": {
+    "vllm": "v_xpress_4p_128c_split_fp8_noasync_head_nv4",
+    "sglang": "s_nv_kv16_arbora_t64_e0_head_nv4_packed",
+    "tensorrt_llm": "t_nv_kv16_dflash_zeng_head_nv4",
+    "llama_cpp": "llama_Q4_K_S_ds7_Q4_0_k7_p0.0",
+    "tensorrt_edge": "edge_quick64_64-8-15",
+    "torch_compile": "torch_chain_fp8_512_prefill",
+    "exllamav3": "exl3_b3_d15_a0_s0",
+    "tqllm": "tqllm_Q3_K_S_w7_e1_d0"
+  },
+  "family_settings": {
+    "vllm": {
+      "configuration": {
+        "model": "nv_kv16_head_nv4",
+        "dtype": "bfloat16",
+        "kv_cache_dtype": "auto",
+        "max_model_len": 1152,
+        "max_num_seqs": 1,
+        "enable_prefix_caching": false,
+        "gpu_memory_utilization": 0.85,
+        "generation_config": "vllm",
+        "disable_log_stats": true,
+        "seed": 0,
+        "skip_tokenizer_init": true,
+        "performance_mode": "interactivity",
+        "speculative_config": {
+          "method": "dflash",
+          "model": "xpress_4",
+          "num_speculative_tokens": 15,
+          "xpress_topc": 128,
+          "quantization": "fp8"
+        },
+        "async_scheduling": false,
+        "source": "nvidia/Qwen3-8B-NVFP4",
+        "checkpoint_revision": "ccd10a893cbca613259517c3efe08e151ddf2b8e",
+        "draft_revision": "278146509737924005a8e15d64787a32b27bb7ad",
+        "input_tokenizer_revision": "b968826d9c46dd6066d109eabc6255188de91218",
+        "draft_source": "UIUC-SSAIL/Qwen3-8B-XPress-b16",
+        "xpress_passes": 4,
+        "xpress_kernel": {
+          "kc": 128,
+          "rc": 32,
+          "do_mlp": false,
+          "num_stages": 1
+        },
+        "head_export": {
+          "format": "nv4",
+          "calibration": "997ff7910d243ff8b782a986812e60bf79c91d7b0e156e91b133dc7120339248",
+          "positions": 16216,
+          "head_bytes": 350060552,
+          "shard_sha256": "b04475498fadd003f70e00638c198d09e088bb86f4432722c0486ad154941578"
+        }
+      },
+      "runtime": {
+        "packages": {
+          "vllm": "0.36.0",
+          "torch": "2.14.0",
+          "triton": "3.8.0",
+          "flashinfer-python": "0.7.6.post1"
+        },
+        "mp": "0"
+      },
+      "primary_repeatability": {
+        "groups": {
+          "instructions": {
+            "requests": 128,
+            "changed_replies": 0,
+            "path_only": 0
+          },
+          "math": {
+            "requests": 192,
+            "changed_replies": 0,
+            "path_only": 0
+          }
+        },
+        "aggregation": "mean"
+      },
+      "primary_sha256": [
+        [
+          "d1de5baabc35563d0491741fdbcff7f46dd2f5492eb0685654c5acaa6b069875",
+          "c7a439cb495ef3e92d916f11f76a0f9c041cc32e5e65737ae1e064741e2f109a"
+        ],
+        [
+          "53e9955663ed77307fde6a0440f6176e92930a4b98b7bd50f3e7238d4e0c042d",
+          "4f2036050a0fe104516add1dad4aa95b7c7ba0762df10644ed3dbcd7f69e8247"
+        ]
+      ]
+    },
+    "sglang": {
+      "configuration": {
+        "model_path": "nv_kv16_head_nv4",
+        "dtype": "bfloat16",
+        "skip_tokenizer_init": true,
+        "context_length": 1152,
+        "max_running_requests": 1,
+        "disable_radix_cache": true,
+        "mem_fraction_static": 0.85,
+        "random_seed": 0,
+        "log_level": "info",
+        "kv_cache_dtype": "auto",
+        "speculative_algorithm": "DFLASH",
+        "speculative_draft_model_path": "path",
+        "speculative_draft_model_quantization": "unquant",
+        "speculative_num_draft_tokens": 64,
+        "cuda_graph_max_bs_decode": 1,
+        "attention_backend": "flashinfer",
+        "page_size": 1,
+        "head_export": {
+          "format": "nv4",
+          "calibration": "997ff7910d243ff8b782a986812e60bf79c91d7b0e156e91b133dc7120339248",
+          "positions": 16216,
+          "head_bytes": 350060552,
+          "shard_sha256": "b04475498fadd003f70e00638c198d09e088bb86f4432722c0486ad154941578"
+        },
+        "source": "nvidia/Qwen3-8B-NVFP4",
+        "checkpoint_revision": "ccd10a893cbca613259517c3efe08e151ddf2b8e",
+        "draft_source": "FutureMLS-Lab/Arbora",
+        "draft_revision": "4f454a494401b4428ed3833709b8d85060ef3f4b",
+        "arbora_revision": "54018897a08a3c6b39388271f75bbf6c9554cc4a",
+        "sglang_revision": "f5866545186f27a8a01c1a083e8c32809b5506f3",
+        "tree": {
+          "ARBORA_D2_TREE": "1",
+          "ARBORA_D2_TREE_SCORE": "selector",
+          "ARBORA_D2M_BUILD": "sort",
+          "ARBORA_D2M_TAIL": "fused",
+          "ARBORA_D2_DRAFT_BLOCK": "16"
+        },
+        "input_tokenizer_revision": "b968826d9c46dd6066d109eabc6255188de91218",
+        "base_drafter_revision": "ef1fa978d60db1c04434164a954e446d81245fd6",
+        "adapted_scorer_sha256": "c3c2562dec2757d0b1296f3ec6adf6e2d80801f07067c23174e29e4c42d6edf6"
+      },
+      "runtime": {
+        "packages": {
+          "torch": "2.13.0",
+          "transformers": "5.12.1",
+          "flashinfer-python": "0.6.18",
+          "sglang-kernel": "0.4.6.post1",
+          "sglang": "0.5.6.post3.dev9913+gf58665451"
+        }
+      },
+      "primary_repeatability": {
+        "groups": {
+          "instructions": {
+            "requests": 128,
+            "changed_replies": 0,
+            "path_only": 0
+          },
+          "math": {
+            "requests": 192,
+            "changed_replies": 0,
+            "path_only": 0
+          }
+        },
+        "aggregation": "mean"
+      },
+      "primary_sha256": [
+        [
+          "c1d264efff059c70a374c63ac55bf2ef655106e8bd4757534aacabc55de044db",
+          "1bf0048678888a6ab854f52bf8015bad806f082e62f881704bafa24e6b9886c8"
+        ],
+        [
+          "dd7354ee9a328fff4591a111c53ad9780cfa93eaa0abac8effb59f89a92e4504",
+          "7ec8cf0c2c3d6dc8f03533dd75175f73d81433a4794c86fde37a8289a8e9befd"
+        ]
+      ]
+    },
+    "tensorrt_llm": {
+      "configuration": {
+        "model": "nv_kv16_head_nv4",
+        "dtype": "bfloat16",
+        "skip_tokenizer_init": true,
+        "tensor_parallel_size": 1,
+        "max_batch_size": 1,
+        "max_seq_len": 1152,
+        "max_num_tokens": 1152,
+        "cuda_graph_config": {
+          "batch_sizes": [
+            1
+          ]
+        },
+        "kv_cache_config": {
+          "enable_block_reuse": false,
+          "free_gpu_memory_fraction": 0.7
+        },
+        "generation_config": "trtllm",
+        "speculative_config": {
+          "decoding_type": "DFlash",
+          "max_draft_len": 15,
+          "attention_backend": "VANILLA",
+          "mask_token_id": 151669,
+          "target_layer_ids": [
+            1,
+            9,
+            17,
+            25,
+            33
+          ],
+          "speculative_model": "dflash2_zeng_trt"
+        },
+        "head_export": {
+          "format": "nv4",
+          "calibration": "997ff7910d243ff8b782a986812e60bf79c91d7b0e156e91b133dc7120339248",
+          "positions": 16216,
+          "head_bytes": 350060552,
+          "shard_sha256": "b04475498fadd003f70e00638c198d09e088bb86f4432722c0486ad154941578"
+        },
+        "source": "nvidia/Qwen3-8B-NVFP4",
+        "checkpoint_revision": "ccd10a893cbca613259517c3efe08e151ddf2b8e",
+        "draft_revision": "fcf2d20449fa5086698f5329d756055770db7fed",
+        "input_tokenizer_revision": "b968826d9c46dd6066d109eabc6255188de91218",
+        "draft_source": "zeng164/Qwen3-8B-speculator.dflash2-block16-H20"
+      },
+      "runtime": {
+        "packages": {
+          "tensorrt_llm": "1.3.0",
+          "torch": "2.14.0",
+          "transformers": "5.5.4"
+        },
+        "trt_single_process": "1"
+      },
+      "primary_repeatability": {
+        "groups": {
+          "instructions": {
+            "requests": 128,
+            "changed_replies": 56,
+            "path_only": 0
+          },
+          "math": {
+            "requests": 192,
+            "changed_replies": 43,
+            "path_only": 0
+          }
+        },
+        "aggregation": "first"
+      },
+      "primary_sha256": [
+        [
+          "1c80d322d6832740fa187f6a691ad5e8ded8b1bb04241f1523e9fb93d5a78862",
+          "3bc9a121e788013c16613160590d87fefc7746ebcce0f66f691b3a2dd2912dd6"
+        ],
+        [
+          "50ac1c3070f5aeb21a76be365e94f0190af6a8e0c5d2e8e30f31d2259714c5ca",
+          "eb359b0f32ffb100910971782c858a8638495a039bfde906feeab8a83d54ae81"
+        ]
+      ]
+    },
+    "llama_cpp": {
+      "configuration": {
+        "source": "ggml-org/Qwen3-8B-GGUF",
+        "revision": "f437082300e3441b3c9247d181dfa1c27fc13eed",
+        "checkpoint_revision": "b968826d9c46dd6066d109eabc6255188de91218",
+        "input_tokenizer_revision": "b968826d9c46dd6066d109eabc6255188de91218",
+        "draft_revision": "03326e5043815da1f81b109078b2889737c26017",
+        "target": "Qwen3-8B-Q4_K_S.gguf",
+        "draft": "dspark-Qwen3-8B-Q4_0.gguf",
+        "switches": [
+          "-c",
+          "1152",
+          "-np",
+          "1",
+          "-fa",
+          "on",
+          "-ngl",
+          "99",
+          "-ngld",
+          "99",
+          "-t",
+          "3",
+          "--spec-type",
+          "draft-dspark",
+          "--spec-draft-n-max",
+          "7",
+          "--spec-draft-p-min",
+          "0.0",
+          "--temp",
+          "0",
+          "--seed",
+          "0"
+        ],
+        "server_context": "2bbde6cd123cb9e344cb7fe4f58746c7f28a204d",
+        "cache_prompt": false
+      },
+      "runtime": {
+        "packages": {
+          "llama.cpp": "2bbde6cd123cb9e344cb7fe4f58746c7f28a204d"
+        }
+      },
+      "primary_repeatability": {
+        "groups": {
+          "instructions": {
+            "requests": 128,
+            "changed_replies": 0,
+            "path_only": 0
+          },
+          "math": {
+            "requests": 192,
+            "changed_replies": 0,
+            "path_only": 0
+          }
+        },
+        "aggregation": "mean"
+      },
+      "primary_sha256": [
+        [
+          "5132cb2aa91726cc8f629316c606259418d56f765a709f1f3ba6e6215937a12e",
+          "4d4feac4ed6e3533c7d0f12962a1e5883d8d5afa999c0d8d573bceed47d41210"
+        ],
+        [
+          "e1ff2d7e0990ba204fe5eb43da0d8cfddf2df92a7edb145cc39d639a36e69cd6",
+          "286f58a0ba48025a754b46f63c53201b59514c43c92d96ea3b6ea5f6ea80a1e6"
+        ]
+      ]
+    },
+    "tensorrt_edge": {
+      "configuration": {
+        "engine": "quick64",
+        "draft_top_k": 8,
+        "verify_tokens": 64,
+        "proposal_tokens": 15,
+        "graph": true,
+        "prefix_reuse": false,
+        "source": "nvidia/Qwen3-8B-NVFP4",
+        "checkpoint_revision": "ccd10a893cbca613259517c3efe08e151ddf2b8e",
+        "input_tokenizer_revision": "b968826d9c46dd6066d109eabc6255188de91218",
+        "draft_revision": "8429d5d3d08f094eaff98bc6f542c96df82bf0a9"
+      },
+      "runtime": {
+        "packages": {
+          "tensorrt-edgellm": "0.12.2",
+          "tensorrt-cu13": "11.5.0.63"
+        }
+      },
+      "primary_repeatability": {
+        "groups": {
+          "instructions": {
+            "requests": 128,
+            "changed_replies": 0,
+            "path_only": 0
+          },
+          "math": {
+            "requests": 192,
+            "changed_replies": 0,
+            "path_only": 0
+          }
+        },
+        "aggregation": "mean"
+      },
+      "primary_sha256": [
+        [
+          "cfed7b941ed86ed49968cb4e4b604091412c742b1866b91a8e1c2a97bea8948d",
+          "b16b1ac21f89697f6294aa3458abb6c89ceb7ccaee9b2e54545724ae120e824d"
+        ],
+        [
+          "12dd45d60461dc0f2435f4eb17edc67cf050a20bf2a370553990da11c6c4d579",
+          "49f3104f5f0868245c6e2b6f4a5870f20666dc25eb9fd64f6f17796ff4c42147"
+        ]
+      ]
+    },
+    "torch_compile": {
+      "configuration": {
+        "source": "nvidia/Qwen3-8B-NVFP4",
+        "checkpoint_revision": "ccd10a893cbca613259517c3efe08e151ddf2b8e",
+        "draft_revision": "8429d5d3d08f094eaff98bc6f542c96df82bf0a9",
+        "input_tokenizer_revision": "b968826d9c46dd6066d109eabc6255188de91218",
+        "draft": "fp8",
+        "head": "fp8",
+        "topk": 512,
+        "compiled": "target and draft layers, Markov transition",
+        "prompt_compiled": true,
+        "cuda_graph": true
+      },
+      "runtime": {
+        "packages": {
+          "torch": "2.14.0",
+          "flashinfer-python": "0.7.6.post1",
+          "triton": "3.8.0",
+          "safetensors": "0.8.0"
+        }
+      },
+      "primary_repeatability": {
+        "groups": {
+          "instructions": {
+            "requests": 128,
+            "changed_replies": 0,
+            "path_only": 0
+          },
+          "math": {
+            "requests": 192,
+            "changed_replies": 0,
+            "path_only": 0
+          }
+        },
+        "aggregation": "mean"
+      },
+      "primary_sha256": [
+        [
+          "dbc5910b9d85b5f0e3df4d87d37e49b60be8c2e94c84ed27171d87e25bc3d386",
+          "0e3dfe5c2f9ee4d1c6ad9081fce46d181ff386e93913892d2a17a10a8d3a55b2"
+        ],
+        [
+          "d5701e121b615e327f9d029c8b9b5a845cf81646aa27ff06e4314fde1c7a15d9",
+          "18b8bf41a4bb6e9f584a1fbc23128b710ed6dbecb6f2194496e8c218c9c748bd"
+        ]
+      ]
+    },
+    "exllamav3": {
+      "configuration": {
+        "source": "turboderp/Qwen3-8B-exl3",
+        "checkpoint_revision": "c663f6db9256da28873d311634f481caeb81a2ef",
+        "bits": 3,
+        "draft": "z-lab/Qwen3-8B-DFlash-b16",
+        "draft_revision": "9b41424b7109f9c5413454f481b09a82b85333f4",
+        "num_draft_tokens": 15,
+        "dynamic_draft_tokens": false,
+        "sparse_draft_head": 0,
+        "input_tokenizer_revision": "b968826d9c46dd6066d109eabc6255188de91218"
+      },
+      "runtime": {
+        "packages": {
+          "torch": "2.13.0",
+          "exllamav3": "1.7.6+cu132.torch2.13.0"
+        }
+      },
+      "primary_repeatability": {
+        "groups": {
+          "instructions": {
+            "requests": 128,
+            "changed_replies": 30,
+            "path_only": 0
+          },
+          "math": {
+            "requests": 192,
+            "changed_replies": 7,
+            "path_only": 0
+          }
+        },
+        "aggregation": "first"
+      },
+      "primary_sha256": [
+        [
+          "9bf0e1ead2d20e54f59b7fdad7a5e27c6432e63f813ab17bb7e6284468d87a30",
+          "ac0e8eeeb7943f37b254294b21158321b3977e4f0bf4615500b43e19ca01c35e"
+        ],
+        [
+          "4711a06d3bea02b63a53a6e8a82996b38fc234d25491d058ec7c69ce7b719b6c",
+          "7bfcff9a2ac14f3c3d11b65df98c5dcec383ff34e038c3e68b090ba3dcbbb7b0"
+        ]
+      ]
+    },
+    "tqllm": {
+      "configuration": {
+        "checkpoint_revision": "b968826d9c46dd6066d109eabc6255188de91218",
+        "input_tokenizer_revision": "b968826d9c46dd6066d109eabc6255188de91218",
+        "target": "Qwen3-8B-Q3_K_S.gguf",
+        "target_sha256": "02cb7276dd26f3849620f8126f2191daa741d5a53fddd77698e5c79f541c4fab",
+        "draft": "tencent/Qwen3-8B-DSpine-b16",
+        "draft_revision": "bdf1fb7373e72ef19139f66b4b259b9cac49bee6",
+        "draft_sha256": "f693104ed1d105d451c22bf0b4dd810e786f5ad81382324499b31dc04e698b9a",
+        "width": 7,
+        "verification": "chain",
+        "exact": true,
+        "draft_window": 0,
+        "kv": "bf16",
+        "prefix_reuse": false,
+        "context_length": 1152,
+        "scratch_rows": 17
+      },
+      "runtime": {
+        "packages": {
+          "tqllm": "d1c788e835035d225416db1428d3b0850ed6d270"
+        }
+      },
+      "primary_repeatability": {
+        "groups": {
+          "instructions": {
+            "requests": 128,
+            "changed_replies": 0,
+            "path_only": 0
+          },
+          "math": {
+            "requests": 192,
+            "changed_replies": 0,
+            "path_only": 0
+          }
+        },
+        "aggregation": "mean"
+      },
+      "primary_sha256": [
+        [
+          "8ebe0e1406342427b87f068af2f5578b61627264e7dde2efb68e6448c00a64d4",
+          "6cd68600d848073de7909f6790aa196b84a1efddb07b8dbb08a6a8e4f7718fcf"
+        ],
+        [
+          "77fcfc3c93aa31481e44da6ef32c48a3fa17b93e765a3bfb145a5b6c556bbd83",
+          "10405fe28880a5bd5bb73644476d47d5c8efef188edde5ae35a490472fd3f0ae"
+        ]
+      ]
+    }
+  },
+  "competitor": "v_xpress_4p_128c_split_fp8_noasync_head_nv4",
+  "baseline_configuration": {
+    "model": "nv_kv16_head_nv4",
+    "dtype": "bfloat16",
+    "kv_cache_dtype": "auto",
+    "max_model_len": 1152,
+    "max_num_seqs": 1,
+    "enable_prefix_caching": false,
+    "gpu_memory_utilization": 0.85,
+    "generation_config": "vllm",
+    "disable_log_stats": true,
+    "seed": 0,
+    "skip_tokenizer_init": true,
+    "performance_mode": "interactivity",
+    "speculative_config": {
+      "method": "dflash",
+      "model": "xpress_4",
+      "num_speculative_tokens": 15,
+      "xpress_topc": 128,
+      "quantization": "fp8"
+    },
+    "async_scheduling": false,
+    "source": "nvidia/Qwen3-8B-NVFP4",
+    "checkpoint_revision": "ccd10a893cbca613259517c3efe08e151ddf2b8e",
+    "draft_revision": "278146509737924005a8e15d64787a32b27bb7ad",
+    "input_tokenizer_revision": "b968826d9c46dd6066d109eabc6255188de91218",
+    "draft_source": "UIUC-SSAIL/Qwen3-8B-XPress-b16",
+    "xpress_passes": 4,
+    "xpress_kernel": {
+      "kc": 128,
+      "rc": 32,
+      "do_mlp": false,
+      "num_stages": 1
+    },
+    "head_export": {
+      "format": "nv4",
+      "calibration": "997ff7910d243ff8b782a986812e60bf79c91d7b0e156e91b133dc7120339248",
+      "positions": 16216,
+      "head_bytes": 350060552,
+      "shard_sha256": "b04475498fadd003f70e00638c198d09e088bb86f4432722c0486ad154941578"
+    }
+  },
+  "rival_packages": {
+    "vllm": "0.36.0",
+    "torch": "2.14.0",
+    "triton": "3.8.0",
+    "flashinfer-python": "0.7.6.post1"
+  },
+  "rival_multiprocessing": "0",
+  "reference": "Unquantized MiniLLM FP16 Qwen3-8B at b968826d9c46dd6066d109eabc6255188de91218",
+  "protocol": {
+    "thinking": false,
+    "greedy": true,
+    "stop_ids": [
+      151645,
+      151643
+    ],
+    "max_new_tokens": 512,
+    "inputs": {
+      "fresh_instructions": {
+        "count": 225,
+        "sha256": "5976926554676e9909388a104d3b364c6136e2295c600b2c989fb40b6ad19234"
+      },
+      "fresh_math": {
+        "count": 338,
+        "sha256": "947e9e1e79cd004d0b452e108f0cd2da2cdca2d248af2e67fdd4c602ef8d2110"
+      },
+      "extra_math": {
+        "count": 581,
+        "sha256": "e89fef452a0c6bdd8cd3026f8f3e2ddd07845d91d693bc283e17a062de05d352"
+      },
+      "transfer": {
+        "count": 249,
+        "sha256": "981919a6e57d587f2fe16f72ffaf2ff1a4e2cb312e35596512bd00bb5a8ad24d"
+      },
+      "humaneval": {
+        "count": 164,
+        "sha256": "91e25c71799607a170329a9e092dc07eae12ab8cf06dcc02dc37babee33be3c1"
+      },
+      "squad": {
+        "count": 2061,
+        "sha256": "21d7f5355e4dfe954ce102f0773aa75366f041e900056cfb64f1e40f99e2aa9f"
+      }
+    },
+    "primary_metric": "Sum of visible reply tokens divided by sum of wall seconds from formatted IDs to completion. Include prefill, copies, synchronization and the last pass. Exclude load and warmup.",
+    "disjointness_check": {
+      "training_prompts_reserved": 2500,
+      "fitted_prompts": 2000,
+      "fit_input_sha": "c224abada9d9f27ce6eadc4fdbd729bdde6dcfe837c130b83a3896c39974bfa7",
+      "exploratory_sha": "69a88ef46ba761e748c115aa192b77ee278dbd8eb04d14fff1ac26f4cd1c8458",
+      "prior_unique_prompt_ids": 3296,
+      "overlap_in_exact_formatted_prompts": 0
+    },
+    "validation_input_audit": {
+      "checks": "Compare every token in each formatted prompt across the staged inputs for the runtimes. Match main benchmark indices and IDs against the pinned local data. Exclude any exact duplicates with previous groups, the reserved training pool or warmups. Also check case-folded Unicode NFKC text after collapsing whitespace. Counts refer to full formatted prompts. These checks cannot exclude paraphrases or prior exposure during model pretraining.",
+      "prior_unique": 3303,
+      "prior_counts": {
+        "training_reserved": 2500,
+        "warmup": 7,
+        "development_and_screening": 826
+      },
+      "fitted": 2000,
+      "training_sha": "c224abada9d9f27ce6eadc4fdbd729bdde6dcfe837c130b83a3896c39974bfa7",
+      "groups": {
+        "fresh_instructions": {
+          "requests": 225,
+          "sha256": "5976926554676e9909388a104d3b364c6136e2295c600b2c989fb40b6ad19234",
+          "min_prompt": 30,
+          "max_prompt": 373,
+          "exact_overlaps": 0,
+          "normalized_overlaps": 0,
+          "normalized_duplicates_within": 0
+        },
+        "fresh_math": {
+          "requests": 338,
+          "sha256": "947e9e1e79cd004d0b452e108f0cd2da2cdca2d248af2e67fdd4c602ef8d2110",
+          "min_prompt": 78,
+          "max_prompt": 202,
+          "exact_overlaps": 0,
+          "normalized_overlaps": 0,
+          "normalized_duplicates_within": 0
+        },
+        "extra_math": {
+          "requests": 581,
+          "sha256": "e89fef452a0c6bdd8cd3026f8f3e2ddd07845d91d693bc283e17a062de05d352",
+          "min_prompt": 76,
+          "max_prompt": 210,
+          "exact_overlaps": 0,
+          "normalized_overlaps": 0,
+          "normalized_duplicates_within": 0
+        },
+        "transfer": {
+          "requests": 249,
+          "sha256": "981919a6e57d587f2fe16f72ffaf2ff1a4e2cb312e35596512bd00bb5a8ad24d",
+          "min_prompt": 21,
+          "max_prompt": 631,
+          "exact_overlaps": 0,
+          "normalized_overlaps": 0,
+          "normalized_duplicates_within": 0
+        },
+        "humaneval": {
+          "requests": 164,
+          "sha256": "91e25c71799607a170329a9e092dc07eae12ab8cf06dcc02dc37babee33be3c1",
+          "min_prompt": 83,
+          "max_prompt": 436,
+          "exact_overlaps": 0,
+          "normalized_overlaps": 0,
+          "normalized_duplicates_within": 0
+        },
+        "squad": {
+          "requests": 2061,
+          "sha256": "21d7f5355e4dfe954ce102f0773aa75366f041e900056cfb64f1e40f99e2aa9f",
+          "min_prompt": 73,
+          "max_prompt": 636,
+          "exact_overlaps": 0,
+          "normalized_overlaps": 0,
+          "normalized_duplicates_within": 0
+        }
+      }
+    },
+    "held_out_timing": [
+      "fresh_instructions",
+      "fresh_math"
+    ],
+    "independent_launches_per_engine": 2,
+    "planned_primary_launch_order": [
+      [
+        "minillm",
+        "vllm",
+        "sglang",
+        "tensorrt_llm",
+        "llama_cpp",
+        "tensorrt_edge",
+        "torch_compile",
+        "exllamav3",
+        "tqllm"
+      ],
+      [
+        "tqllm",
+        "exllamav3",
+        "torch_compile",
+        "tensorrt_edge",
+        "llama_cpp",
+        "tensorrt_llm",
+        "sglang",
+        "vllm",
+        "minillm"
+      ]
+    ],
+    "aggregation": "Require identical greedy tokens and stops across repeats and average their per-request times. Keep every paired request, including cap hits. Report paired 95% intervals from 10,000 stratified request resamples with seed 5090.",
+    "comparison_panel": "Freeze the fastest complete instructions+math configuration per family by aggregate visible tokens/s. Average independent launches with identical outputs. Reselect the fastest frozen family on each fresh workload and in every paired resample. Keep a separate vLLM comparison for transfer and length controls.",
+    "secondary_metrics": "Rerank the same frozen panel by correct replies per second including failures. Also compare speed on exactly matching replies and stops as a selected subset.",
+    "initial_disagreement": "first_complete_launch",
+    "screening_repeats": "On a change in either initial task, retain the first full screening run for selection and grade the repeat separately. This handling was chosen after observing changes on the screening set, before testing the fresh set.",
+    "on_disagreement": "first_complete_launch",
+    "repeatability": "If any engine changes its output or recorded acceptance path on the timed or extra math prompts across launches, report the first launch for that engine with the second as a separate sensitivity check. Report the number changed. Do not pick the faster launch.",
+    "interpretation": "Compare the primary throughput ratio and its interval with 2. Also report the wall-time ratio, separate workloads and an equal-budget check on the initial prompts.",
+    "fp16_fallback_budget": "Diagnostic only on the timed requests. Given both complete measured replies and durations for free, what is the maximum number of whole answers and stops that match the FP16 reference if we select between FP16 and the primary candidate per request and require twice the fastest fixed rival rate? Report null if infeasible.",
+    "quality": "Grade the fresh instructions with Google IFEval strict prompt accuracy, all fresh and extra math by final numeric answer, and report paired percentage-point differences vs FP16. Count exact whole replies with stop IDs separately. No equivalence margin assumed.",
+    "transfer": {
+      "name": "nvidia/SPEED-Bench, public first turns only",
+      "revision": "9a5e0b3efca111030a2c0fbaa05180d33f06d0d4",
+      "sha256": "bb5ddc59123d0d3aebfb5bd70654dd6b56dde00a44b27153f408616073d08afb",
+      "analysis": "One launch per frozen runtime. Report the fastest panel competitor and overall exact agreement. Do not select configurations using these prompts."
+    },
+    "xpress_sensitivity": {
+      "scope": "Check sensitivity to the vLLM setting without changing the primary panel. The three XPress settings were selected on the initial 320 prompts before the held-out tests. Each led at least one request mixture during screening.",
+      "procedure": "For each additional configuration, run all 1,144 new prompts in two independent launches, reversing configuration order. Use the same timing groups, pairing, repeat policy, grades and bootstrap as the primary comparison. Test the enlarged set of fixed competitors on the scheduled mixture and across all mixtures of the two timed tasks.",
+      "controls": {
+        "v_xpress_4p_32c_split_fp8_noasync_head_nv4": {
+          "flags": [
+            "--xpress",
+            "--xpress-passes",
+            "4",
+            "--xpress-topc",
+            "32",
+            "--xpress-kernel",
+            "split",
+            "--variant",
+            "noasync",
+            "--lm-head",
+            "nv4"
+          ],
+          "screen": {
+            "configuration": {
+              "model": "nv_kv16_head_nv4",
+              "dtype": "bfloat16",
+              "kv_cache_dtype": "auto",
+              "max_model_len": 1152,
+              "max_num_seqs": 1,
+              "enable_prefix_caching": false,
+              "gpu_memory_utilization": 0.85,
+              "generation_config": "vllm",
+              "disable_log_stats": true,
+              "seed": 0,
+              "skip_tokenizer_init": true,
+              "performance_mode": "interactivity",
+              "speculative_config": {
+                "method": "dflash",
+                "model": "xpress_4",
+                "num_speculative_tokens": 15,
+                "xpress_topc": 32,
+                "quantization": "fp8"
+              },
+              "async_scheduling": false,
+              "source": "nvidia/Qwen3-8B-NVFP4",
+              "checkpoint_revision": "ccd10a893cbca613259517c3efe08e151ddf2b8e",
+              "draft_revision": "278146509737924005a8e15d64787a32b27bb7ad",
+              "input_tokenizer_revision": "b968826d9c46dd6066d109eabc6255188de91218",
+              "draft_source": "UIUC-SSAIL/Qwen3-8B-XPress-b16",
+              "xpress_passes": 4,
+              "xpress_kernel": {
+                "kc": 128,
+                "rc": 32,
+                "do_mlp": false,
+                "num_stages": 1
+              },
+              "head_export": {
+                "format": "nv4",
+                "calibration": "997ff7910d243ff8b782a986812e60bf79c91d7b0e156e91b133dc7120339248",
+                "positions": 16216,
+                "head_bytes": 350060552,
+                "shard_sha256": "b04475498fadd003f70e00638c198d09e088bb86f4432722c0486ad154941578"
+              }
+            },
+            "runtime": {
+              "packages": {
+                "vllm": "0.36.0",
+                "torch": "2.14.0",
+                "triton": "3.8.0",
+                "flashinfer-python": "0.7.6.post1"
+              },
+              "mp": "0"
+            },
+            "primary_repeatability": {
+              "groups": {
+                "instructions": {
+                  "requests": 128,
+                  "changed_replies": 0,
+                  "path_only": 0
+                },
+                "math": {
+                  "requests": 192,
+                  "changed_replies": 0,
+                  "path_only": 0
+                }
+              },
+              "aggregation": "mean"
+            },
+            "primary_sha256": [
+              [
+                "ce22f15fca10a275df2a0fa34d0fa1a03773ddc2c2b71c7fd32f13187e2ff865",
+                "e29700e98b659fc048873663f22790a12103f29ba3e83ce7ebf11d77716a01d2"
+              ],
+              [
+                "02b4d6ebcefe8f67d4d791e75fde4091253245fc937d26f7057c3302decd1108",
+                "4d8c01f6853e63f17bf154b6a30c12b0b3dae2376b155d22da478c47bc0111ef"
+              ]
+            ]
+          }
+        },
+        "v_xpress_6p_256c_split_fp8_noasync_head_nv4": {
+          "flags": [
+            "--xpress",
+            "--xpress-passes",
+            "6",
+            "--xpress-topc",
+            "256",
+            "--xpress-kernel",
+            "split",
+            "--variant",
+            "noasync",
+            "--lm-head",
+            "nv4"
+          ],
+          "screen": {
+            "configuration": {
+              "model": "nv_kv16_head_nv4",
+              "dtype": "bfloat16",
+              "kv_cache_dtype": "auto",
+              "max_model_len": 1152,
+              "max_num_seqs": 1,
+              "enable_prefix_caching": false,
+              "gpu_memory_utilization": 0.85,
+              "generation_config": "vllm",
+              "disable_log_stats": true,
+              "seed": 0,
+              "skip_tokenizer_init": true,
+              "performance_mode": "interactivity",
+              "speculative_config": {
+                "method": "dflash",
+                "model": "xpress",
+                "num_speculative_tokens": 15,
+                "xpress_topc": 256,
+                "quantization": "fp8"
+              },
+              "async_scheduling": false,
+              "source": "nvidia/Qwen3-8B-NVFP4",
+              "checkpoint_revision": "ccd10a893cbca613259517c3efe08e151ddf2b8e",
+              "draft_revision": "278146509737924005a8e15d64787a32b27bb7ad",
+              "input_tokenizer_revision": "b968826d9c46dd6066d109eabc6255188de91218",
+              "draft_source": "UIUC-SSAIL/Qwen3-8B-XPress-b16",
+              "xpress_passes": 6,
+              "xpress_kernel": {
+                "kc": 128,
+                "rc": 32,
+                "do_mlp": false,
+                "num_stages": 1
+              },
+              "head_export": {
+                "format": "nv4",
+                "calibration": "997ff7910d243ff8b782a986812e60bf79c91d7b0e156e91b133dc7120339248",
+                "positions": 16216,
+                "head_bytes": 350060552,
+                "shard_sha256": "b04475498fadd003f70e00638c198d09e088bb86f4432722c0486ad154941578"
+              }
+            },
+            "runtime": {
+              "packages": {
+                "vllm": "0.36.0",
+                "torch": "2.14.0",
+                "triton": "3.8.0",
+                "flashinfer-python": "0.7.6.post1"
+              },
+              "mp": "0"
+            },
+            "primary_repeatability": {
+              "groups": {
+                "instructions": {
+                  "requests": 128,
+                  "changed_replies": 0,
+                  "path_only": 0
+                },
+                "math": {
+                  "requests": 192,
+                  "changed_replies": 0,
+                  "path_only": 0
+                }
+              },
+              "aggregation": "mean"
+            },
+            "primary_sha256": [
+              [
+                "f99d91b3a20399ef91c5c9ecb26c7a214e9c94cc50cad956168f498d9c7a16a8",
+                "590749abccff6fd007199a6ce48c19ab7929c5dd778c3e034aca62c0e5bcb2cf"
+              ],
+              [
+                "8c2087df074406df48187adaa083013408274381d2ac6bc0b8830f9e0255847e",
+                "e832553d6c132b072834026de4bee2993ce7f5b2d5e03f58ca01812d99a833b1"
+              ]
+            ]
+          }
+        }
+      }
+    },
+    "secondary_mlp": {
+      "scope": "Secondary comparison only. The primary policy stays fixed regardless of the result.",
+      "plan": "all",
+      "dual_tables": true,
+      "configuration": "Replace gate, up and down weights in all 36 Qwen decode layers with the calibrated dual-table three-bit code. Share all other settings with the primary policy.",
+      "analysis": "Run two fresh interleaved comparisons against the four-bit verifier with offsets 0 and 1. Compare visible tokens/s and correct answers/s on the timed split. Grade extra math separately. Require matching replies, stops and pass boundaries across repeated local runs before averaging times. Replay both numerical targets causally.",
+      "calibration_sha256": "77721abb9daca9eb4b9e688f0bbd7f106fe41e04d731a199c334e90983024136",
+      "kernel_sha256": "e765dff3a2c9d8f97ea41c3cc01a24f733dd0e104f5b623f30da34f7c679e2df",
+      "driver_sha256": "1f916682a3b92bba3d0fabe971d7b77139074e53e8193e1736ac33b08d8178b9",
+      "loader_sha256": "e936e1ddaa425598a7c19876a369cf7eb405df2d2c881f0618a56bb7d9f55968",
+      "runtime_sha256": "1a784c77138c2ccfd90da1a0f96c56d8c31da7047a04b5fd09b8e72da871b5fd",
+      "settings": {
+        "prompt_tiles4": {
+          "base": "prompt_tiles4",
+          "three_bit_layers": {
+            "gate_up": [],
+            "down": []
+          },
+          "mlp_bytes": 2983723008
+        },
+        "all": {
+          "base": "prompt_tiles4",
+          "three_bit_layers": {
+            "gate_up": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13,
+              14,
+              15,
+              16,
+              17,
+              18,
+              19,
+              20,
+              21,
+              22,
+              23,
+              24,
+              25,
+              26,
+              27,
+              28,
+              29,
+              30,
+              31,
+              32,
+              33,
+              34,
+              35
+            ],
+            "down": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13,
+              14,
+              15,
+              16,
+              17,
+              18,
+              19,
+              20,
+              21,
+              22,
+              23,
+              24,
+              25,
+              26,
+              27,
+              28,
+              29,
+              30,
+              31,
+              32,
+              33,
+              34,
+              35
+            ]
+          },
+          "mlp_bytes": 2378170368
+        }
+      }
+    },
+    "secondary_panel": "Each calibrated three-bit version is a separate candidate against the same frozen rivals. For each candidate reselect the fastest of the frozen rivals for each metric in each paired draw. Compare visible tokens/s and correct replies/s, each including failures. Show the independent four-bit run and the paired four-bit controls separately. Count the maximum agreement with FP16 under a free, perfect choice between FP16, four-bit and both three-bit targets at 2x. These checks cannot replace the primary comparison.",
+    "secondary_fixed_mlp": {
+      "scope": "Secondary comparison only. The primary policy stays fixed regardless of the result.",
+      "plan": "all",
+      "dual_tables": false,
+      "fixed_table": true,
+      "configuration": "Replace gate, up and down weights in all 36 Qwen decode layers with the calibrated three-bit code with fixed signed magnitudes 0.5, 2, 4 and 6. Share all other settings with the primary policy.",
+      "analysis": "Run two fresh interleaved comparisons against the four-bit verifier with offsets 0 and 1. Compare visible tokens/s and correct answers/s on the timed split. Grade extra math separately. Require matching replies, stops and pass boundaries across repeated local runs before averaging times. Replay both numerical targets causally.",
+      "calibration_sha256": "ddc0ff9cfc4cd7247e1fa5e9bc21dc56cae9fd57b3b6358a54d297813dcbbfca",
+      "kernel_sha256": "e765dff3a2c9d8f97ea41c3cc01a24f733dd0e104f5b623f30da34f7c679e2df",
+      "driver_sha256": "1f916682a3b92bba3d0fabe971d7b77139074e53e8193e1736ac33b08d8178b9",
+      "loader_sha256": "e936e1ddaa425598a7c19876a369cf7eb405df2d2c881f0618a56bb7d9f55968",
+      "runtime_sha256": "1a784c77138c2ccfd90da1a0f96c56d8c31da7047a04b5fd09b8e72da871b5fd",
+      "settings": {
+        "prompt_tiles4": {
+          "base": "prompt_tiles4",
+          "three_bit_layers": {
+            "gate_up": [],
+            "down": []
+          },
+          "mlp_bytes": 2983723008
+        },
+        "all": {
+          "base": "prompt_tiles4",
+          "three_bit_layers": {
+            "gate_up": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13,
+              14,
+              15,
+              16,
+              17,
+              18,
+              19,
+              20,
+              21,
+              22,
+              23,
+              24,
+              25,
+              26,
+              27,
+              28,
+              29,
+              30,
+              31,
+              32,
+              33,
+              34,
+              35
+            ],
+            "down": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13,
+              14,
+              15,
+              16,
+              17,
+              18,
+              19,
+              20,
+              21,
+              22,
+              23,
+              24,
+              25,
+              26,
+              27,
+              28,
+              29,
+              30,
+              31,
+              32,
+              33,
+              34,
+              35
+            ]
+          },
+          "mlp_bytes": 2378170368
+        }
+      }
+    },
+    "additional_transfer_checks": {
+      "timing": "One launch per frozen engine, greedy, 512 token cap. Also rerank for correct replies/s. Neither contributes to the primary speed ratio.",
+      "code": "All 164 openai/openai_humaneval tasks, revision 7dce6050a7d6d172f3cc5c32aa97f52fa1a2e544. First Python fence or raw text, no repairs. One sample per prompt. CPython WASI, verify all canonical answers.",
+      "qa": "First eligible question per distinct rajpurkar/squad validation passage in file order, revision 7b6d24c440a36b6815f21b70d25016731768db1f. Normalized exact match and token F1.",
+      "tasks_sha": "8abea7198e170e33e961427c247baa3ab124f7260e0479ef01b8638d2a6695b6",
+      "judge_sha": "77e0a841084a6830fd1e0f593b63c96d7cc60c92a9da71ee794c3f96365a9f46"
+    },
+    "distribution": {
+      "name": "Salesforce/wikitext wikitext-2-raw-v1 test",
+      "sha256": "5f1bea067869d04849c0f975a2b29c4ff47d867f484f5010ea5e861eab246d91",
+      "analysis": "Report teacher-forced dense-head log loss and top-1 agreement separately for the FP8 control and the candidate."
+    }
+  }
+}
