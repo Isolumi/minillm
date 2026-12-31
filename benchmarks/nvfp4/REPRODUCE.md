@@ -2,6 +2,29 @@
 
 Run from the repository root in Bash on an idle RTX 5090. Use the [project environment and pinned Qwen3-8B checkpoint](../../README.md#run), CUDA 13 with `nvcc`, and an SM120a build. Treat each output path as a new trial. Raw replies, fitted tensors and binaries belong under the ignored `benchmarks/runs/` directory.
 
+## Prepare a local server
+
+For just the accelerated server, use the [setup script](../../scripts/prepare_5090.sh). Start from the pinned Qwen checkpoint and project environment. Run the GPU stages with the server stopped.
+
+```bash
+bash scripts/prepare_5090.sh
+MINILLM_BACKEND=nvfp4 .venv/bin/python main.py
+```
+
+The script accepts one stage name per invocation. With no arguments it runs the first four in order.
+
+| Stage | Work |
+| --- | --- |
+| `fetch` | Download and verify the pinned draft models and datasets. Install PyArrow into the local benchmark dependencies if necessary. |
+| `build` | Compile the SM120a libraries. Repeat this stage after CUDA source changes. |
+| `fit` | Collect development replies, calibrate Qwen's projections, prepare DSpine and fit the draft corrections and mask embeddings on 2,000 training prompts. |
+| `check` | Warm the benchmark decoder, then time three replies to the Toronto question. |
+| `fixed` or `dual` | Fit an optional three-bit MLP with [one or two tables](diagnostics/three.md). Run this after the four-bit fit. |
+
+The 2,000 training requests produced about 11 GiB of traces here. Keep those traces to reproduce the fits. The fitted weights, binaries and traces live under `benchmarks/runs/{forktree,pctree,nvfp4}`. Override those paths with `MINILLM_FORK_WORK`, `MINILLM_PCTREE_WORK` and `MINILLM_NVFP4_WORK` for both setup and serving. The fit stage reuses completed files. For a clean rebuild choose new directories.
+
+The remaining sections show how to repeat individual steps, test the numerical changes and compare other engines. Use separate result paths for new trials.
+
 ## Fit once
 
 Start with the [DFlash setup](../forktree/README.md#reproduce) through its first test command. It supplies `forktree.so`, the pinned data and PyArrow. The FP8 target uses the existing [activation scales](../forktree/scales.json).
@@ -568,7 +591,7 @@ Each policy gets a warmup. The timed runs rotate which policy goes first. The ti
 
 ### Run the HTTP server
 
-The [NVFP4 backend](runtime.py) runs `prompt_tiles4` in the existing Responses API. Prepare the artifacts above through [the short prefill check](#shorten-prefill-for-common-prompt-lengths). The server only reads local artifacts. It uses the pinned Qwen3-8B checkpoint, the DSpine checkpoint and the vocabulary selected from DSpark. It skips loading the DFlash and DSpark transformer layers. The prompt graphs and decoder share one cache, so use one process per GPU.
+The [NVFP4 backend](runtime.py) runs `prompt_tiles4` in the existing Responses API. Use the [setup script](#prepare-a-local-server) or follow the manual steps through [the short prefill check](#shorten-prefill-for-common-prompt-lengths). The server only reads local artifacts. It uses the pinned Qwen3-8B checkpoint, the DSpine checkpoint and the vocabulary selected from DSpark. It skips loading the DFlash and DSpark transformer layers. The prompt graphs and decoder share one cache, so use one process per GPU.
 
 ```bash
 export MINILLM_FORK_WORK="$fork" MINILLM_PCTREE_WORK="$tree" MINILLM_NVFP4_WORK="$work"
@@ -599,7 +622,7 @@ With the larger budget, the server captures a second decode graph. Both graphs s
 * **Prefill.** Each layer still fills KV for the entire prompt. In layer 36, only the last query needs an attention result and the following projections. For each large matrix shape, the server checks a faster cuBLASLt plan against the regular FP8 product on the first layer that uses it. It keeps the reference result and reuses the plan on later layers only if the two FP32 outputs matched exactly.
 * **Decode.** Four warps in a block read the same prompt keys and values for four pairs of queries. [Three rotating buffers](verify.cuh) let each warp fetch the next keys and values as it processes a tile of 16 positions. The [merge](diagnostics/rows.cu) retains the original softmax reduction order.
 
-To compare both paths on the same 12-key retrieval prompts, stop the server and run the following command. Add `--dual` to repeat with the optional three-bit weights.
+To compare both paths on the same 12-key retrieval prompts, stop the server and run the following command. Add `--fixed` or `--dual` to repeat with the optional three-bit weights.
 
 ```bash
 "$py" -m benchmarks.nvfp4.diagnostics.long_requests "${paths[@]}" \
@@ -610,9 +633,14 @@ The [test](diagnostics/long_requests.py) alternates which path runs first. It ti
 
 #### Optional three-bit MLP
 
-The [two-table fit](diagnostics/three.md#can-each-group-choose-its-own-eight-values) changes all 36 decode MLPs. The FP8 prompt pass, attention weights and DSpine draft stay fixed. The server defaults to `MINILLM_NVFP4_MLP=nvfp4`. To use the faster experimental weights after fitting them, run
+The [fixed table](diagnostics/three.md#what-if-every-group-uses-one-table) and [two-table fit](diagnostics/three.md#can-each-group-choose-its-own-eight-values) change all 36 decode MLPs. The FP8 prompt pass, attention weights and DSpine draft stay fixed. The four-bit server uses `MINILLM_NVFP4_MLP=nvfp4` by default. Choose one of these pairs after setup.
 
 ```bash
+bash scripts/prepare_5090.sh fixed
+MINILLM_BACKEND=nvfp4 MINILLM_NVFP4_MLP=fixed3 "$py" main.py
+
+# Or stop the server, then try the two-table fit.
+bash scripts/prepare_5090.sh dual
 MINILLM_BACKEND=nvfp4 MINILLM_NVFP4_MLP=dual3 "$py" main.py
 ```
 
@@ -623,7 +651,7 @@ The loader verifies the fitted file hashes and checks each packed layer against 
     --policy prompt_tiles4 --trial "$work/paired-dual-mix-0.json" --out "$work/dual-http.json"
 ```
 
-On 320 screening prompts the three-bit server matched every benchmark response, stop and pass boundary. The local client measured 1,694 visible tokens/s, including 0.85 ms median overhead per request. The [quality comparison](diagnostics/three.md#does-the-speedup-preserve-answers) uses separate FP16 answers.
+On 320 screening prompts the two-table server matched every benchmark response, stop and pass boundary. The local client measured 1,694 visible tokens/s, including 0.85 ms median overhead per request. The [quality comparison](diagnostics/three.md#does-the-speedup-preserve-answers) uses separate FP16 answers.
 
 ### Separate shortlist misses from ranking mistakes
 
