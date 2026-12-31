@@ -334,6 +334,17 @@ probe headroom deep-room --policy spine4 --paths "$work/deep-slots.json" "$work/
 
 [The joint replay](routing.py) first picks the faster measured drafter for each whole request. Then it works backward from each reply's end to find the cheapest sequence of passes. One calculation can switch drafters, another can also change verifier width. They assume advance knowledge of each match, no overhead for switching, and free upkeep of the second drafter's cache. These optimistic estimates help decide whether a real routing experiment is worthwhile.
 
+## What if the reply fills the cache?
+
+With the larger context allocation, both attention graphs share the same KV buffers. A short prompt starts with ordinary attention. When a pass begins with at least 1,152 cached positions, the verifier switches to the pipelined graph. The newest selected token is still waiting to enter the cache, so the threshold counts the prompt plus all but that token.
+
+```bash
+probe diagnostics.long_requests long-output --growing
+probe diagnostics.long_requests long-output-dual --growing --dual
+```
+
+The [long-request test](long_requests.py) adds four short prompts that ask for long lists. It alternates the order of the two runs, initializes unused cache entries differently, and checks IDs, stop reasons, pass lengths, lookup decisions and committed KV data. These synthetic prompts exercise the transition. They can be much easier to predict than ordinary replies.
+
 ## When prefill dominates the request
 
 [Four-bit prefill](prefill4.py) tests whether the calibrated decoder weights can also speed up the prompt. It converts their layout once for PyTorch's native `scaled_mm`. The CUDA encoder writes each prompt row in the new layout, including scale tiles for incomplete groups of 128 rows. Padding rows go only to the matrix product. Every attention call still sees the true prefix length.

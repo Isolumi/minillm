@@ -455,3 +455,34 @@ def test_packed_prompt_copies_match_reference(size):
         end = rng.randint(0, size)
         reply = [151934] + prompt[max(0, end - rng.randint(1, 48)) : end]
         assert lookup(compact, prompt, reply) == lookup(ref, prompt, reply)
+
+
+def test_verifier_switch_counts_committed_tokens_and_resets_each_request(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from benchmarks.forktree import engine
+
+    p = object.__new__(engine.Prototype)
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
+    monkeypatch.setattr(engine, "lookup", lambda *_: [])
+    p.prefill = lambda _: 1
+    p.eos = (999,)
+    p.cache = torch.empty(1, engine.WIDTH + 32)
+    p.draft_graph = Mock()
+    p.device_search = True
+    # Each pass returns two more tokens. The new root isn't cached yet.
+    p.search = SimpleNamespace(reset=Mock(), result=torch.tensor([2, 3, 4]))
+    used = []
+    p.target_graph = SimpleNamespace(replay=lambda: used.append("short"))
+    large = SimpleNamespace(replay=lambda: used.append("long"))
+    p.target_transition = (6, large)
+    p.generate([10, 11, 12], 7)  # Three, five, seven positions already in KV.
+    assert used == ["short", "short", "long"]
+    used.clear()
+    p.generate([1, 2, 3, 4], 9)  # Four, six, eight, ten.
+    assert used == ["short", "long", "long", "long"]
+    used.clear()
+    p.target_transition = None
+    p.generate([10, 11, 12], 7)
+    assert used == ["short"] * 3

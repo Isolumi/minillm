@@ -171,6 +171,9 @@ class Prototype:
     """One resident target and drafter. Change search policy outside graph capture."""
 
     packed_prompt = False
+    # Optional (committed prefix length, verifier graph) for longer replies.
+    # Both captures must share the same token, position, search and KV buffers.
+    target_transition = None
 
     def __init__(self, path, model, *, capacity=CONTEXT):
         if type(capacity) is not int or not CONTEXT <= capacity <= 32768 - WIDTH:
@@ -433,6 +436,8 @@ class Prototype:
             self.search.reset(prompt, output[0], limit)
         lengths, copies = [], []
         table = prompt_index(prompt, packed=self.packed_prompt and len(prompt) >= 512)
+        target = self.target_graph
+        transition = self.target_transition
         while len(output) < limit and output[-1] not in self.eos:
             guesses = lookup(table, prompt, output)
             children = None
@@ -442,7 +447,11 @@ class Prototype:
                 self.draft_graph.replay()
                 if not self.device_search:
                     children = self._host_plan(output[-1])
-            self.target_graph.replay()
+            # The last emitted token enters the cache in this pass.
+            if transition is not None and len(prompt) + len(output) - 1 >= transition[0]:
+                target = transition[1]
+                transition = None
+            target.replay()
             if self.device_search:
                 result = self.search.result.tolist()
                 n = result[0]

@@ -211,6 +211,7 @@ def _load(model, fork, pctree, work, *, mlp="nvfp4", capacity=CONTEXT):
         bm.capture_spine(p, POLICY)
         if capacity > CONTEXT:
             p.long = _long_graph(p, work)
+            p.target_transition = (CONTEXT, p.long.target_graph)
         torch.cuda.empty_cache()
         return p
     except BaseException:

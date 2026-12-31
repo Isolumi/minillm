@@ -1,5 +1,6 @@
 """Compare long requests with ordinary and pipelined attention in the same server."""
 
+import copy
 import json
 import sys
 
@@ -9,6 +10,7 @@ from benchmarks.forktree.data import digest
 from benchmarks.forktree.engine import REQUEST
 from benchmarks.forktree.native import CONTEXT
 from minillm.runner import ContextLimitExceeded
+from minillm.tokenizer import encode
 
 from ..benchmark import parser
 from ..comparison import span
@@ -35,10 +37,15 @@ def check_cache(p, prompt):
         raise ValueError("The first token or a prompt KV plane changed")
 
 
+def control(runner):
+    """Use one graph for the whole request with the same weights and KV buffers."""
+    engine = copy.copy(runner.engine)
+    engine.target_transition = None
+    return engine
+
+
 def compare(runner, rows, budget):
-    # Same weights and cache allocation. The control can use the same long
-    # context, but bypasses both of the long-prompt optimizations.
-    engine = runner.engine
+    engine = control(runner)
     jobs = {"normal": engine.generate, "service": runner.generate_with_stats}
     batches = {k: [] for k in jobs}
     for generate in jobs.values():
@@ -62,7 +69,7 @@ def compare(runner, rows, budget):
 
 def edges(runner, row):
     """Exercise both sides of the dispatch boundary and exactly full requests."""
-    p = runner.engine
+    p = control(runner)
     source = row["prompt"] + REQUEST["ids"] * 16
     probes = [(CONTEXT - 1, LIMIT), (CONTEXT, LIMIT), (CONTEXT + 1, LIMIT)]
     probes.extend((runner.capacity - n, n) for n in (1, 63, 127, LIMIT))
@@ -81,6 +88,67 @@ def edges(runner, row):
     except ContextLimitExceeded:
         return probes
     raise ValueError("The runner accepted an oversized request")
+
+
+def growing(runner, tok, *, dual):
+    """Check the switch inside a single reply. Only the target graph should change."""
+    prompts = [
+        (
+            "Return a JSON array of the positive integers from 1 to 10000 in ascending order. "
+            "Write out every integer in full. Do not use ellipses or any other text."
+        ),
+        (
+            'Generate 3000 short log records for a test in lines of the form "001. ready" then '
+            '"002. ready" and so on, with the numbers increasing by one each line. Start immediately '
+            "and continue to record 3000."
+        ),
+        (
+            "Create a line-by-line list of the first 3500 even numbers and their squares in the "
+            'form "2 squared is 4". Start now. Include every row individually.'
+        ),
+        (
+            "I need a CSV with a header row and 2000 numbered rows of synthetic transactions. "
+            "The columns are id, date, amount, status. Fill in the entire file as CSV with no surrounding text."
+        ),
+    ]
+    jobs = {"normal": control(runner).generate, "service": runner.generate_with_stats}
+    cache = runner.engine.cache
+    result = []
+    for i, text in enumerate(prompts):
+        ids = encode(tok, text)
+        row = {"index": i, "prompt": ids}
+        limit = 4096 if dual or i in (1, 2) else 8192
+        batches = {}
+        for j, name in enumerate(list(jobs)[:: (-1) ** i]):
+            cache.fill_(0x7FFF if j else 0)
+            batches[name] = measure([row], limit, jobs[name])
+            end = len(ids) + len(sequence(batches[name][0])) - 1
+            if not j:
+                expected = cache[:, :end].clone()
+            elif not torch.equal(expected, cache[:, :end]):
+                raise ValueError("The graph transition changed the committed KV cache")
+        del expected
+        mean = average(list(batches.values()))[0]
+        prefix = len(ids)
+        changed = 0
+        for count in mean["block_lengths"]:
+            changed += prefix >= CONTEXT
+            prefix += count
+        if prefix != end:
+            raise ValueError("Cache and committed pass lengths disagree")
+        result.append(
+            {
+                "prompt_tokens": len(ids),
+                "limit": limit,
+                "visible_tokens": len(mean["output_ids"]),
+                "passes": len(mean["block_lengths"]),
+                "long_passes": changed,
+                "total_ms": {k: v[0]["total_ms"] for k, v in batches.items()},
+            }
+        )
+    if not any(row["long_passes"] for row in result):
+        raise ValueError("No request reached the second verifier")
+    return result
 
 
 def run(args):
@@ -113,6 +181,8 @@ def run(args):
                     *(record[k]["wall_ms_per_request"] for k in ("normal", "service")),
                 )
             result["boundaries"] = edges(runner, rows[0])
+            if args.growing:
+                result["growing"] = growing(runner, tok, dual=args.dual)
             result["memory_after_generation"] = mark()
         with loopback.connection(server.app) as client:
             for prompt, ref in reversed(checks):
@@ -133,4 +203,7 @@ if __name__ == "__main__":
     cli = parser(__doc__)
     cli.add_argument("--requests", type=int, default=24)
     cli.add_argument("--dual", action="store_true")
+    cli.add_argument(
+        "--growing", action="store_true", help="Also check long replies to short prompts"
+    )
     run(cli.parse_args())
