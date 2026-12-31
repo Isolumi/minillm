@@ -60,6 +60,51 @@ def hindsight(samples, weights, rates):
     return result
 
 
+def exact_budget(visible, wall_ms, exact, target):
+    """Best whole-reply agreement at a fixed aggregate rate, given perfect hindsight.
+
+    Rows are complete decoder options. Columns are paired requests. The
+    first row is the reference. Assume one free choice per request, before
+    generation, with the output and runtime of each choice already known.
+    """
+    visible, wall_ms, exact = map(np.asarray, (visible, wall_ms, exact))
+    if (
+        visible.ndim != 2
+        or not visible.size
+        or visible.shape != wall_ms.shape
+        or visible.shape != exact.shape
+        or exact.dtype != np.bool_
+        or not exact[0].all()
+        or not np.isfinite(visible).all()
+        or not np.isfinite(wall_ms).all()
+        or (visible < 0).any()
+        or (wall_ms <= 0).any()
+        or ((visible != visible[0]) & exact).any()
+        or not np.isfinite(target)
+        or target <= 0
+    ):
+        raise ValueError("Expected aligned timings, reference matches and a positive rate")
+    # Sum of slack >= 0 is equivalent to aggregate tokens/s >= target.
+    # Choosing an exact reply costs the slack we lose on that request.
+    # Every match counts once, so taking the smallest costs first is optimal.
+    slack = 1000.0 * visible / target - wall_ms
+    best = slack.max(axis=0)
+    matching = np.where(exact, slack, -np.inf).max(axis=0)
+    costs = np.sort(best - matching)
+    budget = best.sum()
+    eps = np.finfo(float).eps * 16 * np.abs(wall_ms).sum()
+    return {
+        "requests": len(costs),
+        "target_tokens_s": float(target),
+        "max_exact_with_stop": (
+            int((costs.cumsum() <= budget + eps).sum()) if budget >= -eps else None
+        ),
+        "fastest_all_exact_tokens_s": float(
+            1000 * visible[0].sum() / np.where(exact, wall_ms, np.inf).min(axis=0).sum()
+        ),
+    }
+
+
 def audit(samples, instructions=None):
     """Change the request mix for timing only. Keep the complete task denominators."""
     result = compare(samples, instructions)
@@ -69,6 +114,24 @@ def audit(samples, instructions=None):
     # Preserve all strata even at shares 0 and 1 so requests line up in sensitivity runs.
     weights = (share, 1 - share)
     result["hindsight"] = hindsight(samples, weights, result["rates"])
+    # This count applies to the original, unweighted request set. A custom
+    # mixture changes the value of each match as well as its time budget.
+    if instructions is None:
+        leader = result["comparison"]["tokens_s"]["fastest"]
+        target = 2 * result["rates"][leader]["tokens_s"]
+        if target > 0:
+
+            def choices(field):
+                return np.array(
+                    [
+                        [x for key in timed for x in groups[key]["by_family"][name][field]]
+                        for name in ("reference", "minillm")
+                    ]
+                )
+
+            result["hindsight"]["fp16_or_minillm"] = exact_budget(
+                choices("visible"), choices("wall_ms"), choices("answer") == 0, target
+            )
 
     def draws(family, *fields):
         strata = []

@@ -4,11 +4,35 @@ from itertools import product
 import numpy as np
 import pytest
 
-from benchmarks.nvfp4.comparison.audit import audit, best_rate
+from benchmarks.nvfp4.comparison.audit import audit, best_rate, exact_budget
 from benchmarks.nvfp4.comparison.mix import minimum, worst_mixes
 from benchmarks.nvfp4.comparison.mix import product as mix_product
 from benchmarks.nvfp4.comparison.paired import fastest
 from benchmarks.nvfp4.comparison.samples import compare, export
+
+
+@pytest.mark.parametrize("goal", [10, 500, 1000, 1250, 2000, 100_000])
+def test_exact_budget_matches_exhaustive_request_routing(goal):
+    visible = np.array([[1, 3, 8, 7], [2, 3, 8, 8], [1, 5, 9, 6]])
+    ms = np.array([[20, 30, 40, 50], [1, 2, 3, 4], [1, 3, 5, 6]])
+    # Matching lengths alone are insufficient. A different stop can still
+    # make an otherwise matching answer ineligible.
+    exact = np.array([[True] * 4, [False, True, False, False], [True, False, False, False]])
+    possible = []
+    for policies in product(range(3), repeat=4):
+        picked = np.array(policies), np.arange(4)
+        rate = 1000 * visible[picked].sum() / ms[picked].sum()
+        possible.append((int(exact[picked].sum()), rate))
+    actual = exact_budget(visible, ms, exact, goal)
+    assert actual["max_exact_with_stop"] == max(
+        (n for n, rate in possible if rate >= goal), default=None
+    )
+    assert actual["fastest_all_exact_tokens_s"] == max(r for n, r in possible if n == 4)
+
+
+def test_exact_budget_rejects_length_changes_on_equal_replies():
+    with pytest.raises(ValueError, match="reference matches"):
+        exact_budget([[3], [2]], [[4], [1]], [[True], [True]], 10)
 
 
 def fixture():
