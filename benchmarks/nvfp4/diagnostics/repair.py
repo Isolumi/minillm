@@ -20,7 +20,7 @@ from benchmarks.forktree.native import WIDTH
 from ..benchmark import POLICIES, configure, prepare_engine, spine_parser
 from ..comparison.paired import interval, resample
 from ..comparison.protocol import sequence
-from .recycling import Observe, decisions
+from .recycling import SOURCES, Observe, decisions, token_source
 
 SCENARIOS = (
     "observed",
@@ -28,6 +28,9 @@ SCENARIOS = (
     "one_in_four",
     "first",
     "long",
+    "repeated_token",
+    "new_token",
+    "rank_one",
     "top_four",
     "listed",
     "absent",
@@ -42,10 +45,14 @@ def replace_leaf(nodes, suffix, length):
     """Keep the matching path and all but one unused leaf. Rebuild the ancestor masks."""
     ids, parents = nodes
     if not 1 <= length < min(len(ids), len(suffix)):
-        raise ValueError("A repair needs an unused slot and another decision after the miss")
+        raise ValueError(
+            "A repair needs an unused slot and another decision after the miss"
+        )
     parent = 0
     for token in suffix[: length - 1]:
-        parent = next(i for i, p in enumerate(parents) if p == parent and ids[i] == token)
+        parent = next(
+            i for i, p in enumerate(parents) if p == parent and ids[i] == token
+        )
     child = suffix[length - 1]
     if any(p == parent and t == child for p, t in zip(parents, ids, strict=True)):
         raise ValueError("The missing child was already present")
@@ -65,7 +72,7 @@ def replace_leaf(nodes, suffix, length):
     return [tokens, depths, masks], links
 
 
-def repair(mode, ticket, search, length, remaining, previous):
+def repair(mode, ticket, search, length, remaining, previous, source=None):
     if mode == "observed":
         return False
     if mode in ("one_in_ten", "one_in_four"):
@@ -74,17 +81,32 @@ def repair(mode, ticket, search, length, remaining, previous):
         return length == 1
     if mode == "long":
         return length >= 16
+    if mode in ("repeated_token", "new_token"):
+        if source not in SOURCES:
+            raise ValueError("Missing token history at the proposed repair")
+        return (source == "new_token") == (mode == "new_token")
     if mode == "all":
         return True
-    rank = search.miss(length - 1, remaining[length - 1], remaining[length], previous)[1].item()
-    return {"top_four": 1 <= rank <= 4, "listed": rank > 0, "absent": rank == 0}[mode]
+    rank = search.miss(length - 1, remaining[length - 1], remaining[length], previous)[
+        1
+    ].item()
+    return {
+        "rank_one": rank == 1,
+        "top_four": 1 <= rank <= 4,
+        "listed": rank > 0,
+        "absent": rank == 0,
+    }[mode]
 
 
-def extend(mode, ticket, search, nodes, suffix, length, remaining, previous):
+def extend(
+    mode, ticket, search, nodes, suffix, length, remaining, previous, *, source=None
+):
     """Reallocate leaves to consecutive misses only when their parents are on the shortlist."""
     result = None
     criterion = mode.removesuffix("_run")
-    while length < len(suffix) and repair(criterion, ticket, search, length, remaining, previous):
+    while length < len(suffix) and repair(
+        criterion, ticket, search, length, remaining, previous, source
+    ):
         result = replace_leaf(nodes, suffix, length)
         length += 1
         if criterion == mode:
@@ -128,6 +150,7 @@ def walk(p, case, row, limit, mode, tickets):
                     expected,
                     tokens[offset:],
                     previous,
+                    source=token_source(prompt, tokens, offset + expected),
                 )
                 if replacement is not None:
                     tree, links = replacement
@@ -144,7 +167,8 @@ def walk(p, case, row, limit, mode, tickets):
             raise ValueError("Changed a verified token or stop")
         step = stats["passes"]
         if mode == "observed" and (
-            n != row["block_lengths"][step] or bool(guesses) != row["lookup_rounds"][step]
+            n != row["block_lengths"][step]
+            or bool(guesses) != row["lookup_rounds"][step]
         ):
             raise ValueError("Changed an observed boundary")
         stats["passes"] += 1

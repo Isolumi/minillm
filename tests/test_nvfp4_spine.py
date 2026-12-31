@@ -1,5 +1,6 @@
 import ctypes as C
 import os
+from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -35,7 +36,7 @@ def test_full_depth_still_requires_the_bonus_decision():
 
 
 def test_shadow_plans_only_credit_connected_children_and_reserve_last_decision():
-    from benchmarks.nvfp4.diagnostics.recycling import decisions
+    from benchmarks.nvfp4.diagnostics.recycling import decisions, walk
 
     nodes = [17, 3, 7, 4, 2] + [0] * 27
     parents = [-1, 0, 0, 1, 3] + [-1] * 27
@@ -43,6 +44,41 @@ def test_shadow_plans_only_credit_connected_children_and_reserve_last_decision()
     assert decisions((nodes, parents), [7, 4, 2, 6]) == 2
     assert decisions((nodes, parents), [3, 4]) == 2
     assert decisions((nodes, parents), [9]) == 1
+    assert walk((nodes, parents), [7, 4, 2, 6]) == (2, 2)
+    assert walk((nodes, parents), [3, 4, 2, 6]) == (4, 4)
+
+
+def test_ranked_misses_use_only_the_prefix_to_check_previous_occurrences():
+    from benchmarks.nvfp4.diagnostics.recycling import SOURCES, attribute
+
+    buckets = {k: Counter() for k in SOURCES}
+    prompt = [2, 4]
+    seq = [4, 4, 2, 7, 2, 6, 9]
+    vocab = {2, 4, 6}
+    attribute(buckets, prompt, seq, 0, 2, vocab, 1, 0)
+    attribute(buckets, prompt, seq, 2, 1, vocab, 0, 2)
+    attribute(buckets, prompt, seq, 3, 2, vocab, 0, 0)
+    attribute(buckets, prompt, seq, 5, 1, vocab)
+    assert buckets["earlier_reply"]["accepted"] == 2
+    assert buckets["prompt_only"]["no_children_rank_1"] == 1
+    assert buckets["new_token"]["misses"] == 2
+    assert buckets["new_token"]["at_root"] == 1
+    assert buckets["new_token"]["outside_vocabulary"] == 1
+    assert buckets["new_token"]["outside_shortlist"] == 1
+    with pytest.raises(ValueError, match="outside the draft"):
+        attribute(buckets, prompt, seq, 2, 1, vocab, 1, 0)
+
+
+def test_full_width_and_final_decisions_are_excluded_from_misses():
+    from benchmarks.nvfp4.diagnostics.recycling import SOURCES, attribute
+
+    buckets = {k: Counter() for k in SOURCES}
+    seq = list(range(36))
+    attribute(buckets, [], seq, 0, 32, set(seq))
+    attribute(buckets, [], seq, 32, 3, set(seq))
+    assert buckets["new_token"] == {"eligible": 33, "accepted": 33}
+    with pytest.raises(ValueError, match="ranked continuation"):
+        attribute(buckets, [], seq, 32, 3, set(seq), 0, 1)
 
 
 @pytest.fixture(scope="module")

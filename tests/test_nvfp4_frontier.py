@@ -189,7 +189,9 @@ def test_repair_interval_conditions_on_prompt_mix():
     # both prompts even though their individual gains are very different.
     result = price(counts, 5, 29, strata=[[(3, 11, 4, 2)], [(2, 18, 8, 8)]])
     assert result["observed"]["interval95"]["projected_speedup"] == [1.0, 1.0]
-    assert result["all"]["interval95"]["projected_speedup"] == pytest.approx([29 / 25] * 2)
+    assert result["all"]["interval95"]["projected_speedup"] == pytest.approx(
+        [29 / 25] * 2
+    )
     assert result["all"]["interval95"]["break_even_us"] == pytest.approx([400] * 2)
     with pytest.raises(ValueError, match="Incomplete"):
         price(counts, 5, 29, strata=[[(5, 29, 12)]])
@@ -207,10 +209,42 @@ def test_oracle_can_only_extend_across_listed_parents():
 
     nodes = [[10, 42, 43, 44, 45, 46], [-1, 0, 0, 1, 0, 0]]
     remaining = list(range(10, 16))
-    for mode, size in [("listed", 2), ("top_four_run", 3), ("listed_run", 4)]:
-        (tree, links), length = extend(mode, 0, Search(), nodes, remaining[1:], 1, remaining, 7)
+    for mode, size in [
+        ("rank_one", 2),
+        ("listed", 2),
+        ("top_four_run", 3),
+        ("listed_run", 4),
+    ]:
+        (tree, links), length = extend(
+            mode, 0, Search(), nodes, remaining[1:], 1, remaining, 7
+        )
         assert length == size
         assert tree[0][-1] == 9 + size
         assert tree[1][-1] == size - 1
         assert all(p < i for i, p in enumerate(links))
-    assert extend("long", 0, Search(), nodes, remaining[1:], 1, remaining, 7) == (None, 1)
+    assert extend("long", 0, Search(), nodes, remaining[1:], 1, remaining, 7) == (
+        None,
+        1,
+    )
+
+
+def test_repair_prices_new_and_repeated_tokens_separately():
+    from benchmarks.nvfp4.diagnostics.recycling import token_source
+    from benchmarks.nvfp4.diagnostics.repair import extend
+
+    nodes = [[10, 42, 43, 44], [-1, 0, 0, 1]]
+    seq = [7, 10, 11, 12, 11]
+    for prompt, first, source in [
+        ([], 7, "earlier_reply"),
+        ([11], 11, "prompt_only"),
+        ([], 11, "new_token"),
+    ]:
+        seq[2] = first
+        assert token_source(prompt, seq, 2) == source
+        for mode in ("repeated_token", "new_token"):
+            tree, length = extend(
+                mode, 0, None, nodes, seq[2:], 1, seq[1:], 2, source=source
+            )
+            fix = mode == ("new_token" if source == "new_token" else "repeated_token")
+            assert length == 1 + fix
+            assert (tree is not None) == fix
