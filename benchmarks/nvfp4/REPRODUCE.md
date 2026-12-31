@@ -75,7 +75,7 @@ Fit the two draft projections on the same 60 development prompts. The smaller DS
 ```bash
 .venv/bin/hf download tencent/Qwen3-8B-DSpine-b16 \
     --revision bdf1fb7373e72ef19139f66b4b259b9cac49bee6 \
-    --local-dir "$work/spine" --include config.json model.safetensors
+    --local-dir "$work/spine" --include config.json --include model.safetensors
 "$py" -m benchmarks.nvfp4.draft_basis "${paths[@]}" --out "$work/draft.safetensors"
 "$py" -m benchmarks.nvfp4.spine_basis "${paths[@]}" --out "$work/spine.safetensors"
 export MINILLM_NVFP4_WORK="$work" MINILLM_PCTREE_WORK="$tree"
@@ -299,6 +299,10 @@ The idea is related to [Token Recycling](https://arxiv.org/abs/2408.08696). Here
 ```
 
 The [replay](diagnostics/recycling.py) holds the starting position and the previous tree fixed at each real pass. It counts decisions using no hints, only committed nodes, only discarded nodes, or all nodes. Only the last version feeds the verifier. Check the recorded stop, output IDs and length at every pass. The other three counts isolate which hints helped at those positions. Use the live comparison against `qkv4` to measure the effect on the full request.
+
+The `by_token_source` breakdown asks where the actual tree ran out of useful predictions. For each verified token, check whether its ID appeared earlier in the reply, only in the prompt, or nowhere in this request. Exclude prompt lookups and the final target decision at a stop, output cap or full 32-slot tree. Each eligible token is either an accepted draft or the first miss.
+
+For a miss, check Qwen's choice against the draft vocabulary, then the shortlist for that depth, then its rank under the verified parent. `outside_shortlist` counts only IDs in the vocabulary. `no_children_rank_1` means the right token ranked first but the tree allocated no child to that parent. These counts explain what happened on the recorded path. Only a new run can show how many passes a different allocation saves.
 
 ### Lower precision in the draft bridge
 
@@ -541,7 +545,11 @@ The separate FP16 run changes prefill too. It uses the original Qwen weights, FP
     --out "$work/repair.json" "$work/mask.json"
 ```
 
-Two scenarios sample 10% and 25% of eligible misses with one seed. Other rules repair the first draft position, positions 16 and later, candidates in the top four, anywhere on the 128-token shortlist, outside the shortlist or at any rank. These categories overlap. Each rule adds at most one token per draft. Two additional rules (`top_four_run` and `listed_run`) keep extending the same path while each consecutive token meets the rank test. These greedy paths show what the fixed draft scores cover. They can change the next boundary and are not global optima. The intervals use 10,000 paired prompt resamples within tasks and keep that seed fixed. Prompt copies, full paths and the final decision stay unchanged. **Only pass counts are measured.** Price them at the original time per pass and prefill cost. The break-even budget is the extra time each resulting pass could take before the original request time wins.
+Two scenarios sample 10% and 25% of eligible misses with one seed. Other rules repair the first draft position, positions 16 and later, the top-ranked continuation, a top-four candidate, any token on or off the 128-token shortlist, or any miss. Another pair of runs separates tokens that occurred in the prompt or the reply so far from tokens that appear for the first time. This distinction uses the missing token ID, including whitespace. It measures how far a perfect choice among earlier tokens could take us.
+
+Each rule adds at most one token per draft. Two additional rules (`top_four_run` and `listed_run`) keep extending the same path while consecutive tokens meet the rank test. After every change Qwen verifies an actual 32-slot tree and decoding continues from the new boundary. Prompt copies, full paths and the final decision stay unchanged. The intervals use 10,000 paired prompt resamples within tasks and keep the seed fixed.
+
+**Only pass counts are measured.** Price them at the original time per pass and prefill cost. The break-even budget is the extra time each resulting pass could take before the original request time wins. Each simulation uses future knowledge, and the gains can overlap.
 
 ### Try a prompt
 
@@ -1022,7 +1030,7 @@ SGLang also supports Domino via its DFlash loader. The startup log should explic
 
 ```bash
 hf download Huang2020/Qwen3-8B-Domino-b16 --revision 9a2c3213cbe7b0718805aa92ab1e1404ee028a90 \
-    --include config.json model.safetensors --local-dir "$rival/flat_domino"
+    --include config.json --include model.safetensors --local-dir "$rival/flat_domino"
 echo "433c6cf7662d96d1dc16fe822925ca34abe37c50499615eedc7917975e87e11d  $rival/flat_domino/model.safetensors" | sha256sum -c
 "$work/sg/bin/python" "${server[@]}" sglang --path "$rival" --domino --out "$work/competitors"
 ```
@@ -1035,7 +1043,7 @@ uv pip install --python "$sgsp" torch==2.14.1 sglang==1.0.0 sglang-kernel==0.4.1
     transformers==5.19.0 flashinfer-python==0.7.4 \
     'git+https://github.com/Tencent/DSpine.git@da98bf5396d4305a3b2c456ae23630db2edabd47'
 hf download tencent/Qwen3-8B-DSpine-b16 --revision bdf1fb7373e72ef19139f66b4b259b9cac49bee6 \
-    --include config.json model.safetensors --local-dir "$rival/dspine"
+    --include config.json --include model.safetensors --local-dir "$rival/dspine"
 echo "76414e36946fc8bf4b7875c1b0152b3a360830c9c4286872348cdd912623fd0f  $rival/dspine/model.safetensors" | sha256sum -c
 for length in 7 11 15; do
     "$sgsp" "${server[@]}" sglang --path "$rival" --spine bf16 --length "$length" \
@@ -1054,7 +1062,7 @@ uv pip install --python "$treepy" torch==2.14.1 sglang==0.5.22 sglang-kernel==0.
     transformers==5.19.0 flashinfer-python==0.7.1 \
     'git+https://github.com/Tencent/DSpine.git@75cade7ab0307fc2daac8eda95337705226b217e'
 hf download Bobliu/Qwen3-8B-DSpine-tree48 --revision ca30268c7daf22061c4e224c6aeb1aca3fd2b6c7 \
-    --local-dir "$rival/spine_tree" --include config.json 'tree/*'
+    --local-dir "$rival/spine_tree" --include config.json --include 'tree/*'
 (
     export HOME="$(mktemp -d "$(realpath "$work")/sg-tree-cache.XXXXXXXX")"
     export XDG_CACHE_HOME="$HOME/.cache" FLASHINFER_WORKSPACE_BASE="$HOME" \
@@ -1177,6 +1185,8 @@ python3 benchmarks/nvfp4/comparison/samples.py "$work/samples.json" --instructio
 The [audit](comparison/audit.py) needs only Python and NumPy. It repeats the 10,000 paired draws, selects the fastest runtime again in every draw and recomputes the interval for the time available per pass at 2×. A negative value means MiniLLM needs to save time or make more progress. Changing the request mix only affects timing. Grades and exact matches always include every held-out request for each task.
 
 The separate `hindsight` check gives the competitors an unrealistic advantage. They can switch engines for free after seeing the responses, once per workload or once per request. It finds the highest total tokens divided by total seconds, keeping each engine's output and time together. It repeats the calculation for correct answers per second, even allowing the choice to depend on the grade. These are upper bounds for selection from these exact runs. Only the comparison against a single fixed engine counts toward the headline goal.
+
+The `fp16_or_minillm` entry asks how much exact agreement a perfect fallback rule could buy on the original mix. Allow one free choice per request between the measured MiniLLM and FP16 replies, knowing both outputs and durations in advance. At the 2× throughput target, each reply contributes `1000 × visible_tokens / target_tokens_s − wall_ms` milliseconds to the budget. Start with the largest contribution on each request. Buy exact matches in order of the smallest reduction in budget until the total would go negative. A null count means that even the best combination misses the target. This bounds only a choice between those two recorded paths. A different verifier could change the tradeoff.
 
 ```bash
 .venv/bin/python -m benchmarks.nvfp4.comparison.audit "$work/samples.json"
