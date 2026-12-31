@@ -108,8 +108,10 @@ def native(work, *, dual=False):
     p, i, f = C.c_void_p, C.c_int, C.c_float
     prefix = "dual" if dual else "three"
     fit = getattr(lib, f"{prefix}_fit")
-    gate = getattr(lib, f"{prefix}_gate")
-    down = getattr(lib, f"{prefix}_down")
+    # The v2 kernels read striped weights. Fail before launching a stale build.
+    suffix = "_v2" if dual else ""
+    gate = getattr(lib, f"{prefix}_gate{suffix}")
+    down = getattr(lib, f"{prefix}_down{suffix}")
     fit.argtypes = [p] * 6 + [i] * 5 + [f]
     lib.three_norm.argtypes = [i] + [p] * 7 + [f, p]
     gate.argtypes = [i] + [p] * 7 + [f, f]
@@ -190,11 +192,25 @@ def load_matrix(source, path, name, *, dual=False):
     return m, flagged
 
 
+def stripe_pairs(data, tiles):
+    """Place eight consecutive K tiles per block next to the next block's eight."""
+    return data.view(-1, tiles // 8, 8, *data.shape[1:]).transpose(0, 1).contiguous().view_as(data)
+
+
+def dual_layout(packed, tables, name):
+    """Stripe both projections, pairing the scale reads only for down."""
+    if name == "gate_up":
+        # Restore the two planar scale arrays from pair_tiles' transposed view.
+        return stripe_pairs(packed, 64), tables.transpose(0, 1).view(1536, 64, 64)
+    scales = tables.view(-1, 2, 8, 8).transpose(1, 2).reshape(-1, 128)
+    return stripe_pairs(packed, 192), stripe_pairs(scales, 192)
+
+
 def compress(source, name, lib, flagged=None):
     m = copy.copy(source)
     tables = pair_tiles(flagged, name, False, size=64) if flagged is not None else None
     packed = pack(pair_tiles(m.w[0], name, m.striped), tables=tables)
-    m.w = packed, m.w[1] if flagged is None else flagged
+    m.w = (packed, m.w[1]) if tables is None else dual_layout(packed, tables, name)
     if name == "gate_up":
         m.lib = SimpleNamespace(
             gate_rms=m.lib.gate_rms, staged_norm=lib.three_norm, staged_gate=lib.three_gate

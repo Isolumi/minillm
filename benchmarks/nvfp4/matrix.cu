@@ -372,6 +372,8 @@ struct StripedDown {
 // Formats that pack two 16-column tiles together supply their own
 // weight/scale loader. The accumulation and reduction stay identical.
 struct PairedTiles {};
+// Also start the first down-projection weight load before its input is ready.
+struct PreloadedPair : PairedTiles {};
 
 // One CTA computes M rows by N columns, splitting K across Warps.
 // A 16-column weight tile provides two 8-column B fragments.
@@ -440,7 +442,7 @@ accumulate(const uint4 *x, const unsigned *sx, const uint4 *__restrict__ w, Scal
     };
     // The 16-column QKV and the paired gate/up projections both follow
     // normalization. Read their first weight tile before the pack finishes.
-    constexpr bool lead = Staged && (N == 16 || Pair);
+    constexpr bool lead = Staged && (N == 16 || Pair || std::is_base_of_v<PreloadedPair, Scales>);
     if constexpr (Staged) {
         uint4 bv[B];
         uint2 bs[B];

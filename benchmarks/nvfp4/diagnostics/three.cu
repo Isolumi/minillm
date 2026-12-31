@@ -36,7 +36,8 @@ __device__ __forceinline__ unsigned alternate(unsigned v, unsigned scales, unsig
     return v - ((scales & mask) ? ~v & 0x11111111u : 0u);
 }
 
-template <bool Compact, bool Dual = false> struct Three : PairedTiles {
+template <bool Compact, bool Dual = false>
+struct Three : std::conditional_t<Dual, PreloadedPair, PairedTiles> {
     static_assert(!Compact || !Dual);
     const unsigned *scales;
 
@@ -46,6 +47,10 @@ template <bool Compact, bool Dual = false> struct Three : PairedTiles {
         int pair = blockIdx.x * tiles + z;
         if constexpr (!Gate && Compact)
             pair = ((z / 16) * 128 + blockIdx.x) * 16 + z % 16;
+        if constexpr (Dual) {
+            constexpr int grid = Gate ? 768 : 128;
+            pair = ((z / 8) * grid + blockIdx.x) * 8 + z % 8;
+        }
         // Two tiles of 16 x 64 values take 768 bytes. Each lane reads
         // 16 bytes from the first plane and 8 from the second.
         auto p = reinterpret_cast<const unsigned *>(w) + 192 * pair;
@@ -56,6 +61,11 @@ template <bool Compact, bool Dual = false> struct Three : PairedTiles {
         int group = lane / 4;
         if constexpr (Compact) {
             PackedScales{scales}.read_pair<Gate>(factors, pair, group);
+        } else if constexpr (Dual && !Gate) {
+            // One vector holds both columns' scale bytes for this group of lanes.
+            uint4 v = once<true>(reinterpret_cast<const uint4 *>(scales + pair * 32) + group);
+            factors[0] = make_uint2(v.x, v.y);
+            factors[1] = make_uint2(v.z, v.w);
         } else {
 #pragma unroll
             for (int j = 0; j < 2; j++) {
@@ -135,7 +145,7 @@ extern "C" int three_down(int compact, cudaStream_t s, const uint4 *x, const uns
                           Three<false>{{}, sw}, y, n, alpha);
 }
 
-extern "C" int dual_gate(int compact, cudaStream_t s, const uint4 *x, const unsigned *sx,
+extern "C" int dual_gate_v2(int compact, cudaStream_t s, const uint4 *x, const unsigned *sx,
                          const uint4 *w, const unsigned *sw, unsigned *bits, uint8_t *scales,
                          float inv, float alpha) {
     if (compact || !(inv > 0 && alpha > 0))
@@ -145,12 +155,12 @@ extern "C" int dual_gate(int compact, cudaStream_t s, const uint4 *x, const unsi
                           inv, alpha);
 }
 
-extern "C" int dual_down(int compact, cudaStream_t s, const uint4 *x, const unsigned *sx,
+extern "C" int dual_down_v2(int compact, cudaStream_t s, const uint4 *x, const unsigned *sx,
                          const uint4 *w, const unsigned *sw, half *y, int m, int n, int k,
                          float alpha) {
     if (compact || m != 32 || n != 4096 || k != 12288 || !(alpha > 0))
         return -1;
     using Dual = Three<false, true>;
-    return staged::launch(s, 128, 256, staged::product<32, 12288, 8, Dual>, x, sx, w, Dual{{}, sw},
+    return staged::launch(s, 128, 256, staged::product<32, 12288, 12, Dual>, x, sx, w, Dual{{}, sw},
                           y, n, alpha);
 }

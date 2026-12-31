@@ -180,3 +180,27 @@ def test_three_bit_projection_plans_spend_the_recorded_budget():
         gate, down = plan
         assert (gate | down) <= set(range(36))
         assert 2 * len(gate) + len(down) == budget
+
+
+@pytest.mark.parametrize(("name", "grid", "tiles"), [("gate_up", 768, 64), ("down", 128, 192)])
+def test_dual_stripes_follow_cuda_addresses(name, grid, tiles):
+    # Mark each pair with its original index. Check the complete address space
+    # independently of how the host code implements the transpose.
+    original = torch.arange(grid * tiles).view(-1, 1)
+    raw = torch.randint(256, (2 * grid, tiles, 64), dtype=torch.uint8)
+    tables = three.pair_tiles(raw, name, False, size=64)
+    weights, scales = three.dual_layout(original, tables, name)
+    block = original // tiles
+    z = original % tiles
+    pair = ((z // 8) * grid + block) * 8 + z % 8
+    assert weights.is_contiguous() and scales.is_contiguous()
+    assert torch.equal(weights[pair.flatten()], original)
+    if name == "gate_up":
+        assert scales.data_ptr() == raw.data_ptr()
+        assert torch.equal(scales, raw)
+    else:
+        # Each of the eight lane groups loads a uint4, two uint2 per pair.
+        rows = scales[pair.flatten()].view(-1, 8, 2, 8)
+        for j in range(2):
+            expected = raw[j::2].reshape(-1, 8, 8)
+            assert torch.equal(rows[:, :, j], expected)

@@ -34,6 +34,10 @@ The group scale is positive. Its unused sign bit can tell the loader which table
 
 The [calibration kernel](../feedback.cu) tries 16 neighboring E4M3 scales with each table, including the error from earlier weights. It picks the lowest total squared error after applying the inverse activation factor. Ties favor the first table. The loader restores the FP4 magnitudes in registers, clears the selector from the scale and issues the same tensor core instructions. The selector requires keeping all eight scale bits. This rules out the six-bit scale layout used by some of the other matrices.
 
+The [loader](three.py) stores eight consecutive pairs of weight tiles per thread block before moving to the next block. The down projection also stores the two columns' scales together. Each group of four lanes can fetch both sets in a single 16-byte read. The [kernel](three.cu) can begin reading the first weight tile before the gate finishes writing activations.
+
+Rebuild `three.so` after changing the layout. The existing calibration files still work because the loader converts them in memory. The loader checks every layer against its four-bit representation before capturing the generation graph.
+
 Use `--dual` for **all three commands**, including replay. The two-table fit lives in `$work/three-dual`. The original fit lives in `$work/three`.
 
 ```bash
