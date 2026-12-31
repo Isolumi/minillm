@@ -307,6 +307,11 @@ def configure(p, name, *, draft=True, graph_factory=PromptGraphs):
                     mat.stage_verifier()
                 if cfg.get("retime_qkv"):
                     block.qkv.retime_qkv()
+                # Earlier native builds use the original staged layout. Keep them
+                # replayable without ever giving reordered bytes to their kernels.
+                if hasattr(block.gate_up.lib, "striped_gate"):
+                    block.gate_up.order_mlp(layouts)
+                    block.down.order_mlp(layouts)
         p.head4 = p.head4.streamed()
         if p.basis is not None:
             features, head, digest = p.basis

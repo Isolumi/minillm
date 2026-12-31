@@ -133,12 +133,10 @@ __device__ float warp_sum(float x) {
 // input normalization. There are 32 row blocks and two 24 MiB weight planes.
 // This only changes when cache lines are requested. The product still loads
 // the original weights and works even if the hardware ignores the hint.
-template <bool Paired = false> __device__ __forceinline__ void prefetch_gate(const char *data) {
+__device__ __forceinline__ void prefetch_gate(const char *data) {
     constexpr int bytes = 16384;
-    // The three-bit experiment interleaves the two projections, 48 KiB
-    // per column group. Both hints land in that single group.
-    constexpr int stride = Paired ? 49152 : 32768;
-    constexpr int offset = Paired ? bytes : 12288 * 4096 / 2;
+    constexpr int stride = 32768;
+    constexpr int offset = 12288 * 4096 / 2;
     if (threadIdx.x < 4) {
         int column = blockIdx.x + threadIdx.x * 32;
         const char *p = data + column * stride;
@@ -146,6 +144,19 @@ template <bool Paired = false> __device__ __forceinline__ void prefetch_gate(con
         asm volatile("cp.async.bulk.prefetch.L2.global [%0], %1;"
                      :
                      : "l"(p + offset), "r"(bytes));
+    }
+}
+
+// A staged MLP reads the first stripes of gate and up together. Cover 8 MiB
+// with 32 blocks. The packed three-bit tiles prefer smaller chunks per lane.
+template <int Bytes>
+__device__ __forceinline__ void prefetch_stripes(const char *data) {
+    static_assert(Bytes == 32768 || Bytes == 65536);
+    if (threadIdx.x < 262144 / Bytes) {
+        int chunk = threadIdx.x * 32 + blockIdx.x;
+        asm volatile("cp.async.bulk.prefetch.L2.global [%0], %1;"
+                     :
+                     : "l"(data + chunk * Bytes), "r"(Bytes));
     }
 }
 
@@ -170,7 +181,7 @@ __device__ __forceinline__ void prefetch_qkv(const char *scales) {
     }
 }
 
-enum class Prefetch { None, Gate, QKV, PairedGate };
+enum class Prefetch { None, Gate, QKV, PairedGate, StripedGate };
 
 template <bool Add, class T, bool Refine = false, bool Native = false,
           Prefetch Next = Prefetch::None, bool Staged = false>
@@ -182,7 +193,9 @@ __global__ void normalize(const Block<T> *x, const Block<half> *residual, const 
     else if constexpr (Next == Prefetch::Gate)
         prefetch_gate(weights);
     else if constexpr (Next == Prefetch::PairedGate)
-        prefetch_gate<true>(weights);
+        prefetch_stripes<32768>(weights);
+    else if constexpr (Next == Prefetch::StripedGate)
+        prefetch_stripes<65536>(weights);
     int row = blockIdx.x, c = threadIdx.x, idx = row * 256 + c;
     // A draft QKV reads the preceding bridge output directly. With
     // a residual, only that residual comes from the preceding product.

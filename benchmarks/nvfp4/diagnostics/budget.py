@@ -52,6 +52,9 @@ def stream_times(profile, read, reuse):
         source = read["projection"][k]
         if source.get("striped", False) != blob.get("striped", False):
             raise ValueError("Mismatched projection stripes")
+        for flag in ("striped_mlp", "staged", "tuned_qkv"):
+            if source.get(flag, False) != blob.get(flag, False):
+                raise ValueError(f"Mismatched {k} kernel schedule for {flag}")
         if source.get("scale_bits_per_layer") != blob.get("scale_bits_per_layer"):
             raise ValueError("Mismatched projection scale layouts")
         if size != source["payload_bytes"] or not blob["identical_bytes"]:

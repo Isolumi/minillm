@@ -53,6 +53,23 @@ def test_reject_unsupported_staged_projection_before_launch():
     m.n, m.k, m.scale_bits = 4096, 12288, 6
     with pytest.raises(ValueError, match="striped"):
         m.stage_verifier()
+    m.striped = m.striped_mlp = m.staged = True
+    with pytest.raises(ValueError, match="initial layout"):
+        m.order_mlp()
+    with pytest.raises(ValueError, match="Cannot rebind"):
+        m.stage_verifier()
+    with pytest.raises(ValueError, match="Cannot rebind"):
+        m.stage_draft()
+
+
+@pytest.mark.parametrize("schedule", ["striped_mlp", "staged", "tuned_qkv"])
+def test_reuse_must_time_the_same_kernels_as_the_projection_graph(schedule):
+    from benchmarks.nvfp4.diagnostics.budget import stream_times
+
+    read = {"read": {"gb_s": 1500}, "projection": {"qkv": {schedule: True}}}
+    reuse = {"qkv": {"weight_bytes": 128, "scale_bytes": 16}}
+    with pytest.raises(ValueError, match=schedule):
+        stream_times({}, read, reuse)
 
 
 @pytest.fixture(scope="module")
@@ -63,9 +80,35 @@ def lib():
     return library(Path(root))
 
 
-@pytest.mark.parametrize("compact,retime", [(False, False), (True, False), (True, True)])
+@pytest.mark.parametrize("gate", [False, True])
+def test_compact_mlp_stripes_preserve_column_pairs_and_scale_addresses(gate):
+    from benchmarks.nvfp4.matrix import stripe_down, stripe_mlp
+
+    blocks, tiles, width = (768, 64, 32) if gate else (128, 192, 8)
+    rng = torch.Generator().manual_seed(5090)
+    w = torch.randint(0, 256, (blocks * 2, tiles, 512), dtype=torch.uint8, generator=rng)
+    s = torch.randint(0, 256, (blocks * tiles, 24, 4), dtype=torch.uint8, generator=rng)
+    initial = (w, s) if gate else stripe_down(w, s)
+    weights, scales = stripe_mlp(*initial)
+    block = torch.arange(blocks)[:, None]
+    k = torch.arange(tiles)[None, :]
+    stripe = (k // width) * blocks + block
+    tile = k % width
+    for j in range(2):
+        column = block + j * blocks if gate else 2 * block + j
+        offsets = (2 * stripe + j) * width + tile
+        assert torch.equal(weights.view(-1, 512)[offsets], w[column, k])
+    assert torch.equal(scales[stripe * width + tile], s.view(blocks, tiles, 24, 4))
+    with pytest.raises(ValueError):
+        stripe_mlp(initial[0], initial[1][:-1])
+
+
+@pytest.mark.parametrize(
+    "compact,retime,stripes",
+    [(False, False, False), (True, False, False), (True, True, False), (True, True, True)],
+)
 @torch.inference_mode()
-def test_staged_layer_replaces_poisoned_inputs_on_replay(lib, compact, retime):
+def test_staged_layer_replaces_poisoned_inputs_on_replay(lib, compact, retime, stripes):
     """Test a complete producer chain, including the next layer's normalization."""
     from benchmarks.forktree.engine import SPAN, Cache
     from benchmarks.forktree.kernels import paths
@@ -101,6 +144,11 @@ def test_staged_layer_replaces_poisoned_inputs_on_replay(lib, compact, retime):
         m.stage_verifier()
     if retime:
         staged[0].retime_qkv()
+    if stripes:
+        for m in staged[2:]:
+            m.order_mlp()
+            with pytest.raises(ValueError, match="initial layout"):
+                m.order_mlp()
     assert all(not m.staged for m in serial)
 
     # Two branches sharing a root, with physical slots interleaved across branches.

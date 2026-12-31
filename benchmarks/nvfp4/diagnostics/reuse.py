@@ -78,7 +78,9 @@ def region(pattern, length, single):
             torch.cuda.synchronize()
 
 
-def sample(lib, name, precision, *, striped=False):
+def sample(
+    lib, name, precision, *, striped=False, striped_mlp=False, staged=False, tuned_qkv=False
+):
     n, k = SHAPES[name]
     m = Matrix(lib, torch.randn(n, k, device="cuda", dtype=torch.half), 32, 6.0)
     m = m.streamed(parallel=name != "gate_up")
@@ -89,6 +91,10 @@ def sample(lib, name, precision, *, striped=False):
         raise ValueError("Expected one six or eight bit scale layout per layer")
     if striped and (name != "down" or 6 not in precision):
         raise ValueError("Only a compact down projection can use stripes")
+    if tuned_qkv and (not staged or name != "qkv" or 6 not in precision):
+        raise ValueError("Expected a tuned compact QKV projection")
+    if striped_mlp and (not staged or name not in ("gate_up", "down") or 6 not in precision):
+        raise ValueError("Expected compact MLP measurements")
     bits, scales = m.w
     kernels = {8: m}
     if 6 in precision:
@@ -98,6 +104,16 @@ def sample(lib, name, precision, *, striped=False):
         if striped:
             six.stripe_down()
         kernels[6] = six
+    # Match both schedules in a mixed run. A layer that kept eight-bit scales
+    # still uses the staged kernel, even when it cannot use the new layout.
+    if staged:
+        for matrix in kernels.values():
+            matrix.adaptive = name in ("gate_up", "down")
+            matrix.stage_verifier()
+            if tuned_qkv:
+                matrix.retime_qkv()
+            if striped_mlp:
+                matrix.order_mlp()
     launches = []
     scale_bytes = 0
     for depth in precision:
@@ -171,6 +187,9 @@ def sample(lib, name, precision, *, striped=False):
             "weight_bytes": bits.nbytes * count,
             "scale_bytes": scale_bytes,
             "striped": striped,
+            "striped_mlp": striped_mlp,
+            "staged": staged,
+            "tuned_qkv": tuned_qkv,
             "scale_bits_per_layer": precision,
             "shared_page_bytes": step,
             "identical_bytes": ref.numel(),
@@ -190,7 +209,15 @@ def main(args):
     else:
         layouts = {k: [8] * LAYERS for k in SHAPES}
     measurements = {
-        k: sample(lib, k, layouts[k], striped=source.get(k, {}).get("striped", False))
+        k: sample(
+            lib,
+            k,
+            layouts[k],
+            striped=source.get(k, {}).get("striped", False),
+            striped_mlp=source.get(k, {}).get("striped_mlp", False),
+            staged=source.get(k, {}).get("staged", False),
+            tuned_qkv=source.get(k, {}).get("tuned_qkv", False),
+        )
         for k in SHAPES
     }
     args.out.write_text(json.dumps(measurements, indent=2, allow_nan=False) + "\n")

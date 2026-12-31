@@ -33,13 +33,52 @@ __global__ void fused_mlp_staged(const uint4 *x, const unsigned *sx, const uint4
     fused_mlp_impl<32, Refine, true>(x, sx, w, sw, bits, scales, inv, alpha);
 }
 
+// Change only how the staged Qwen MLP reads compact projections.
+// Weights use [stripe, block, column, tile]. The two scale words for
+// those columns are already packed together, so omit the column index.
+struct StripedMLP : PreloadedPair {
+    const unsigned *scales;
+
+    template <bool Gate>
+    __device__ __forceinline__ void fetch(const uint4 *w, int, int z, int lane,
+                                          uint4 (&bits)[2], uint2 (&factors)[2]) const {
+        constexpr int width = Gate ? 32 : 8, blocks = Gate ? 768 : 128;
+        int block = blockIdx.x, tile = z % width;
+        int stripe = (z / width) * blocks + block;
+        int pos = stripe * width + tile;
+#pragma unroll
+        for (int j = 0; j < 2; j++) {
+            int index = ((stripe * 2 + j) * width + tile) * 32 + lane;
+            bits[j] = once<true>(w + index);
+        }
+        PackedScales{scales}.read_pair<Gate>(factors, pos, lane / 4);
+    }
+};
+
+extern "C" int striped_gate(cudaStream_t s, const uint4 *x, const unsigned *sx, const uint4 *w,
+                            const unsigned *sw, unsigned *bits, uint8_t *scales, float inv,
+                            float alpha) {
+    if (!(inv > 0 && alpha > 0))
+        return -1;
+    return staged::launch(s, 768, 64, fused_mlp_staged<StripedMLP>, x, sx, w, StripedMLP{{}, sw},
+                          bits, scales, inv, alpha);
+}
+
+extern "C" int striped_mlp_down(cudaStream_t s, const uint4 *x, const unsigned *sx, const uint4 *w,
+                                const unsigned *sw, half *y, int m, int n, int k, float alpha) {
+    if (m != 32 || n != 4096 || k != 12288 || !(alpha > 0))
+        return -1;
+    return staged::launch(s, 128, 256, staged::product<32, 12288, 12, StripedMLP>, x, sx, w,
+                          StripedMLP{{}, sw}, y, n, alpha);
+}
+
 extern "C" int staged_norm(int qkv, cudaStream_t stream, const Block<half> *x, const Block<half> *r,
                            const Block<half> *w, Block<half> *sum, unsigned *bits, uint8_t *scales,
                            float inv, const char *data) {
     if (!r || !data || !(inv > 0) || (qkv != 0 && qkv != 1))
         return -1;
     auto op = qkv ? normalize<true, half, false, false, Prefetch::QKV, true>
-                  : normalize<true, half, true, false, Prefetch::Gate, true>;
+                  : normalize<true, half, true, false, Prefetch::StripedGate, true>;
     return staged::launch(stream, 32, 256, op, x, r, w, sum, bits, scales, inv, data);
 }
 

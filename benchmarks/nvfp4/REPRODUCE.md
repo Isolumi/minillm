@@ -388,9 +388,13 @@ Check the count of passes and time per pass independently. Verify identical repl
 
 ### Overlap the verifier's weight reads
 
-`staged4` keeps the `pool4` draft, tree, weight bytes, reductions and prompt path. It changes how the GPU schedules the 32-row verifier. Rebuild the [native kernels](build.sh) in the same work directory before running it.
+`staged4` keeps the `pool4` draft, tree, weight values, reductions and prompt path. It changes the scheduling and memory layout of the 32-row verifier. Rebuild the [native kernels](build.sh) in the same work directory before running it.
 
 The [launch wrapper](staged.cuh) uses [CUDA programmatic dependent launch](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/programmatic-dependent-launch.html). Once each producer block reaches its trigger, the GPU can start the next kernel. For example, the gate and up projection can read its first tile of weights while RMSNorm finishes packing the activations. It must wait for the preceding grid before using those activations. The runtime can also serialize the two launches.
+
+During RMSNorm, 32 blocks request the first 8 MiB of gate and up weights. Each block requests four 64 KiB chunks for the four-bit MLP or eight 32 KiB chunks for a [three-bit MLP](diagnostics/three.md). These are cache hints. Timing the whole request tells us how much they help.
+
+At load time, [`stripe_mlp`](matrix.py) places the two 16-column tiles a block reads next to each other, with the [kernel](staged.cuh) stepping through 32 input tiles at a time for gate and up, or eight for down. Only matrix views with six-bit scales use this layout. The other views keep their original bytes. A change to tile indexing can change register allocation even when the loaded bytes are identical. Check the two compiled kernels with `cuobjdump -res-usage "$work/nvfp4.so" | c++filt | grep -A1 StripedMLP`.
 
 Keep an ordinary stream dependency between rotation and attention. This ensures every new query and KV entry is ready before attention reads it. Rotation requests the first MiB of output projection weights. Attention requests the next 3 MiB as it combines its partial sums.
 

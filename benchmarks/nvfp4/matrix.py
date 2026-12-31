@@ -152,12 +152,30 @@ def stripe_down(bits, scales):
     return groups.contiguous().view_as(bits), factors.contiguous().view_as(scales)
 
 
+def stripe_mlp(bits, scales):
+    """Store both columns of one K stripe together before starting the next block."""
+    if any(t.dtype != torch.uint8 or not t.is_contiguous() for t in (bits, scales)):
+        raise ValueError("Expected contiguous compact projection bytes")
+    if bits.shape == (1536, 64, 512) and scales.shape == (768 * 64, 24, 4):
+        # Gate and up start as two separate weight planes. Subdivide K into two stripes.
+        groups = bits.view(2, 768, 2, 32, 512).transpose(0, 2)
+        factors = scales.view(768, 2, 32, 24, 4).transpose(0, 1)
+    elif bits.shape == (256, 192, 512) and scales.shape == (128 * 192, 24, 4):
+        # Start with stripe_down's 16-tile stripes. Split them into two stripes of eight.
+        groups = bits.view(12, 128, 2, 8, 2, 512).permute(0, 2, 1, 4, 3, 5)
+        factors = scales.view(12, 128, 2, 8, 24, 4).transpose(1, 2)
+    else:
+        raise ValueError("Expected 32-row Qwen MLP projections with six-bit scales")
+    return groups.contiguous().view_as(bits), factors.contiguous().view_as(scales)
+
+
 class Layouts:
     """Share derived tiles of immutable weight tensors for one multi-policy comparison."""
 
     def __init__(self):
         self.pack_six = cache(pack_six)
         self.stripe_down = cache(stripe_down)
+        self.stripe_mlp = cache(stripe_mlp)
 
 
 def _check_projection(weights, rows, dtype):
@@ -225,6 +243,8 @@ class Matrix:
     prefix_tiles = False
     prefetch_gate = False
     striped = False
+    striped_mlp = False
+    tuned_qkv = False
     output_bits = None
     prefetch_qkv = False
 
@@ -261,6 +281,21 @@ class Matrix:
         self._multiply = self.lib.stripe_down
         self._multiply.argtypes = self.lib.project.argtypes
 
+    def order_mlp(self, layouts=None):
+        """Use narrower K stripes for the final staged four-bit verifier."""
+        if not self.staged or self.staged_draft or not self.adaptive or self.striped_mlp:
+            raise ValueError("Expected a staged verifier MLP in its initial layout")
+        if self.scale_bits != 6:
+            return
+        # Resolve both entry points before changing the in-memory layout.
+        self.lib.striped_gate.argtypes = self.lib.gate_up.argtypes
+        self.lib.striped_mlp_down.argtypes = self.lib.project.argtypes
+        reorder = layouts.stripe_mlp if layouts else stripe_mlp
+        self.w = reorder(*self.w)
+        self.striped_mlp = True
+        if self.k == 12288:
+            self._multiply = self.lib.striped_mlp_down
+
     def stage_verifier(self):
         self._stage(draft=False)
 
@@ -269,6 +304,8 @@ class Matrix:
 
     def _stage(self, *, draft):
         """Select the 32-row graph after packing weights and before capture."""
+        if self.striped_mlp:
+            raise ValueError("Cannot rebind kernels after reordering the verifier MLP")
         if self.rows != 32 or (self.n, self.k) not in COMMON:
             raise ValueError("Staged kernels require a 32-row layer projection")
         if self.k == 12288 and self.striped != (self.scale_bits == 6):
@@ -293,6 +330,7 @@ class Matrix:
         if self.scale_bits == 6:
             self.lib.tuned_qkv.argtypes = [C.c_int, *self.lib.project.argtypes]
             self._multiply = partial(self.lib.tuned_qkv, int(self.staged_draft))
+            self.tuned_qkv = True
 
     def draft_context(self, *inputs):
         """Pack the five taps or their normalized projection for DSpine."""
@@ -418,6 +456,8 @@ class Matrix:
         if self.staged:
             if draft != self.staged_draft:
                 raise ValueError("Activation type differs from staged gate")
+            if self.striped_mlp:
+                return self.lib.striped_gate
             op = self.lib.staged_draft_gate if draft else self.lib.staged_gate
             return partial(op, int(self.scale_bits == 6))
         if draft:
