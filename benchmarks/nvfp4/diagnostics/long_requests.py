@@ -17,7 +17,7 @@ from ..comparison import span
 from ..comparison.protocol import average, sequence, validate
 from ..comparison.rival import measure
 from ..runtime import MAX_CONTEXT, POLICY
-from . import loopback
+from . import loopback, three
 from .footprint import mark
 from .frontend import reconstruct
 from .scaling import wall_times
@@ -90,7 +90,7 @@ def edges(runner, row):
     raise ValueError("The runner accepted an oversized request")
 
 
-def growing(runner, tok, *, dual):
+def growing(runner, tok, *, three_bit):
     """Check the switch inside a single reply. Only the target graph should change."""
     prompts = [
         (
@@ -117,7 +117,7 @@ def growing(runner, tok, *, dual):
     for i, text in enumerate(prompts):
         ids = encode(tok, text)
         row = {"index": i, "prompt": ids}
-        limit = 4096 if dual or i in (1, 2) else 8192
+        limit = 4096 if three_bit or i in (1, 2) else 8192
         batches = {}
         for j, name in enumerate(list(jobs)[:: (-1) ** i]):
             cache.fill_(0x7FFF if j else 0)
@@ -159,7 +159,7 @@ def run(args):
     args.policy = POLICY
     result = {
         "policy": POLICY,
-        "mlp": "dual3" if args.dual else "nvfp4",
+        "mlp": three.server_name(args.table),
         "capacity": MAX_CONTEXT,
         "groups": {},
     }
@@ -182,7 +182,7 @@ def run(args):
                 )
             result["boundaries"] = edges(runner, rows[0])
             if args.growing:
-                result["growing"] = growing(runner, tok, dual=args.dual)
+                result["growing"] = growing(runner, tok, three_bit=args.table is not None)
             result["memory_after_generation"] = mark()
         with loopback.connection(server.app) as client:
             for prompt, ref in reversed(checks):
@@ -202,7 +202,7 @@ def run(args):
 if __name__ == "__main__":
     cli = parser(__doc__)
     cli.add_argument("--requests", type=int, default=24)
-    cli.add_argument("--dual", action="store_true")
+    three.add_table_options(cli)
     cli.add_argument(
         "--growing", action="store_true", help="Also check long replies to short prompts"
     )

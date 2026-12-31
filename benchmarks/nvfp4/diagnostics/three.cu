@@ -36,9 +36,10 @@ __device__ __forceinline__ unsigned alternate(unsigned v, unsigned scales, unsig
     return v - ((scales & mask) ? ~v & 0x11111111u : 0u);
 }
 
-template <bool Compact, bool Dual = false>
-struct Three : std::conditional_t<Dual, PreloadedPair, PairedTiles> {
-    static_assert(!Compact || !Dual);
+template <bool Compact, Levels Mode = Levels::Narrow>
+struct Three : std::conditional_t<Mode == Levels::Narrow, PairedTiles, PreloadedPair> {
+    static constexpr bool Dual = Mode == Levels::Dual;
+    static_assert(!Compact || Mode == Levels::Narrow);
     const unsigned *scales;
 
     template <bool Gate>
@@ -47,7 +48,7 @@ struct Three : std::conditional_t<Dual, PreloadedPair, PairedTiles> {
         int pair = blockIdx.x * tiles + z;
         if constexpr (!Gate && Compact)
             pair = ((z / 16) * 128 + blockIdx.x) * 16 + z % 16;
-        if constexpr (Dual) {
+        if constexpr (Mode != Levels::Narrow) {
             constexpr int grid = Gate ? 768 : 128;
             pair = ((z / 8) * grid + blockIdx.x) * 8 + z % 8;
         }
@@ -56,12 +57,12 @@ struct Three : std::conditional_t<Dual, PreloadedPair, PairedTiles> {
         auto p = reinterpret_cast<const unsigned *>(w) + 192 * pair;
         uint4 a = once<true>(reinterpret_cast<const uint4 *>(p) + lane);
         uint2 b = read_scales<true>(reinterpret_cast<const uint2 *>(p + 128) + lane);
-        bits[0] = unpack<Dual>(a.x, a.y, b.x);
-        bits[1] = unpack<Dual>(a.z, a.w, b.y);
+        bits[0] = unpack<Mode != Levels::Narrow>(a.x, a.y, b.x);
+        bits[1] = unpack<Mode != Levels::Narrow>(a.z, a.w, b.y);
         int group = lane / 4;
         if constexpr (Compact) {
             PackedScales{scales}.read_pair<Gate>(factors, pair, group);
-        } else if constexpr (Dual && !Gate) {
+        } else if constexpr (Mode == Levels::Fixed || (Dual && !Gate)) {
             // One vector holds both columns' scale bytes for this group of lanes.
             uint4 v = once<true>(reinterpret_cast<const uint4 *>(scales + pair * 32) + group);
             factors[0] = make_uint2(v.x, v.y);
@@ -90,26 +91,32 @@ struct Three : std::conditional_t<Dual, PreloadedPair, PairedTiles> {
         }
     }
 };
+
+template <Levels Mode>
+int fit(cudaStream_t s, float *w, const float *r, float *e, unsigned *out, uint8_t *scales,
+        int n, int k, int start, int block, int offset, float inv) {
+    if (n <= 0 || k <= 0 || !(inv > 0) || n % 16 || k % 64 || start % 16 || start < 0 ||
+        start >= k || offset < 0 || offset + 16 > block)
+        return -1;
+    constexpr int rows = Mode == Levels::Dual ? 4 : 8;
+    refit_mlp<Mode><<<n / rows, 128, 0, s>>>(w, r, e, out, scales, n, k, start, block, offset, inv);
+    return cudaGetLastError();
+}
 } // namespace
 
 extern "C" int three_fit(cudaStream_t s, float *w, const float *r, float *e, unsigned *out,
                          uint8_t *scales, int n, int k, int start, int block, int offset, float inv) {
-    if (n <= 0 || k <= 0 || !(inv > 0) || n % 16 || k % 64 || start % 16 || start < 0 ||
-        start >= k || offset < 0 || offset + 16 > block)
-        return -1;
-    refit_mlp<Levels::Narrow><<<n / 8, 128, 0, s>>>(w, r, e, out, scales, n, k, start, block,
-                                                     offset, inv);
-    return cudaGetLastError();
+    return fit<Levels::Narrow>(s, w, r, e, out, scales, n, k, start, block, offset, inv);
 }
 
 extern "C" int dual_fit(cudaStream_t s, float *w, const float *r, float *e, unsigned *out,
                         uint8_t *scales, int n, int k, int start, int block, int offset, float inv) {
-    if (n <= 0 || k <= 0 || !(inv > 0) || n % 16 || k % 64 || start % 16 || start < 0 ||
-        start >= k || offset < 0 || offset + 16 > block)
-        return -1;
-    refit_mlp<Levels::Dual><<<n / 4, 128, 0, s>>>(w, r, e, out, scales, n, k, start, block,
-                                                   offset, inv);
-    return cudaGetLastError();
+    return fit<Levels::Dual>(s, w, r, e, out, scales, n, k, start, block, offset, inv);
+}
+
+extern "C" int fixed_fit(cudaStream_t s, float *w, const float *r, float *e, unsigned *out,
+                         uint8_t *scales, int n, int k, int start, int block, int offset, float inv) {
+    return fit<Levels::Fixed>(s, w, r, e, out, scales, n, k, start, block, offset, inv);
 }
 
 extern "C" int three_norm(int qkv, cudaStream_t s, const Block<half> *x, const Block<half> *r,
@@ -150,7 +157,7 @@ extern "C" int dual_gate_v2(int compact, cudaStream_t s, const uint4 *x, const u
                          float inv, float alpha) {
     if (compact || !(inv > 0 && alpha > 0))
         return -1;
-    using Dual = Three<false, true>;
+    using Dual = Three<false, Levels::Dual>;
     return staged::launch(s, 768, 64, fused_mlp_staged<Dual>, x, sx, w, Dual{{}, sw}, bits, scales,
                           inv, alpha);
 }
@@ -160,7 +167,27 @@ extern "C" int dual_down_v2(int compact, cudaStream_t s, const uint4 *x, const u
                          float alpha) {
     if (compact || m != 32 || n != 4096 || k != 12288 || !(alpha > 0))
         return -1;
-    using Dual = Three<false, true>;
+    using Dual = Three<false, Levels::Dual>;
     return staged::launch(s, 128, 256, staged::product<32, 12288, 12, Dual>, x, sx, w, Dual{{}, sw},
                           y, n, alpha);
+}
+
+extern "C" int fixed_gate(int compact, cudaStream_t s, const uint4 *x, const unsigned *sx,
+                          const uint4 *w, const unsigned *sw, unsigned *bits, uint8_t *scales,
+                          float inv, float alpha) {
+    if (compact || !(inv > 0 && alpha > 0))
+        return -1;
+    using Wide = Three<false, Levels::Fixed>;
+    return staged::launch(s, 768, 64, fused_mlp_staged<Wide>, x, sx, w, Wide{{}, sw},
+                          bits, scales, inv, alpha);
+}
+
+extern "C" int fixed_down(int compact, cudaStream_t s, const uint4 *x, const unsigned *sx,
+                          const uint4 *w, const unsigned *sw, half *y, int m, int n, int k,
+                          float alpha) {
+    if (compact || m != 32 || n != 4096 || k != 12288 || !(alpha > 0))
+        return -1;
+    using Wide = Three<false, Levels::Fixed>;
+    return staged::launch(s, 128, 256, staged::product<32, 12288, 12, Wide>, x, sx, w,
+                          Wide{{}, sw}, y, n, alpha);
 }

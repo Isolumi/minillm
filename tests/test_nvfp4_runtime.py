@@ -36,7 +36,7 @@ def test_requires_sm120_and_prepared_weights(monkeypatch, tmp_path):
         runtime._load(tmp_path, tmp_path, tmp_path, tmp_path)
 
 
-def test_reject_unknown_mlp_and_incomplete_dual_fit(tmp_path):
+def test_reject_unknown_mlp_and_incomplete_three_bit_fit(tmp_path):
     paths = [tmp_path] * 4
     with pytest.raises(ValueError, match="MINILLM_NVFP4_MLP"):
         runtime._load(*paths, mlp="unknown")
@@ -52,43 +52,47 @@ def test_reject_unknown_mlp_and_incomplete_dual_fit(tmp_path):
         "spine.safetensors",
     ):
         (tmp_path / name).touch()
-    with pytest.raises(FileNotFoundError, match="three-dual/manifest.json"):
-        runtime._load(*paths, mlp="dual3")
+    for kind in ("dual", "fixed"):
+        with pytest.raises(FileNotFoundError, match=f"three-{kind}/manifest.json"):
+            runtime._load(*paths, mlp=f"{kind}3")
 
 
-def test_dual_api_replay_requires_the_same_weights_and_mode(tmp_path, monkeypatch):
+@pytest.mark.parametrize("kind", ["dual", "fixed"])
+def test_api_replay_requires_the_same_weights_and_mode(tmp_path, monkeypatch, kind):
     from benchmarks.nvfp4.diagnostics import three
 
     work = tmp_path
-    (work / "three-dual").mkdir()
-    (work / "three-dual/manifest.json").write_text("fit")
+    (work / f"three-{kind}").mkdir()
+    (work / f"three-{kind}/manifest.json").write_text("fit")
     (work / "three.so").write_bytes(b"lib")
-    args = Mock(dual=True, policy=runtime.POLICY, work=work)
+    args = Mock(table=three.Table(kind), policy=runtime.POLICY, work=work)
     config = {"base": runtime.POLICY, "mlp_bytes": 123}
     settings = Mock(return_value=config)
     monkeypatch.setattr(three, "settings", settings)
     server = Mock()
     metadata = {
-        "dual_tables": True,
-        "three_fit_sha": three.sha(work / "three-dual/manifest.json"),
+        "dual_tables": kind == "dual",
+        "fixed_table": kind == "fixed",
+        "three_fit_sha": three.sha(work / f"three-{kind}/manifest.json"),
         "three_sha": three.sha(work / "three.so"),
     }
     trial = {"environment": metadata, "policies": {"all": config}}
     assert trial_policy(args, trial, server) == "all"
     settings.assert_called_once_with("all", server.engine.runner.engine)
     for name, val in (
-        ("dual_tables", False),
+        ("dual_tables", kind != "dual"),
+        ("fixed_table", kind != "fixed"),
         ("three_fit_sha", "other"),
         ("three_sha", "other"),
     ):
-        with pytest.raises(ValueError, match="dual-table"):
+        with pytest.raises(ValueError, match="three-bit"):
             trial_policy(args, dict(trial, environment={**metadata, name: val}), server)
-    args.dual = False
+    args.table = None
     with pytest.raises(ValueError, match="DSpine"):
         trial_policy(args, trial, server)
 
 
-@pytest.mark.parametrize("mlp", [None, "dual3"])
+@pytest.mark.parametrize("mlp", [None, "dual3", "fixed3"])
 def test_loads_the_configured_artifacts_on_a_dedicated_stream(monkeypatch, tmp_path, mlp):
     engine = Mock(eos=(3, 7))
     load = Mock(return_value=engine)

@@ -24,6 +24,7 @@ from minillm.runner import Runner
 from ..benchmark import POLICIES, capture_spine, configure, prepare_engine, spine_parser
 from ..comparison.protocol import STOPS, sequence, validate
 from ..runtime import shrink
+from . import three
 from .footprint import mark
 from .frontend import reconstruct
 
@@ -145,21 +146,11 @@ def summary(rows):
 
 
 def trial_policy(args, trial, server):
-    if args.dual:
-        from . import three
-
-        meta = trial["environment"]
-        if (
-            meta.get("dual_tables") is not True
-            or meta.get("three_fit_sha")
-            != three.sha(args.work / "three-dual/manifest.json")
-            or meta.get("three_sha") != three.sha(args.work / "three.so")
-            or trial["policies"].get("all")
-            != three.settings("all", server.engine.runner.engine)
-        ):
-            raise ValueError(
-                "Expected the same dual-table trial and packed MLP weights"
-            )
+    if args.table is not None:
+        if not three.matches(trial["environment"], args.work, args.table) or trial["policies"].get(
+            "all"
+        ) != three.settings("all", server.engine.runner.engine):
+            raise ValueError("Expected the same three-bit trial and packed MLP weights")
         return "all"
     if trial["policies"].get(args.policy) != POLICIES[args.policy]:
         raise ValueError("Expected the fitted DSpine benchmark")
@@ -243,7 +234,7 @@ def deployed(args, *, capacity=CONTEXT):
         os.environ,
         MINILLM_MODEL_PATH=str(args.model),
         MINILLM_BACKEND="nvfp4",
-        MINILLM_NVFP4_MLP="dual3" if args.dual else "nvfp4",
+        MINILLM_NVFP4_MLP=three.server_name(args.table),
         MINILLM_CONTEXT_LENGTH=str(capacity),
         MINILLM_FORK_WORK=str(args.fork),
         MINILLM_PCTREE_WORK=str(args.pctree),
@@ -289,11 +280,9 @@ def deployed(args, *, capacity=CONTEXT):
 @torch.inference_mode()
 def run(args):
     if args.local or "minillm.server" in sys.modules or args.out.exists():
-        raise ValueError(
-            "Run separately with calibrated weights and a fresh output path"
-        )
-    if args.dual and not args.deployed:
-        raise ValueError("Use --deployed to test the dual-table MLP")
+        raise ValueError("Run separately with calibrated weights and a fresh output path")
+    if args.table is not None and not args.deployed:
+        raise ValueError("Use --deployed to test a three-bit MLP")
     args.policies = [args.policy]
     loader = deployed if args.deployed else prepared
     with loader(args) as (server, runner, stats), connection(server.app) as client:
@@ -303,7 +292,7 @@ def run(args):
             request(client, server, runner, "What is one plus one?", 8)
             data = request(client, server, runner, args.prompt, args.limit)
             print(data["text"])
-    data.update(stats, policy="dual_all" if args.dual else args.policy)
+    data.update(stats, policy=f"{args.table.value}_all" if args.table is not None else args.policy)
     with args.out.open("x") as f:
         json.dump(data, f, allow_nan=False, indent=2)
         f.write("\n")
@@ -315,11 +304,7 @@ if __name__ == "__main__":
     mode.add_argument("--trial", type=Path)
     mode.add_argument("--prompt")
     cli.add_argument("--limit", type=int, default=128)
-    cli.add_argument(
-        "--dual", action="store_true", help="Use the deployed three-bit MLP in all decoder layers"
-    )
-    cli.add_argument(
-        "--deployed", action="store_true", help="Use MINILLM_BACKEND=nvfp4"
-    )
+    three.add_table_options(cli)
+    cli.add_argument("--deployed", action="store_true", help="Use MINILLM_BACKEND=nvfp4")
     with torch.cuda.stream(torch.cuda.Stream()):
         run(cli.parse_args())

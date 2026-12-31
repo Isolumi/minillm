@@ -136,8 +136,8 @@ def _draft_vocab(engine, source):
 
 
 def _load(model, fork, pctree, work, *, mlp="nvfp4", capacity=CONTEXT):
-    if mlp not in ("nvfp4", "dual3"):
-        raise ValueError("MINILLM_NVFP4_MLP must be nvfp4 or dual3")
+    if mlp not in ("nvfp4", "dual3", "fixed3"):
+        raise ValueError("MINILLM_NVFP4_MLP must be nvfp4, dual3 or fixed3")
     cfg = bm.POLICIES[POLICY]
     required = [
         fork / "forktree.so",
@@ -148,8 +148,12 @@ def _load(model, fork, pctree, work, *, mlp="nvfp4", capacity=CONTEXT):
         work / "masks.safetensors",
         work / "spine.safetensors",
     ]
-    if mlp == "dual3":
-        required += [work / "three.so", work / "three-dual/manifest.json"]
+    table = None
+    if mlp != "nvfp4":
+        from .diagnostics import three
+
+        table = three.Table.DUAL if mlp == "dual3" else three.Table.FIXED
+        required += [work / "three.so", three.directory(work, table) / "manifest.json"]
     if capacity > CONTEXT:
         required.append(work / "rows.so")
     for path in required:
@@ -166,10 +170,8 @@ def _load(model, fork, pctree, work, *, mlp="nvfp4", capacity=CONTEXT):
         # initialization with independent CPU checks of the remaining files.
         draft = tasks.submit(spine.read_backbone, work)
         layers = tasks.submit(calibration.read_calibration, work, 36)
-        if mlp == "dual3":
-            from .diagnostics import three
-
-            files = tasks.submit(three.checked_files, work, 36, dual=True)
+        if table is not None:
+            files = tasks.submit(three.checked_files, work, 36, table=table)
         # Keep KV plane strides aligned even for a user-specified odd capacity.
         allocated = max(CONTEXT, (capacity + 127) // 128 * 128)
         p = _Target(fork, model, capacity=allocated)
@@ -199,12 +201,12 @@ def _load(model, fork, pctree, work, *, mlp="nvfp4", capacity=CONTEXT):
                 parallel_prices=cfg["parallel_prices"],
             )
         }
-        if mlp == "dual3":
+        if table is not None:
             # The loader checks the refit against the untransformed block
             # scales, then compares the packed MLP with its expanded form.
-            blocks = three.load_blocks(p, work, dual=True, files=files.result())
+            blocks = three.load_blocks(p, work, table=table, files=files.result())
         bm.configure(p, POLICY)
-        if mlp == "dual3":
+        if table is not None:
             # Only the decode MLP changes. Keep the FP8 prefill plans intact.
             p.target_blocks = three.select(p, blocks, "all").target_blocks
         shrink(p)

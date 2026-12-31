@@ -272,6 +272,30 @@ def means(values):
 
 
 @torch.inference_mode()
+def sample(p, trial, inputs, name, *, fresh=False):
+    """Replay eight windows with the timed policy and reject a changed decision."""
+    p.generate(REQUEST["ids"], 128)
+    details = []
+    for g, c, r, j, lo, hi in windows(trial, inputs, name, fresh=fresh):
+        measured = profile_window(p, c, r, j)
+        details.append(
+            {
+                "group": g,
+                "index": c["index"],
+                "first_pass": j,
+                "start": lo,
+                "end": hi,
+                "mean_ms": means(measured),
+            }
+        )
+        print(name, g, lo, hi, round(details[-1]["mean_ms"]["total"], 4), flush=True)
+    return {
+        "passes": len(details) * PASSES,
+        "mean_ms": means([d["mean_ms"] for d in details]),
+        "windows": details,
+    }
+
+
 def profile(args):
     raw = args.trial.read_bytes()
     trial = json.loads(raw)
@@ -287,26 +311,7 @@ def profile(args):
     try:
         for name in args.policies:
             p = variant(base, weights, name, args.pctree)
-            p.generate(REQUEST["ids"], 128)
-            details = []
-            for g, c, r, j, lo, hi in windows(trial, inputs, name, fresh=args.fresh):
-                measured = profile_window(p, c, r, j)
-                details.append(
-                    {
-                        "group": g,
-                        "index": c["index"],
-                        "first_pass": j,
-                        "start": lo,
-                        "end": hi,
-                        "mean_ms": means(measured),
-                    }
-                )
-                print(name, g, lo, hi, round(details[-1]["mean_ms"]["total"], 4), flush=True)
-            out["policies"][name] = {
-                "passes": len(details) * PASSES,
-                "mean_ms": means([d["mean_ms"] for d in details]),
-                "windows": details,
-            }
+            out["policies"][name] = sample(p, trial, inputs, name, fresh=args.fresh)
     finally:
         base.close()
     args.out.write_text(json.dumps(out, indent=2, allow_nan=False) + "\n")

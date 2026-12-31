@@ -125,16 +125,18 @@ def test_verify_draft_before_mapping_weights(tmp_path, monkeypatch):
         spine.read_backbone(tmp_path)
 
 
-@pytest.mark.parametrize("dual", [False, True])
-def test_verify_both_mlp_projections_in_all_layers(tmp_path, dual):
+@pytest.mark.parametrize("kind", ["three", "dual", "fixed"])
+def test_verify_both_mlp_projections_in_all_layers(tmp_path, kind):
     from benchmarks.nvfp4.diagnostics import three
 
-    path = three.directory(tmp_path, dual)
+    table = three.Table(kind)
+    path = three.directory(tmp_path, table)
     path.mkdir()
     manifest = {
         "samples": calibration.OUTPUT_SHA,
         "revision": calibration.REQUEST["revision"],
-        "dual": dual,
+        "dual": kind == "dual",
+        "fixed": kind == "fixed",
         "files": {},
     }
     for i in range(2):
@@ -143,11 +145,11 @@ def test_verify_both_mlp_projections_in_all_layers(tmp_path, dual):
             file.write_bytes(file.name.encode())
             manifest["files"][file.name] = hashlib.sha256(file.read_bytes()).hexdigest()
     (path / "manifest.json").write_text(json.dumps(manifest))
-    files = three.checked_files(tmp_path, 2, dual=dual)
+    files = three.checked_files(tmp_path, 2, table=table)
     assert files[1]["down"] == path / "1.down.safetensors"
     files[1]["down"].write_bytes(b"changed")
     with pytest.raises(ValueError, match="1.down.safetensors"):
-        three.checked_files(tmp_path, 2, dual=dual)
+        three.checked_files(tmp_path, 2, table=table)
 
 
 def test_streaming_loader_groups_shards_by_layer_and_assigns_kv_planes(tmp_path, monkeypatch):

@@ -1,14 +1,17 @@
+import argparse
 import copy
 import json
+from types import SimpleNamespace
 
 import pytest
 import torch
 
 from benchmarks.forktree.data import digest
-from benchmarks.nvfp4.diagnostics import three, three_report
+from benchmarks.nvfp4.diagnostics import three, three_profile, three_report
 
 
-def test_dual_comparison_keeps_prompt_cost_and_checks_paths_before_averaging():
+@pytest.mark.parametrize("fixed", [False, True])
+def test_three_bit_comparison_keeps_prompt_cost_and_checks_paths_before_averaging(fixed):
     prompts = {g: [{"index": 7, "prompt": [2]}] for g in three.SUITES["mix"]}
     row = {
         "index": 7,
@@ -24,7 +27,8 @@ def test_dual_comparison_keeps_prompt_cost_and_checks_paths_before_averaging():
             "three_fit_sha": "fit",
             "three_sha": "kernel",
             "nvfp4_sha": "model",
-            "dual_tables": True,
+            "dual_tables": not fixed,
+            "fixed_table": fixed,
             "model_revision": "qwen",
         },
         "suite": "mix",
@@ -53,8 +57,12 @@ def test_dual_comparison_keeps_prompt_cost_and_checks_paths_before_averaging():
     assert "relative" not in three_report.compare(data, grades, list(prompts), timed=False)
     with pytest.raises(ValueError, match="opposite offsets"):
         three_report.collect([first, first], ref, prompts)
+    second["environment"].update(dual_tables=fixed, fixed_table=not fixed)
+    with pytest.raises(ValueError, match="same three-bit fit"):
+        three_report.collect([first, second], ref, prompts)
+    second["environment"].update(dual_tables=not fixed, fixed_table=fixed)
     second["environment"]["three_fit_sha"] = "refit"
-    with pytest.raises(ValueError, match="same dual fit"):
+    with pytest.raises(ValueError, match="same three-bit fit"):
         three_report.collect([first, second], ref, prompts)
     second["environment"]["three_fit_sha"] = "fit"
     second["groups"]["math"]["rows"]["all"][0].update(block_lengths=[1, 1], lookup_rounds=[0, 0])
@@ -63,8 +71,9 @@ def test_dual_comparison_keeps_prompt_cost_and_checks_paths_before_averaging():
 
 
 @pytest.mark.parametrize("suite", ["dev", "mix", "reserve", "fresh"])
-def test_replay_uses_the_recorded_suite_and_fit(tmp_path, suite):
-    fit = tmp_path / "three-dual" / "manifest.json"
+@pytest.mark.parametrize("table", list(three.Table))
+def test_replay_uses_the_recorded_suite_and_fit(tmp_path, suite, table):
+    fit = three.directory(tmp_path, table) / "manifest.json"
     fit.parent.mkdir()
     fit.write_text("fit")
     native = tmp_path / "three.so"
@@ -76,20 +85,52 @@ def test_replay_uses_the_recorded_suite_and_fit(tmp_path, suite):
         "environment": {
             "three_fit_sha": three.sha(fit),
             "three_sha": three.sha(native),
-            "dual_tables": True,
+            "dual_tables": table is three.Table.DUAL,
+            "fixed_table": table is three.Table.FIXED,
         },
     }
     trial.write_text(json.dumps(data))
-    assert three.read_trial(trial, tmp_path, True) == data
-    with pytest.raises(ValueError, match="same three-bit"):
-        three.read_trial(trial, tmp_path, False)
+    assert three.read_trial(trial, tmp_path, table) == data
+    for other in set(three.Table) - {table}:
+        with pytest.raises(ValueError, match="same three-bit"):
+            three.read_trial(trial, tmp_path, other)
     trial.write_text(json.dumps({**data, "groups": {}}))
     with pytest.raises(ValueError, match="Incomplete"):
-        three.read_trial(trial, tmp_path, True)
+        three.read_trial(trial, tmp_path, table)
     trial.write_text(json.dumps(data))
     native.write_bytes(b"changed")
     with pytest.raises(ValueError, match="same three-bit"):
-        three.read_trial(trial, tmp_path, True)
+        three.read_trial(trial, tmp_path, table)
+
+
+def test_three_bit_table_selection_is_unambiguous():
+    cli = argparse.ArgumentParser()
+    three.add_table_options(cli)
+    assert three.server_name(cli.parse_args([]).table) == "nvfp4"
+    assert three.server_name(cli.parse_args(["--fixed"]).table) == "fixed3"
+    assert three.server_name(cli.parse_args(["--dual"]).table) == "dual3"
+    with pytest.raises(SystemExit):
+        cli.parse_args(["--dual", "--fixed"])
+    with pytest.raises(ValueError, match="supported"):
+        three.server_name(three.Table.NARROW)
+
+
+@pytest.mark.parametrize("suite,plans", [("mix", ["kl12"]), ("reserve", ["all"])])
+def test_three_bit_profile_requires_timed_full_mlp_and_matching_suite(
+    tmp_path, monkeypatch, suite, plans
+):
+    trial = {"suite": suite, "policies": dict.fromkeys(plans)}
+    monkeypatch.setattr(three, "read_trial", lambda *_: trial)
+    args = SimpleNamespace(
+        out=tmp_path / "profile.json",
+        local=False,
+        work=tmp_path,
+        trial=None,
+        table=three.Table.FIXED,
+    )
+    with pytest.raises(ValueError, match="all-layer plan"):
+        three_profile.run(args)
+    assert not args.out.exists()
 
 
 def test_three_bit_codes_eight_levels_all_pairs_and_lanes():
@@ -183,24 +224,26 @@ def test_three_bit_projection_plans_spend_the_recorded_budget():
 
 
 @pytest.mark.parametrize(("name", "grid", "tiles"), [("gate_up", 768, 64), ("down", 128, 192)])
-def test_dual_stripes_follow_cuda_addresses(name, grid, tiles):
+@pytest.mark.parametrize("table", [three.Table.FIXED, three.Table.DUAL])
+def test_stripes_follow_cuda_addresses(name, grid, tiles, table):
     # Mark each pair with its original index. Check the complete address space
     # independently of how the host code implements the transpose.
     original = torch.arange(grid * tiles).view(-1, 1)
     raw = torch.randint(256, (2 * grid, tiles, 64), dtype=torch.uint8)
     tables = three.pair_tiles(raw, name, False, size=64)
-    weights, scales = three.dual_layout(original, tables, name)
+    weights, scales = three.striped_layout(original, tables, name, table)
     block = original // tiles
     z = original % tiles
     pair = ((z // 8) * grid + block) * 8 + z % 8
     assert weights.is_contiguous() and scales.is_contiguous()
     assert torch.equal(weights[pair.flatten()], original)
-    if name == "gate_up":
+    if name == "gate_up" and table is three.Table.DUAL:
         assert scales.data_ptr() == raw.data_ptr()
         assert torch.equal(scales, raw)
     else:
         # Each of the eight lane groups loads a uint4, two uint2 per pair.
         rows = scales[pair.flatten()].view(-1, 8, 2, 8)
         for j in range(2):
-            expected = raw[j::2].reshape(-1, 8, 8)
+            plane = raw[j * grid : (j + 1) * grid] if name == "gate_up" else raw[j::2]
+            expected = plane.reshape(-1, 8, 8)
             assert torch.equal(rows[:, :, j], expected)

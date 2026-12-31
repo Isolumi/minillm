@@ -1,4 +1,4 @@
-"""Grade one dual-table comparison or two opposite-order launches offline."""
+"""Grade one three-bit comparison or two opposite-order launches offline."""
 
 import argparse
 import json
@@ -20,6 +20,10 @@ def collect(trials, reference, prompts):
     if len(trials) > 2 or (len(trials) == 2 and {t["offset"] for t in trials} != {0, 1}):
         raise ValueError("Use one launch or two opposite offsets")
     fields = ("three_fit_sha", "three_sha", "nvfp4_sha", "model_revision")
+    dual = first["environment"]["dual_tables"]
+    fixed = first["environment"].get("fixed_table", False)
+    if type(dual) is not bool or type(fixed) is not bool or dual == fixed:
+        raise ValueError("Expected either a dual or a fixed table")
     for trial in trials:
         env = trial["environment"]
         if (
@@ -27,11 +31,12 @@ def collect(trials, reference, prompts):
             or set(trial["groups"]) != set(SUITES[suite])
             or tuple(trial["policies"]) != BOTH
             or trial["policies"] != first["policies"]
-            or env["dual_tables"] is not True
+            or env["dual_tables"] is not dual
+            or env.get("fixed_table", False) is not fixed
             or any(env[k] != first["environment"][k] for k in fields)
             or env["model_revision"] != reference["environment"]["model_revision"]
         ):
-            raise ValueError("Expected the same dual fit, Qwen revision, plans and prompts")
+            raise ValueError("Expected the same three-bit fit, Qwen revision, plans and prompts")
     outputs = {k: {} for k in (*BOTH, "reference")}
     for name in SUITES[suite]:
         group = reference["groups"][name]
@@ -89,8 +94,9 @@ def run(args):
     scores = report.score(args, data, prompts)
     groups = SUITES[suite]
     timed = [g for g in groups if g != "extra_math"]
+    label = "dual-table" if trials[0]["environment"]["dual_tables"] else "fixed-table"
     out = {
-        "scope": "Three-bit dual-table MLP versus the four-bit control. "
+        "scope": f"Three-bit {label} MLP versus the four-bit control. "
         "All paired timings include prefill. Extra math contributes only to quality.",
         "suite": suite,
         "trials_sha256": [sha(path) for path in args.runs],

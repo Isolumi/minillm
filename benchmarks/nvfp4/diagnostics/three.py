@@ -9,6 +9,7 @@ import copy
 import ctypes as C
 import hashlib
 import json
+from enum import Enum
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -38,6 +39,41 @@ PLANS = {
     "loss90": (LAYERS - {5, 11, 18, 24}, LAYERS - {1, 3, 4, 5, 8, 12, 13, 14, 19, 20}),
     "all": (LAYERS, LAYERS),
 }
+
+
+class Table(Enum):
+    """The fitted values, CUDA entry points and on-disk weights must agree."""
+
+    NARROW = "three"
+    DUAL = "dual"
+    FIXED = "fixed"
+
+
+def add_table_options(cli, *, default=None):
+    tables = cli.add_mutually_exclusive_group()
+    cli.set_defaults(table=default)
+    tables.add_argument(
+        "--dual",
+        dest="table",
+        action="store_const",
+        const=Table.DUAL,
+        help="Select one of two magnitude tables per group",
+    )
+    tables.add_argument(
+        "--fixed",
+        dest="table",
+        action="store_const",
+        const=Table.FIXED,
+        help="Use the same four signed magnitudes in every group",
+    )
+
+
+def server_name(table):
+    if table is None:
+        return "nvfp4"
+    if table not in (Table.DUAL, Table.FIXED):
+        raise ValueError("Choose a supported three-bit table")
+    return f"{table.value}3"
 
 
 def pair_tiles(bits, name, striped, *, size=512):
@@ -103,13 +139,13 @@ def pack(tiles, *, tables=None):
     return packed
 
 
-def native(work, *, dual=False):
+def native(work, *, table=Table.NARROW):
     lib = C.CDLL(str((work / "three.so").resolve()))
     p, i, f = C.c_void_p, C.c_int, C.c_float
-    prefix = "dual" if dual else "three"
+    prefix = table.value
     fit = getattr(lib, f"{prefix}_fit")
     # The v2 kernels read striped weights. Fail before launching a stale build.
-    suffix = "_v2" if dual else ""
+    suffix = "_v2" if table is Table.DUAL else ""
     gate = getattr(lib, f"{prefix}_gate{suffix}")
     down = getattr(lib, f"{prefix}_down{suffix}")
     fit.argtypes = [p] * 6 + [i] * 5 + [f]
@@ -125,21 +161,23 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def directory(work, dual):
-    return work / ("three-dual" if dual else "three")
+def directory(work, table):
+    return work / ("three" if table is Table.NARROW else f"three-{table.value}")
 
 
 def refit(args, inputs):
     seq = calibration.samples(inputs, json.loads(args.dev.read_bytes()))
-    dest = directory(args.work, args.dual)
-    solver = SimpleNamespace(feedback=native(args.work, dual=args.dual).three_fit)
+    dest = directory(args.work, args.table)
+    solver = SimpleNamespace(feedback=native(args.work, table=args.table).three_fit)
     dest.mkdir(exist_ok=False)
     files = {}
 
     def observe(index, name, x, _positions, weight):
         if name not in MLP:
             return
-        bits, scales, scale = calibration.fit(solver, x, weight, max_code=6 if args.dual else 1.5)
+        bits, scales, scale = calibration.fit(
+            solver, x, weight, max_code=1.5 if args.table is Table.NARROW else 6
+        )
         path = dest / f"{index}.{name}.safetensors"
         save_file({"bits": bits.cpu(), "scales": scales.cpu(), "global": scale}, path)
         files[path.name] = sha(path)
@@ -155,19 +193,19 @@ def refit(args, inputs):
         "tokens": sum(map(len, seq)),
         "files": files,
     }
-    if args.dual:
-        manifest["dual"] = True
+    if args.table is not Table.NARROW:
+        manifest[args.table.value] = True
     (dest / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
 
-def load_matrix(source, path, name, *, dual=False):
+def load_matrix(source, path, name, *, table=Table.NARROW):
     data = load_file(path, device="cuda")
     pair = data["bits"], data["scales"]
     scale = data["global"].item()
     if (
         not source.adaptive
         or source.rows != 32
-        or scale != source.weight_scale * (1 if dual else 4)
+        or scale != source.weight_scale * (4 if table is Table.NARROW else 1)
         or any(
             a.shape != b.shape or a.dtype != b.dtype for a, b in zip(pair, source.w, strict=True)
         )
@@ -177,13 +215,13 @@ def load_matrix(source, path, name, *, dual=False):
     flagged = None
     m.w = pair
     m.weight_scale = scale
-    if dual:
+    if table is not Table.NARROW:
         flagged = pair[1]
-        positive = flagged & 127
+        positive = flagged & 127 if table is Table.DUAL else flagged
         if not bool(((positive > 0) & (positive < 127)).all()):
-            raise ValueError("Expected finite nonzero scales")
+            raise ValueError("Expected finite positive block scales")
         m.w = pair[0], positive
-    else:
+    if table is Table.NARROW:
         m.compact_scales()
     if name == "down" and m.scale_bits == 6:
         m.stripe_down()
@@ -197,20 +235,24 @@ def stripe_pairs(data, tiles):
     return data.view(-1, tiles // 8, 8, *data.shape[1:]).transpose(0, 1).contiguous().view_as(data)
 
 
-def dual_layout(packed, tables, name):
-    """Stripe both projections, pairing the scale reads only for down."""
-    if name == "gate_up":
+def striped_layout(packed, tables, name, table):
+    """The dual gate keeps planar scales. The other kernels pair the scale reads."""
+    if table is Table.DUAL and name == "gate_up":
         # Restore the two planar scale arrays from pair_tiles' transposed view.
         return stripe_pairs(packed, 64), tables.transpose(0, 1).view(1536, 64, 64)
     scales = tables.view(-1, 2, 8, 8).transpose(1, 2).reshape(-1, 128)
-    return stripe_pairs(packed, 192), stripe_pairs(scales, 192)
+    tiles = 64 if name == "gate_up" else 192
+    return stripe_pairs(packed, tiles), stripe_pairs(scales, tiles)
 
 
-def compress(source, name, lib, flagged=None):
+def compress(source, name, lib, flagged=None, *, table=Table.NARROW):
     m = copy.copy(source)
     tables = pair_tiles(flagged, name, False, size=64) if flagged is not None else None
     packed = pack(pair_tiles(m.w[0], name, m.striped), tables=tables)
-    m.w = (packed, m.w[1]) if tables is None else dual_layout(packed, tables, name)
+    if table is not Table.NARROW:
+        m.w = striped_layout(packed, tables, name, table)
+    else:
+        m.w = packed, m.w[1]
     if name == "gate_up":
         m.lib = SimpleNamespace(
             gate_rms=m.lib.gate_rms, staged_norm=lib.three_norm, staged_gate=lib.three_gate
@@ -236,13 +278,14 @@ def check_layer(full, small, i):
         raise ValueError(f"Repacked MLP differs from its four-bit representation in layer {i}")
 
 
-def checked_files(work, count, *, dual=False):
-    path = directory(work, dual)
+def checked_files(work, count, *, table=Table.NARROW):
+    path = directory(work, table)
     manifest = json.loads((path / "manifest.json").read_bytes())
     if (
         manifest["samples"] != calibration.OUTPUT_SHA
         or manifest["revision"] != REQUEST["revision"]
-        or manifest.get("dual", False) is not dual
+        or manifest.get("dual", False) is not (table is Table.DUAL)
+        or manifest.get("fixed", False) is not (table is Table.FIXED)
     ):
         raise ValueError("Incompatible three-bit calibration")
     files = [{name: path / f"{i}.{name}.safetensors" for name in MLP} for i in range(count)]
@@ -250,17 +293,17 @@ def checked_files(work, count, *, dual=False):
     return files
 
 
-def load_blocks(base, work, *, dual=False, files=None):
-    lib = native(work, dual=dual)
+def load_blocks(base, work, *, table=Table.NARROW, files=None):
+    lib = native(work, table=table)
     if files is None:
-        files = checked_files(work, len(base.target_blocks), dual=dual)
+        files = checked_files(work, len(base.target_blocks), table=table)
     blocks = []
     for i, (block, paths) in enumerate(zip(base.target_blocks, files, strict=True)):
         full, small = [], []
         for name in MLP:
-            matrix, flagged = load_matrix(getattr(block, name), paths[name], name, dual=dual)
+            matrix, flagged = load_matrix(getattr(block, name), paths[name], name, table=table)
             full.append(matrix)
-            small.append(compress(matrix, name, lib, flagged))
+            small.append(compress(matrix, name, lib, flagged, table=table))
         check_layer(full, small, i)
         blocks.append(small)
     return blocks
@@ -288,14 +331,19 @@ def settings(plan, q):
     }
 
 
-def read_trial(path, work, dual):
+def matches(meta, work, table):
+    """Refuse a different kernel, calibration or signed value table."""
+    return (
+        meta.get("dual_tables", False) is (table is Table.DUAL)
+        and meta.get("fixed_table", False) is (table is Table.FIXED)
+        and meta.get("three_fit_sha") == sha(directory(work, table) / "manifest.json")
+        and meta.get("three_sha") == sha(work / "three.so")
+    )
+
+
+def read_trial(path, work, table):
     raw = json.loads(path.read_bytes())
-    meta = raw["environment"]
-    if (
-        meta.get("dual_tables", False) is not dual
-        or meta["three_fit_sha"] != sha(directory(work, dual) / "manifest.json")
-        or meta["three_sha"] != sha(work / "three.so")
-    ):
+    if not matches(raw["environment"], work, table):
         raise ValueError("Expected the same three-bit implementation and fitted weights")
     if set(raw["groups"]) != set(SUITES[raw["suite"]]):
         raise ValueError("Incomplete three-bit trial")
@@ -328,7 +376,7 @@ def replay(args, inputs, base, blocks, raw):
 @torch.inference_mode()
 def run(args):
     torch.manual_seed(5090)
-    raw = read_trial(args.replay, args.work, args.dual) if args.replay else None
+    raw = read_trial(args.replay, args.work, args.table) if args.replay else None
     suite = raw["suite"] if raw else args.suite
     inputs = cases(args.fork, args.model, remaining=suite == "fresh")
     if args.dev:
@@ -343,7 +391,7 @@ def run(args):
     args.local = False
     base, weights = bm.prepare_engine(args, draft=not args.replay)
     try:
-        blocks = load_blocks(base, args.work, dual=args.dual)
+        blocks = load_blocks(base, args.work, table=args.table)
         if raw:
             return replay(args, inputs, base, blocks, raw)
         control = bm.variant(base, weights, CONTROL, args.pctree)
@@ -362,8 +410,9 @@ def run(args):
             extra_metadata={
                 "nvfp4_sha": bm.source_sha(),
                 "three_sha": sha(args.work / "three.so"),
-                "three_fit_sha": sha(directory(args.work, args.dual) / "manifest.json"),
-                "dual_tables": args.dual,
+                "three_fit_sha": sha(directory(args.work, args.table) / "manifest.json"),
+                "dual_tables": args.table is Table.DUAL,
+                "fixed_table": args.table is Table.FIXED,
             },
         )
     finally:
@@ -378,9 +427,7 @@ if __name__ == "__main__":
     )
     modes.add_argument("--replay", type=Path, help="Check every committed decision causally")
     cli.add_argument("--out", type=Path)
-    cli.add_argument(
-        "--dual", action="store_true", help="Select one of two magnitude tables per group"
-    )
+    add_table_options(cli, default=Table.NARROW)
     cli.add_argument("--suite", choices=("dev", "mix", "reserve", "fresh"), default="mix")
     cli.add_argument("--offset", type=int, default=0)
     choices = list(PLANS)[1:]

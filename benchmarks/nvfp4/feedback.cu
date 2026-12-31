@@ -6,7 +6,7 @@
 // Solve one pre-ordered group of 16 input channels for all output rows.
 // W has already received the error feedback from every previous group.
 // R is upper triangular with R.T @ R = inverse(damped activation gram).
-enum class Levels { Full, Narrow, Dual };
+enum class Levels { Full, Narrow, Dual, Fixed };
 
 template <int CAND, bool Table, Levels Mode = Levels::Full>
 __device__ __forceinline__ void solve_group(float *w, const float *r, float *e, unsigned *out,
@@ -44,6 +44,13 @@ __device__ __forceinline__ void solve_group(float *w, const float *r, float *e, 
         float scaled = x * inv;
         if constexpr (Mode == Levels::Narrow) {
             scaled = fminf(1.5f, fmaxf(-2.f, scaled));
+        } else if constexpr (Mode == Levels::Fixed) {
+            // The single table has E2M1 magnitudes 1, 4, 6, 7. Round the
+            // seven exact midpoints towards the greater signed value.
+            if (scaled < 0)
+                scaled = scaled < -5.f ? -6.f : scaled < -3.f ? -4.f : scaled < -1.25f ? -2.f : -.5f;
+            else
+                scaled = scaled < 1.25f ? .5f : scaled < 3.f ? 2.f : scaled < 5.f ? 4.f : 6.f;
         } else if constexpr (dual) {
             float a = fabsf(scaled);
             float nearest = (id & 16) ? (a < 1.f ? .5f : a < 2.25f ? 1.5f : a < 4.5f ? 3.f : 6.f)
