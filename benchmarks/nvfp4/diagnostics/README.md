@@ -123,6 +123,10 @@ probe diagnostics.trees spine-widths --policy spine4 --suite mix
 
 ### Memory and prefill
 
+The [multi-policy benchmark](../benchmark.py) loads every variant before timing begins. It warms up on one CUDA stream and gives the draft graphs one [memory pool](https://docs.pytorch.org/docs/stable/notes/cuda.html#sharing-memory-across-captures) and the verifier graphs another. Each policy keeps its own graphs. A verifier can read the draft's output without reusing its workspace.
+
+Run these variants one at a time. They already share the KV cache, and a replay can overwrite scratch space used by another graph in the same pool. Read the result before starting the next request. For the single-engine memory footprint, launch just the selected policy.
+
 ```bash
 probe diagnostics.footprint memory "$work/change-draft.json"
 probe diagnostics.footprint memory-pool --policy pool4 "$work/pools.json"

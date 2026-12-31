@@ -379,6 +379,7 @@ def test_branching_matches_one_greedy_target_decision_at_a_time(search):
     ]
     base = Prototype(Path(os.environ["MINILLM_FORK_WORK"]), DEFAULT_MODEL)
     try:
+        base.share_capture_workspace()
         base.capture(ordered=True)
         branch = copy.copy(base)
         branch.capture(
@@ -390,6 +391,12 @@ def test_branching_matches_one_greedy_target_decision_at_a_time(search):
             local=True,
             fast_context=True,
         )
+        assert branch.capture_stream is base.capture_stream
+        assert branch.draft_graph.pool() == base.draft_graph.pool() == base.draft_pool
+        assert branch.target_graph.pool() == base.target_graph.pool() == base.target_pool
+        assert base.draft_pool != base.target_pool
+        assert branch.target_graph is not base.target_graph
+        assert branch.draft_graph is not base.draft_graph
         for prompt in prompts:
             # Bypass both the draft and prompt lookup. Only the root can commit.
             expected = [base.prefill(prompt)]

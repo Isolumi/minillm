@@ -171,6 +171,11 @@ class Prototype:
     """One resident target and drafter. Change search policy outside graph capture."""
 
     packed_prompt = False
+    # Only serial comparisons opt in to sharing capture resources. Keep
+    # draft scratch separate from verification, which consumes its output.
+    capture_stream = None
+    draft_pool = None
+    target_pool = None
     # Optional (committed prefix length, verifier graph) for longer replies.
     # Both captures must share the same token, position, search and KV buffers.
     target_transition = None
@@ -389,6 +394,12 @@ class Prototype:
         self.buf[0, :1].fill_(output[-1])
         return n
 
+    def share_capture_workspace(self):
+        """Call before copying variants that share one cache and run serially."""
+        self.capture_stream = torch.cuda.Stream()
+        self.draft_pool = torch.cuda.graph_pool_handle()
+        self.target_pool = torch.cuda.graph_pool_handle()
+
     def capture(self, *, ordered, tables=None, fast_context=False, search=None, **scoring):
         self.device_search = tables is not None or search is not None
         self.ordered = ordered
@@ -401,7 +412,7 @@ class Prototype:
             self.search = Search(self.products.lib, tables, **scoring)
         elif scoring:
             raise ValueError("Branch scoring requires the count tables")
-        stream = torch.cuda.Stream()
+        stream = self.capture_stream if self.capture_stream is not None else torch.cuda.Stream()
         stream.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(stream):
             for _ in range(2):
@@ -416,9 +427,9 @@ class Prototype:
         torch.cuda.current_stream().wait_stream(stream)
         self.draft_graph = torch.cuda.CUDAGraph()
         self.target_graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(self.draft_graph, stream=stream):
+        with torch.cuda.graph(self.draft_graph, pool=self.draft_pool, stream=stream):
             self._draft()
-        with torch.cuda.graph(self.target_graph, stream=stream):
+        with torch.cuda.graph(self.target_graph, pool=self.target_pool, stream=stream):
             self._verify()
         torch.cuda.synchronize()
 

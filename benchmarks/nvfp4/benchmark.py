@@ -156,6 +156,11 @@ def prepare_engine(args, *, engine=Engine, draft=True):
     base = engine(args.fork, args.model)
     try:
         p, weights = install(base, path)
+        if len(args.policies) > 1:
+            # Variants already share the KV cache and run one at a time.
+            # Warm up on one stream and reuse scratch across peer graphs.
+            # Persistent inputs, search tables and KV live outside the pools.
+            p.share_capture_workspace()
         if sum(bool(POLICIES[k].get("compact_scales")) for k in args.policies) > 1:
             # The base matrices are immutable after calibration. Share transformed
             # weights only within this run, leaving per-policy kernel flags separate.
