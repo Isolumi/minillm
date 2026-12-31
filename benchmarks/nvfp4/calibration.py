@@ -168,8 +168,8 @@ def calibrate(model, work, seq, *, head_only=False, projection=fit_output, obser
     (dest / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
 
-def load_calibration(work, blocks):
-    """Replace only the target's four packed projections, checking every layer."""
+def read_calibration(work, count):
+    """Check all layer hashes before mapping the packed files on the CPU."""
     from safetensors.torch import load_file
 
     directory = work / "calibration"
@@ -177,11 +177,19 @@ def load_calibration(work, blocks):
     if manifest["samples"] != OUTPUT_SHA or manifest["revision"] != REQUEST["revision"]:
         raise ValueError("Calibration uses different samples or a different checkpoint")
     files = [(directory / f"{i}.safetensors", sha) for i, sha in enumerate(manifest["layers"])]
-    if len(files) != len(blocks):
+    if len(files) != count:
         raise ValueError("Calibration layer count changed")
     verify_files(files)
-    for index, (block, (path, _)) in enumerate(zip(blocks, files, strict=True)):
-        tensors = load_file(path)
+    return [load_file(path) for path, _ in files]
+
+
+def load_calibration(work, blocks):
+    """Replace only the target's four packed projections, checking every layer."""
+    apply_calibration(read_calibration(work, len(blocks)), blocks)
+
+
+def apply_calibration(layers, blocks):
+    for index, (block, tensors) in enumerate(zip(blocks, layers, strict=True)):
         for name in NAMES:
             matrix = getattr(block, name)
             if tensors[name + ".global"].item() != matrix.weight_scale:

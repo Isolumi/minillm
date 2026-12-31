@@ -92,3 +92,105 @@ def test_calibration_buffers_skip_initial_quantization():
     assert dst.rows == dst.padded == 32
     assert dst.w[0].numel() == w.numel() // 2
     assert dst.x[0].numel() == 32 * 4096 // 2
+
+
+def test_reading_calibration_on_cpu_leaves_gpu_buffers_for_the_main_thread(tmp_path):
+    make_files(tmp_path)
+    layers = calibration.read_calibration(tmp_path, 3)
+    assert len(layers) == 3
+    assert all(t.device.type == "cpu" for layer in layers for t in layer.values())
+    blocks = empty_blocks()
+    calibration.apply_calibration(layers, blocks)
+    for i, block in enumerate(blocks):
+        assert (block.gate_up.w[0] == i + 1).all()
+        assert block.down.activation_scale == 12.0
+
+
+def test_verify_draft_before_mapping_weights(tmp_path, monkeypatch):
+    from benchmarks.nvfp4 import spine
+
+    path = tmp_path / "spine"
+    path.mkdir()
+    cfg = {"draft_block_causal": True}
+    (path / "config.json").write_text(json.dumps({"dflash_config": cfg}))
+    weights = path / "model.safetensors"
+    save_file({"weight": torch.ones(1)}, weights)
+    hashes = {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in path.iterdir()}
+    monkeypatch.setattr(spine, "HASHES", hashes)
+    loaded, tensors = spine.read_backbone(tmp_path)
+    assert loaded == cfg and torch.equal(tensors["weight"], torch.ones(1))
+    del tensors
+    weights.write_bytes(b"bad checkpoint")
+    with pytest.raises(ValueError, match="Unexpected file contents"):
+        spine.read_backbone(tmp_path)
+
+
+@pytest.mark.parametrize("dual", [False, True])
+def test_verify_both_mlp_projections_in_all_layers(tmp_path, dual):
+    from benchmarks.nvfp4.diagnostics import three
+
+    path = three.directory(tmp_path, dual)
+    path.mkdir()
+    manifest = {
+        "samples": calibration.OUTPUT_SHA,
+        "revision": calibration.REQUEST["revision"],
+        "dual": dual,
+        "files": {},
+    }
+    for i in range(2):
+        for projection in ("gate_up", "down"):
+            file = path / f"{i}.{projection}.safetensors"
+            file.write_bytes(file.name.encode())
+            manifest["files"][file.name] = hashlib.sha256(file.read_bytes()).hexdigest()
+    (path / "manifest.json").write_text(json.dumps(manifest))
+    files = three.checked_files(tmp_path, 2, dual=dual)
+    assert files[1]["down"] == path / "1.down.safetensors"
+    files[1]["down"].write_bytes(b"changed")
+    with pytest.raises(ValueError, match="1.down.safetensors"):
+        three.checked_files(tmp_path, 2, dual=dual)
+
+
+def test_streaming_loader_groups_shards_by_layer_and_assigns_kv_planes(tmp_path, monkeypatch):
+    from benchmarks.nvfp4 import runtime
+
+    monkeypatch.setattr(runtime, "HERE", tmp_path)
+    monkeypatch.setattr(runtime, "get_norm", lambda kind: kind)
+    (tmp_path / "scales.json").write_text("[[1, 2, 3, 4], [5, 6, 7, 8]]")
+    config = {"eos_token_id": [151645, 151643]}
+    (tmp_path / "generation_config.json").write_text(json.dumps(config))
+    shards = [
+        {"model.layers.1.a": 4, "model.layers.0.b": 2, "lm_head.weight": 7},
+        {
+            "model.layers.0.a": 1,
+            "model.layers.1.b": 5,
+            "model.embed_tokens.weight": 3,
+            "model.norm.weight": 6,
+        },
+    ]
+    files = {}
+    for i, values in enumerate(shards):
+        path = tmp_path / f"{i}.safetensors"
+        save_file({k: torch.tensor([v], dtype=torch.bfloat16) for k, v in values.items()}, path)
+        files.update({k: path.name for k in values})
+    (tmp_path / "model.safetensors.index.json").write_text(json.dumps({"weight_map": files}))
+
+    seen = []
+
+    def pack(layer, kv, scales):
+        assert set(layer) == {"a", "b"}
+        assert all(t.dtype == torch.float16 for t in layer.values())
+        seen.append((layer["a"].item(), layer["b"].item(), kv.tolist(), scales.tolist()))
+        return len(seen)
+
+    monkeypatch.setattr(runtime.Layer, "pack", pack)
+    p = object.__new__(runtime._Target)
+    p.model, p.cache = tmp_path, torch.arange(4)
+    p._load_target()
+    assert seen == [(1, 2, [0, 1], [1, 2, 3, 4]), (4, 5, [2, 3], [5, 6, 7, 8])]
+    assert p.layers == [1, 2]
+    assert p.normalize == "triton" and p.eos == (151643, 151645)
+    assert [t.item() for t in (p.embedding, p.norm, p.head)] == [3, 6, 7]
+    assert all(t.dtype == torch.float16 for t in (p.embedding, p.norm, p.head))
+    (tmp_path / "generation_config.json").write_text('{"eos_token_id":[0,1]}')
+    with pytest.raises(ValueError, match="stop tokens"):
+        p._load_target()

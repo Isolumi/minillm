@@ -515,18 +515,23 @@ class Draft:
         p.search.plan(p.buf, ids, scores, bias, p.tree, query=query)
 
 
-def install(base, work, *, fit=False, lib=None):
+def read_backbone(work):
+    """Verify CPU inputs before any of the layers are installed on the GPU."""
     path = work / "spine"
     for file, sha in HASHES.items():
         verify(path / file, sha)
     cfg = json.loads((path / "config.json").read_bytes())["dflash_config"]
+    return cfg, load_file(path / "model.safetensors", device="cpu")
+
+
+def install(base, work, *, fit=False, lib=None, backbone=None):
+    cfg, raw = read_backbone(work) if backbone is None else backbone
     if (
         cfg["target_layer_ids"] != base.features
         or cfg["mask_token_id"] != base.mask
         or not cfg["draft_block_causal"]
     ):
         raise ValueError("Incompatible DSpine features or mask")
-    raw = load_file(path / "model.safetensors", device="cpu")
     p = copy.copy(base)
     p.install_backbone(raw, 16)
     p.buf = torch.full((1, WIDTH), p.mask, device="cuda", dtype=torch.long)

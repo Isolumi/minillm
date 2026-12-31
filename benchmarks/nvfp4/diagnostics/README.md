@@ -139,6 +139,8 @@ The final replay changes only prompt processing. It compares ordinary execution,
 
 [Prompt profiling](prompt.py) uses one cold logical prompt at each length. It measures seven synchronized requests through the first token and profiles three more calls separately. The GPU times include split reductions in the corresponding projections. The final interval includes the first token and the initial draft cache.
 
+The [server loader](../runtime.py) reads Qwen from the five verified checkpoint shards. It converts one transformer layer at a time to FP16, packs its FP8 projections and releases the temporary weights. While the GPU packs Qwen, CPU workers check the draft and calibrated files. The benchmark still builds the original reference model so we can compare the resulting weights. Use the `server_load_seconds` field from the deployed [loopback test](loopback.py) for server startup. Keep that time separate from throughput after warmup.
+
 ### Can a prompt graph slow down decode?
 
 The [standalone CUDA test](graph_upload.cu) needs no weights or PyTorch. A probe graph runs 384 tiny kernels in sequence. Time the same probe before and after uploading two other graphs. Launch the second upload first, then the first. The three graphs write separate markers, which the program checks outside the timer.

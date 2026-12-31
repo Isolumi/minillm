@@ -20,7 +20,7 @@ from benchmarks.forktree.benchmark import SUITES, evaluate
 from benchmarks.forktree.data import cases
 from benchmarks.forktree.diagnostics.causal import predictions
 from benchmarks.forktree.engine import FP, REQUEST
-from benchmarks.forktree.prepare import verify_target
+from benchmarks.forktree.prepare import verify_files, verify_target
 
 from .. import benchmark as bm
 from .. import calibration
@@ -137,9 +137,7 @@ def refit(args, inputs):
     def observe(index, name, x, _positions, weight):
         if name not in MLP:
             return
-        bits, scales, scale = calibration.fit(
-            solver, x, weight, max_code=6 if args.dual else 1.5
-        )
+        bits, scales, scale = calibration.fit(solver, x, weight, max_code=6 if args.dual else 1.5)
         path = dest / f"{index}.{name}.safetensors"
         save_file({"bits": bits.cpu(), "scales": scales.cpu(), "global": scale}, path)
         files[path.name] = sha(path)
@@ -222,8 +220,7 @@ def check_layer(full, small, i):
         raise ValueError(f"Repacked MLP differs from its four-bit representation in layer {i}")
 
 
-def load_blocks(base, work, *, dual=False):
-    lib = native(work, dual=dual)
+def checked_files(work, count, *, dual=False):
     path = directory(work, dual)
     manifest = json.loads((path / "manifest.json").read_bytes())
     if (
@@ -232,14 +229,20 @@ def load_blocks(base, work, *, dual=False):
         or manifest.get("dual", False) is not dual
     ):
         raise ValueError("Incompatible three-bit calibration")
+    files = [{name: path / f"{i}.{name}.safetensors" for name in MLP} for i in range(count)]
+    verify_files((f, manifest["files"][f.name]) for layer in files for f in layer.values())
+    return files
+
+
+def load_blocks(base, work, *, dual=False, files=None):
+    lib = native(work, dual=dual)
+    if files is None:
+        files = checked_files(work, len(base.target_blocks), dual=dual)
     blocks = []
-    for i, block in enumerate(base.target_blocks):
+    for i, (block, paths) in enumerate(zip(base.target_blocks, files, strict=True)):
         full, small = [], []
         for name in MLP:
-            file = path / f"{i}.{name}.safetensors"
-            if sha(file) != manifest["files"][file.name]:
-                raise ValueError(f"Checksum mismatch for {file.name}")
-            matrix, flagged = load_matrix(getattr(block, name), file, name, dual=dual)
+            matrix, flagged = load_matrix(getattr(block, name), paths[name], name, dual=dual)
             full.append(matrix)
             small.append(compress(matrix, name, lib, flagged))
         check_layer(full, small, i)

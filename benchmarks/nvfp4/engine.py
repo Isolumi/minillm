@@ -90,14 +90,17 @@ class Engine(Prototype):
     def prefill(self, prompt):
         return prefill.prefill(self, prompt) if self.tiled else super().prefill(prompt)
 
+    def calibration_buffers(self, lib):
+        # The calibrated files already contain every packed weight. Use
+        # the FP8 layer's metadata to check the original FP16 range.
+        return [
+            Block(*(Matrix._calibration_buffer(lib, getattr(layer, name)) for name in NAMES))
+            for layer in self.layers
+        ]
+
     def pack_target(self, lib, *, calibration=None):
         if calibration is not None:
-            # The calibrated files already contain every packed weight. Use
-            # the FP8 layer's metadata to check the original FP16 range.
-            blocks = [
-                Block(*(Matrix._calibration_buffer(lib, getattr(layer, name)) for name in NAMES))
-                for layer in self.layers
-            ]
+            blocks = self.calibration_buffers(lib)
             load_calibration(calibration, blocks)
             self.target_blocks = blocks
         else:
