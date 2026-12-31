@@ -133,11 +133,11 @@ __global__ void match_paths(const ID *tree, const ID *pos, int *plan) {
 // This halves the reads of the common prefix. At the branch point each
 // query still reads its own ancestors in its original reduction order.
 template <int Nodes, int M, bool Ancestors, bool Prefix, bool Cache,
-          bool Matched = false, int Warps = W, class T>
+          bool Matched = false, int Warps = W, class T, int Buffers>
 __device__ __forceinline__ float4 stripe(
     const T *__restrict__ q, const T *__restrict__ key, const T *__restrict__ value,
     const ID *pos, const ID *tree, const int *path, int row, int h, int warp,
-    uint4 (&tile)[2][256], float4 (&accum)[8], int4 pair = {}) {
+    uint4 (&tile)[Buffers][256], float4 (&accum)[8], int4 pair = {}) {
     int lane = threadIdx.x % 32, g = lane / 4, u = lane % 4;
     // A null index denotes a chain, used for causal replay and DSpine proposals.
     int n = Matched ? pair.z : int(pos[0]);
@@ -209,7 +209,15 @@ __device__ __forceinline__ float4 stripe(
     };
     load(16 * warp, 1, ks, 0, false);
 
-    auto update = [&](int base, int branch, bool full) {
+    static_assert(Buffers == 2 || (Buffers == 3 && Prefix));
+    constexpr int Primed = -2; // Last K and V in slots 1 and 0.
+    auto update = [&](int base, int branch, bool full, int stage = -1) {
+        // Two buffers stream K then V. With three, a full prefix tile
+        // already has both in flight. Request the next K before the dot
+        // and reuse the current K buffer for the next V.
+        const bool ahead = Buffers == 3 && stage >= 0;
+        int keys = ahead ? (stage + 1) % 3 : 1;
+        int values = ahead ? stage : 0;
         // With separate paths, visit the branch tile for each node
         // and update only its four MMA columns in that iteration.
         bool split = !full && Nodes == 2 && !share && base + 16 > n;
@@ -217,18 +225,27 @@ __device__ __forceinline__ float4 stripe(
         int next = next_branch ? base : base + Warps * 16;
         bool active = !split || branch == u / 2;
         int end = active ? (u < 2 ? first : second) : 0;
-        load(base, 0, vs, branch, full);
+        if (ahead)
+            load(next, (stage + 2) % 3, ks, 0, true);
+        else if (stage != Primed)
+            load(base, 0, vs, branch, full);
         float4 score = {};
-        asm volatile("cp.async.wait_group 1;" ::: "memory");
+        if (ahead)
+            asm volatile("cp.async.wait_group 2;" ::: "memory");
+        else
+            asm volatile("cp.async.wait_group 1;" ::: "memory");
         __syncwarp();
 #pragma unroll
         for (int d = 0; d < 8; d++) {
             int i = lane % 16;
-            auto k = readtile<false>(&tile[1][16 * i + ((2 * d + lane / 16) ^ (i & 7))]);
+            auto k = readtile<false>(&tile[keys][16 * i + ((2 * d + lane / 16) ^ (i & 7))]);
             dot<T>(score, k, qb[d]);
         }
         __syncwarp();
-        load(next, 1, ks, next_branch, full);
+        if (!ahead)
+            load(next, 1, ks, next_branch, full);
+        else
+            load(next, keys, vs, 0, true);
         // Keep each warp's running maximum, denominator and numerator.
         // The scale folds log2(e) into the attention scale 1/sqrt(128).
         constexpr float t = .12751743082459868f;
@@ -255,12 +272,15 @@ __device__ __forceinline__ float4 stripe(
         my = ay;
         uint2 pv = make_uint2(transpose(pair_bits<T>(x, y), g, u),
                               transpose(pair_bits<T>(z, w), g, u));
-        asm volatile("cp.async.wait_group 1;" ::: "memory");
+        if (ahead)
+            asm volatile("cp.async.wait_group 2;" ::: "memory");
+        else
+            asm volatile("cp.async.wait_group 1;" ::: "memory");
         __syncwarp();
 #pragma unroll
         for (int d = 0; d < 8; d++) {
             int i = (lane & 7) + (lane / 16) * 8;
-            auto a = readtile<true>(&tile[0][i * 16 + ((2 * d + (lane / 8) % 2) ^ (i & 7))]);
+            auto a = readtile<true>(&tile[values][i * 16 + ((2 * d + (lane / 8) % 2) ^ (i & 7))]);
             auto &v = accum[d];
             v.x *= rx;
             v.y *= ry;
@@ -273,6 +293,24 @@ __device__ __forceinline__ float4 stripe(
     };
 
     int base = 16 * warp, branch = 0;
+    if constexpr (Prefix && Buffers == 3) {
+        // After three updates the next key tile is back in slot 1.
+        // The ordinary path below handles incomplete tiles and branches.
+        constexpr int stride = 16 * Warps;
+        if (base + 3 * stride + 16 <= n) {
+            load(base, 0, vs, 0, true);
+            do {
+#pragma unroll
+                for (int i = 0; i < 3; i++)
+                    update(base + i * stride, 0, true, i);
+                base += 3 * stride;
+            } while (base + 3 * stride + 16 <= n);
+            // Both inputs are in flight for this last complete tile.
+            // The next key tile can already include a branch.
+            update(base, 0, false, Primed);
+            base += stride;
+        }
+    }
     if constexpr (Prefix) {
         // The next key tile is already in flight by the end of this
         // iteration. Both tiles must lie entirely in the shared prefix.

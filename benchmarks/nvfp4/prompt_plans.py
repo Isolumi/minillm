@@ -55,32 +55,14 @@ def tile(rows, n, k):
     return None
 
 
-class Plans:
-    """Keep the existing output precision, row scales and layer rounding points.
-
-    Each chosen tile must match the reference product for this exact prompt
-    length on a generated input, before timing. This is a regression check,
-    not a proof for every input. Also verify complete requests and caches.
-    """
-
-    def __init__(self, products, layer, *, last=LAST):
+class _Plans:
+    def __init__(self, products):
         self.lib = products.lib
         self.lib.init_prefill.argtypes = [C.POINTER(P), I, I, I, P, P, C.c_uint64]
         self.handles = {}
         self.products = products
-        rng = torch.Generator(device="cuda").manual_seed(5090)
-        try:
-            for rows in range(FIRST, last + 1):
-                for block in (layer.qkv, layer.out, layer.gate_up, layer.down):
-                    n, k = block.weight.shape
-                    candidate = tile(rows, n, k)
-                    if candidate is not None:
-                        self.prepare(rows, block, candidate, rng)
-        except Exception:
-            self.close()
-            raise
 
-    def prepare(self, rows, block, candidate, rng):
+    def prepare(self, rows, block, candidate, rng=None, *, sample=None):
         n, k = block.weight.shape
         handle = P()
         p = self.products
@@ -103,8 +85,13 @@ class Plans:
                 # Pin the algorithm, MMA tile and absence of split-K.
                 if cfg[0] != 67 or cfg[1] != candidate or cfg[3] != 1:
                     continue
-                q = torch.randn((rows, k), device="cuda", generator=rng)
-                q = (q * 50).clamp_(-448, 448).to(torch.float8_e4m3fn)
+                if sample is None:
+                    q = torch.randn((rows, k), device="cuda", generator=rng)
+                    q = (q * 50).clamp_(-448, 448).to(torch.float8_e4m3fn)
+                else:
+                    if tuple(cfg[:5]) != (67, 20, 15, 1, 18):
+                        continue
+                    q = sample
                 test = self._call(handle, i, q, block)
                 ref = torch._scaled_mm(
                     q,
@@ -117,7 +104,7 @@ class Plans:
                 if torch.equal(test, ref):
                     self.handles[rows, n, k] = (handle, i)
                     keep = True
-                return
+                return ref
         finally:
             if handle and not keep:
                 self.lib.destroy_plan(handle)
@@ -150,3 +137,48 @@ class Plans:
         for handle, _ in self.handles.values():
             self.lib.destroy_plan(handle)
         self.handles.clear()
+
+
+class Plans(_Plans):
+    """Keep the existing output precision, row scales and layer rounding points.
+
+    Each chosen tile must match the reference product for this exact prompt
+    length on a generated input, before timing. This is a regression check,
+    not a proof for every input. Also verify complete requests and caches.
+    """
+
+    def __init__(self, products, layer, *, last=LAST):
+        super().__init__(products)
+        rng = torch.Generator(device="cuda").manual_seed(5090)
+        try:
+            for rows in range(FIRST, last + 1):
+                for block in (layer.qkv, layer.out, layer.gate_up, layer.down):
+                    n, k = block.weight.shape
+                    candidate = tile(rows, n, k)
+                    if candidate is not None:
+                        self.prepare(rows, block, candidate, rng)
+        except Exception:
+            self.close()
+            raise
+
+
+class LongPlans(_Plans):
+    """Use at most four descriptors for one long request.
+
+    Check the first real product of each shape against the regular FP8 path.
+    Keep its reference output. The measured tile is only reused on subsequent
+    layers if the two float32 products agreed exactly.
+    """
+
+    def __init__(self, products):
+        super().__init__(products)
+        self.checked = set()
+
+    def project(self, x, layer):
+        if len(x) <= LONGEST:  # The final layer can have just one row.
+            return None
+        key = len(x), *layer.weight.shape
+        if key not in self.checked:
+            self.checked.add(key)
+            return self.prepare(len(x), layer, 20, sample=x)
+        return super().project(x, layer)

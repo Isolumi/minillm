@@ -1114,14 +1114,15 @@ def test_masked_draft_only_refreshes_the_anchor(lib):
         first.mask_rows(masks, mat, norm)
 
 
+@pytest.mark.parametrize("prefetch", [False, True])
 @torch.inference_mode()
-def test_grouped_attention_preserves_packed_bytes_and_skips_unwritten_slots(lib):
+def test_grouped_attention_preserves_packed_bytes_and_skips_unwritten_slots(lib, prefetch):
     from benchmarks.forktree.kernels import paths
     from benchmarks.nvfp4.diagnostics.grouped import Grouped
 
     torch.manual_seed(5090)
     work = Path(os.environ["MINILLM_NVFP4_WORK"])
-    kernel = Grouped(work, lib)
+    kernel = Grouped(work, lib, prefetch=prefetch)
     with pytest.raises(ValueError, match="paired prefix"):
         kernel.tree_pack(1)
 
@@ -1140,7 +1141,7 @@ def test_grouped_attention_preserves_packed_bytes_and_skips_unwritten_slots(lib)
         device="cuda",
     )
     index = paths(tree)
-    for start in (0, 1, 15, 16, 63, 64, 79, 80, 81, 1023, 2048, 4095, 8192):
+    for start in (0, 1, 15, 16, 63, 64, 79, 80, 81, 207, 208, 209, 255, 256, 1023, 2048, 4095, 8192):
         pos = start + torch.arange(32, device="cuda")
         key, value = sample(2, 8240, 8, 128)
         for t in (key, value):

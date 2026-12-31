@@ -231,7 +231,7 @@ def prepared(args):
 
 
 @contextmanager
-def deployed(args):
+def deployed(args, *, capacity=CONTEXT):
     """Use the actual server loader. Only wrap its timing boundary."""
     from ..runtime import POLICY, NVFP4Runner
 
@@ -244,7 +244,7 @@ def deployed(args):
         MINILLM_MODEL_PATH=str(args.model),
         MINILLM_BACKEND="nvfp4",
         MINILLM_NVFP4_MLP="dual3" if args.dual else "nvfp4",
-        MINILLM_CONTEXT_LENGTH=str(CONTEXT),
+        MINILLM_CONTEXT_LENGTH=str(capacity),
         MINILLM_FORK_WORK=str(args.fork),
         MINILLM_PCTREE_WORK=str(args.pctree),
         MINILLM_NVFP4_WORK=str(args.work),

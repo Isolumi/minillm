@@ -571,7 +571,7 @@ export MINILLM_FORK_WORK="$fork" MINILLM_PCTREE_WORK="$tree" MINILLM_NVFP4_WORK=
 MINILLM_BACKEND=nvfp4 "$py" main.py
 ```
 
-Use the [same request format](../../README.md#responses-api). The combined budget includes chat formatting and the requested output allowance. The default and maximum are both 1,152 tokens. Set `MINILLM_CONTEXT_LENGTH` lower to enforce a smaller limit. The API counts a stop token in completion usage. The benchmark reports visible tokens per second and excludes the stop from the numerator. Each request is greedy. The reduced output projection and four-bit weights can change replies from FP16.
+Use the [same request format](../../README.md#responses-api). The combined budget includes chat formatting and the requested output allowance. The default is 1,152 tokens. Set `MINILLM_CONTEXT_LENGTH` to any integer from 1 to 8,320. The API counts a stop token in completion usage. The benchmark reports visible tokens per second and excludes the stop from the numerator. Each request is greedy. The reduced output projection and four-bit weights can change replies from FP16.
 
 Stop the server before benchmarking. To test the real loader in an isolated process, run the following command with the `tiles.json` trial from the prefill check.
 
@@ -581,6 +581,28 @@ Stop the server before benchmarking. To test the real loader in an isolated proc
 ```
 
 The test checks every prompt ID, generated token, stop and accepted path. It sends HTTP over a private Unix socket and includes request parsing, tokenization, generation and response decoding. The load timer covers the server import and model setup after the benchmark process has initialized CUDA. It excludes process startup and the first client request. Neither the server nor the benchmark requires a listening TCP port for this test.
+
+#### Serve longer prompts
+
+An 8,192-token prompt with a 128-token reply needs a budget of 8,320. Rebuild the NVFP4 libraries if your `rows.so` predates the three-buffer attention kernel.
+
+```bash
+MINILLM_BACKEND=nvfp4 MINILLM_CONTEXT_LENGTH=8320 "$py" main.py
+```
+
+With the larger budget, the server captures a second decode graph. Both graphs share the model and KV cache. Prompts shorter than 1,152 tokens stay on the original path. The server chooses once per request, using the formatted prompt length.
+
+* **Prefill.** Each layer still fills KV for the entire prompt. In layer 36, only the last query needs an attention result and the following projections. For each large matrix shape, the server checks a faster cuBLASLt plan against the regular FP8 product on the first layer that uses it. It keeps the reference result and reuses the plan on later layers only if the two FP32 outputs matched exactly.
+* **Decode.** Four warps in a block read the same prompt keys and values for four pairs of queries. [Three rotating buffers](verify.cuh) let each warp fetch the next keys and values as it processes a tile of 16 positions. The [merge](diagnostics/rows.cu) retains the original softmax reduction order.
+
+To compare both paths on the same 12-key retrieval prompts, stop the server and run the following command. Add `--dual` to repeat with the optional three-bit weights.
+
+```bash
+"$py" -m benchmarks.nvfp4.diagnostics.long_requests "${paths[@]}" \
+    --requests 24 --out "$work/long-service.json"
+```
+
+The [test](diagnostics/long_requests.py) alternates which path runs first. It times generation from formatted IDs through completion, including the plan checks. It compares tokens, stop IDs, accepted block lengths and lookup flags, checks the KV cache after changing unused entries, and sends a request at each length through the real HTTP handler. These comparisons use the same quantized model. Matching the control says nothing about whether Qwen found the right pickup codes.
 
 #### Optional three-bit MLP
 

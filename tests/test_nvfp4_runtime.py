@@ -22,7 +22,7 @@ def test_service_policy_has_the_measured_prompt_and_draft_configuration():
     assert cfg["learn_masks"] and cfg["first_qkv"] and cfg["kind"] == "spine"
 
 
-@pytest.mark.parametrize("cap", [0, -1, True, CONTEXT + 1])
+@pytest.mark.parametrize("cap", [0, -1, True, runtime.MAX_CONTEXT + 1])
 def test_invalid_capacity_fails_before_any_model_load(cap):
     with pytest.raises(ValueError, match="capacity"):
         runtime.NVFP4Runner.from_pretrained(capacity=cap)
@@ -89,9 +89,7 @@ def test_dual_api_replay_requires_the_same_weights_and_mode(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("mlp", [None, "dual3"])
-def test_loads_the_configured_artifacts_on_a_dedicated_stream(
-    monkeypatch, tmp_path, mlp
-):
+def test_loads_the_configured_artifacts_on_a_dedicated_stream(monkeypatch, tmp_path, mlp):
     engine = Mock(eos=(3, 7))
     load = Mock(return_value=engine)
     stream = object()
@@ -110,7 +108,12 @@ def test_loads_the_configured_artifacts_on_a_dedicated_stream(
     runner = runtime.NVFP4Runner.from_pretrained(tmp_path)
     assert runner.capacity == CONTEXT and runner.eos_ids == {3, 7}
     load.assert_called_once_with(
-        tmp_path, tmp_path / "FORK", tmp_path / "PCTREE", tmp_path / "NVFP4", mlp=mlp or "nvfp4"
+        tmp_path,
+        tmp_path / "FORK",
+        tmp_path / "PCTREE",
+        tmp_path / "NVFP4",
+        mlp=mlp or "nvfp4",
+        capacity=CONTEXT,
     )
     guard.assert_called_once_with(stream)
     engine.generate.return_value = ([2, 3], {"block_lengths": [1]})
@@ -129,6 +132,95 @@ def test_loads_the_configured_artifacts_on_a_dedicated_stream(
         runner.generate([1], 1)
     engine.generate.assert_called_once()
     engine.close.assert_called_once_with()
+
+
+def test_long_runner_keeps_short_requests_on_the_original_graph(monkeypatch):
+    engine = Mock(eos=(3, 7))
+    engine.generate.return_value = ([2], {})
+    engine.long.generate.return_value = ([4], {})
+    monkeypatch.setattr(torch.cuda, "stream", lambda _: nullcontext())
+    runner = runtime.NVFP4Runner(engine, object(), CONTEXT + 1)
+    assert runner.generate([1] * (CONTEXT - 1), 2) == [2]
+    assert runner.generate([1] * CONTEXT, 1) == [4]
+    with pytest.raises(ContextLimitExceeded):
+        runner.generate([1] * CONTEXT, 2)
+    engine.generate.assert_called_once()
+    engine.long.generate.assert_called_once()
+    runner.close()
+    engine.close.assert_called_once()
+    engine.long.close.assert_not_called()
+
+
+def test_long_prompt_checks_each_shape_once_and_skips_the_final_row():
+    plans = runtime.LongPlans(Mock())
+    x = object()
+    large = range(2048)
+    block = Mock()
+    block.weight.shape = (6144, 4096)
+    plans.prepare = Mock(return_value=x)
+    # A rejected plan returns the checked product once. The caller falls
+    # back to the regular product on all subsequent layers of this shape.
+    assert plans.project(large, block) is x
+    assert plans.project(large, block) is None
+    assert plans.project(range(1), block) is None
+    plans.prepare.assert_called_once_with(2048, block, 20, sample=large)
+    block.weight.shape = (4096, 4096)
+    assert plans.project(large, block) is x
+    assert plans.prepare.call_count == 2
+
+
+def test_short_plan_still_prepares_only_configured_products(monkeypatch):
+    layer = Mock()
+    for block, n, k in (
+        (layer.qkv, 6144, 4096),
+        (layer.out, 4096, 4096),
+        (layer.gate_up, 24576, 4096),
+        (layer.down, 4096, 12288),
+    ):
+        block.weight.shape = (n, k)
+    monkeypatch.setattr(torch, "Generator", Mock())
+    prepared = Mock()
+    monkeypatch.setattr(runtime.Plans, "prepare", prepared)
+    products = Mock()
+    plans = runtime.Plans(products, layer, last=80)
+    prepared.assert_called_once()
+    assert prepared.call_args.args[:3] == (80, layer.out, 15)
+    assert plans.products is products
+    plans.close()
+
+
+@pytest.mark.parametrize("agrees", [True, False])
+def test_long_product_guard_releases_rejected_descriptors(monkeypatch, agrees):
+    products = Mock()
+    products.one.data_ptr.return_value = 1
+    products.workspace.numel.return_value = 1024
+    block = Mock()
+    block.scale.data_ptr.return_value = 2
+    block.weight.shape = (6144, 4096)
+    lib = products.lib
+
+    def init(handle, *args):
+        handle._obj.value = 23
+        return 1
+
+    def describe(handle, index, cfg):
+        cfg[:] = (67, 20, 15, 1, 18, 0)
+        return 0
+
+    lib.init_prefill.side_effect = init
+    lib.describe.side_effect = describe
+    plans = runtime.LongPlans(products)
+    sample = range(2048)
+    reference = torch.tensor([1.0])
+    candidate = torch.tensor([1.0 if agrees else 2.0])
+    plans._call = Mock(return_value=candidate)
+    monkeypatch.setattr(torch, "_scaled_mm", Mock(return_value=reference))
+    assert plans.project(sample, block) is reference
+    assert lib.destroy_plan.call_count == int(not agrees)
+    assert plans.project(sample, block) is (candidate if agrees else None)
+    plans.close()
+    plans.close()
+    lib.destroy_plan.assert_called_once()
 
 
 def test_opt_in_http_uses_one_nvfp4_runner_and_closes_it(monkeypatch):

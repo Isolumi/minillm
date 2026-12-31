@@ -109,12 +109,13 @@ struct alignas(128) Part {
 };
 static_assert(sizeof(Part) == 264 * sizeof(float4));
 
+template <int Buffers, int Pairs>
 __global__ void grouped(const half *q, const half *k, const half *v, const ID *pos, const ID *tree,
                         const int *path, Part *output) {
-    __shared__ uint4 tiles[2][2][256];
+    __shared__ uint4 tiles[Pairs][Buffers][256];
     int group = blockIdx.x / W, slice = blockIdx.x % W;
     int local = threadIdx.x / 32, lane = threadIdx.x % 32;
-    int row = ((group / 8) * 2 + local) * 2, h = group % 8;
+    int row = ((group / 8) * Pairs + local) * 2, h = group % 8;
     float4 accum[8] = {};
     auto state = stripe<2, 32, true, true, true>(
         q, k, v, pos, tree, path, row, h, slice, tiles[local], accum);
@@ -135,14 +136,31 @@ __global__ void regroup(const Part *input, unsigned *bits, uint8_t *scales, floa
 }
 } // namespace verifier
 
-extern "C" int grouped_pack(cudaStream_t stream, const half *q, const half *k, const half *v,
-                            const int64_t *pos, const int64_t *tree, const int *path, unsigned *bits,
-                            uint8_t *scales, float inv, verifier::Part *scratch) {
+template <int Buffers, int Pairs>
+static int pack_groups(cudaStream_t stream, const half *q, const half *k, const half *v,
+                       const int64_t *pos, const int64_t *tree, const int *path, unsigned *bits,
+                       uint8_t *scales, float inv, verifier::Part *scratch) {
     if (!(inv > 0) || !scratch || reinterpret_cast<uintptr_t>(scratch) % 128)
         return -1;
-    verifier::grouped<<<256, 64, 0, stream>>>(q, k, v, pos, tree, path, scratch);
+    constexpr int groups = 16 * 8 * verifier::W / Pairs;
+    verifier::grouped<Buffers, Pairs><<<groups, 32 * Pairs, 0, stream>>>(
+        q, k, v, pos, tree, path, scratch);
     if (auto error = cudaGetLastError())
         return error;
     verifier::regroup<<<128, 256, 0, stream>>>(scratch, bits, scales, inv);
     return cudaGetLastError();
+}
+
+extern "C" int grouped_pack(cudaStream_t stream, const half *q, const half *k, const half *v,
+                            const int64_t *pos, const int64_t *tree, const int *path, unsigned *bits,
+                            uint8_t *scales, float inv, verifier::Part *scratch) {
+    return pack_groups<2, 2>(stream, q, k, v, pos, tree, path, bits, scales, inv, scratch);
+}
+
+// Four warps reuse the same prefix in L1. Each warp keeps the next key
+// and value in flight while it processes the current 16-row tile.
+extern "C" int prefetched_pack(cudaStream_t stream, const half *q, const half *k, const half *v,
+                               const int64_t *pos, const int64_t *tree, const int *path,
+                               unsigned *bits, uint8_t *scales, float inv, verifier::Part *scratch) {
+    return pack_groups<3, 4>(stream, q, k, v, pos, tree, path, bits, scales, inv, scratch);
 }
